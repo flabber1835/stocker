@@ -3,6 +3,7 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_FLOOR, localcontext
 from hashlib import sha256
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -35,6 +36,23 @@ Money = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2, allow_in
 Shares = Annotated[Decimal, Field(ge=0, max_digits=19, decimal_places=9, allow_inf_nan=False),
                    AfterValidator(lambda value: fixed(value, 9))]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+OffsetNs = Annotated[int, Field(ge=-999, le=0, exclude_if=lambda n: n == 0)]
+
+
+def fill_time(text: str) -> tuple[datetime, int]:
+    """UTC ceiling for microsecond cursors, plus the exact signed difference in ns."""
+    match = type(text) is str and re.fullmatch(
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?(?:Z|\+00:00)", text, re.ASCII)
+    if not match:
+        raise ValueError("Invalid UTC fill timestamp")
+    stamp = datetime.fromisoformat(text)
+    tail = int((match[1] or "")[6:].ljust(3, "0"))
+    if not tail:
+        return stamp, 0
+    try:
+        return stamp + timedelta(microseconds=1), tail - 1000
+    except OverflowError:
+        raise ValueError("UTC fill timestamp out of range") from None
 
 
 class Record(BaseModel):

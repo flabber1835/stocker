@@ -1,12 +1,14 @@
 """Synthetic Alpaca Trading API v2 contract. No network or account."""
 
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal as D
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 
-from aegis_ira import broker, guard_journal as journal
+from aegis_ira import broker, guard_journal as journal, inventory
 from aegis_ira.guard import fingerprint
 from aegis_ira.guard_exercise import sample
 from stocker_batch.postgres import canonical_json
@@ -58,7 +60,73 @@ def test_duplicate_json_keys_and_framing():
 
 def test_zero_fill_cancel_cannot_invent_position_or_fee():
     row = dict(WIRE, status="expired", filled_qty="0", filled_avg_price=None, filled_at=None)
-    report = broker.decode(LEG, canonical_json(row)).receipt(LEG)
+    order = broker.decode(LEG, canonical_json(row))
+    assert order.instant is None and order.offset_ns == 0 and "offset_ns" not in order.model_dump()
+    report = order.receipt(LEG)
     assert report.outcome == "canceled" and report.quantity is None and report.fee is None
     with pytest.raises(ValueError):
+        order.model_copy(update={"offset_ns": -1}).receipt(LEG)
+    with pytest.raises(ValueError):
         broker.decode(LEG, canonical_json(WIRE), fees={UUID(WIRE["id"]): D("0.01")})
+
+
+def _activity(stamp):
+    row = dict(id="trade::1", activity_type="FILL", order_id=WIRE["id"], asset_id=str(LEG.asset),
+               symbol=LEG.symbol, side="buy", type="fill", qty=WIRE["filled_qty"], cum_qty=WIRE["filled_qty"],
+               leaves_qty="0", price=WIRE["filled_avg_price"], transaction_time=stamp)
+    return inventory._activity(row, LEG.account, SimpleNamespace(received=datetime(2027, 1, 2, tzinfo=UTC)))
+
+
+@pytest.mark.parametrize(("stamp", "ceiling", "offset"), [
+    ("2026-12-31T14:35:00Z", NOW, 0),
+    ("2026-12-31T14:35:00.123456000+00:00", NOW.replace(microsecond=123456), 0),
+    ("2026-12-31T14:35:00.1234567Z", NOW.replace(microsecond=123457), -300),
+    ("2026-12-31T14:35:00.12345678Z", NOW.replace(microsecond=123457), -220),
+    ("2026-12-31T14:35:00.123456789Z", NOW.replace(microsecond=123457), -211),
+    ("2026-12-31T23:59:59.999999999Z", datetime(2027, 1, 1, tzinfo=UTC), -1),
+    ("2027-01-01T00:00:00.000000001+00:00", datetime(2027, 1, 1, microsecond=1, tzinfo=UTC), -999),
+])
+def test_order_and_activity_preserve_same_exact_fill_time(stamp, ceiling, offset):
+    order = broker.decode(LEG, canonical_json(dict(WIRE, filled_at=stamp)))
+    fill = _activity(stamp)
+    assert order.filled == fill.executed == order.receipt(LEG).filled == ceiling
+    assert order.instant == fill.instant == (ceiling, offset)
+    for record in (order, fill):
+        assert record.offset_ns == offset
+        assert ("offset_ns" in record.model_dump()) is bool(offset)
+        assert type(record).model_validate_json(record.model_dump_json()).instant == record.instant
+
+
+def test_adjacent_nanoseconds_do_not_collapse_or_match_a_microsecond_supplement():
+    stamp = "2026-12-31T14:35:00.000000001Z"
+    raw = canonical_json(dict(WIRE, filled_at=stamp))
+    order = broker.decode(LEG, raw)
+    fill = _activity("2026-12-31T14:35:00.000000002Z")
+    assert order.filled == fill.executed and order.instant < fill.instant
+    pending = canonical_json(dict(WIRE, filled_at=None))
+    assert broker.decode(LEG, pending, timestamps={order.broker: fill.instant}).instant == fill.instant
+    assert broker.decode(LEG, raw, timestamps={order.broker: order.instant}) == order
+    for other in (NOW, NOW.replace(microsecond=1), fill.instant, (NOW, True), (NOW, -1000)):
+        with pytest.raises(broker.Malformed):
+            broker.decode(LEG, raw, timestamps={order.broker: other})
+    for malformed in ((NOW, True), (NOW, -1000), (NOW, 1), (None, 0), (NOW,), [NOW, 0]):
+        with pytest.raises(broker.Malformed):
+            broker.decode(LEG, pending, timestamps={order.broker: malformed})
+    assert broker.decode(LEG, canonical_json(WIRE), timestamps={order.broker: NOW}).instant == (NOW, 0)
+
+
+@pytest.mark.parametrize("stamp", ["2026-12-31T14:35:00.1234567890Z", "2026-12-31T14:35:00.1",
+                                    "2026-12-31T14:35:00.1+01:00", "2026-12-31T14:35:60Z",
+                                    "9999-12-31T23:59:59.999999999Z"])
+def test_order_and_activity_reject_invalid_fill_times(stamp):
+    with pytest.raises(broker.Malformed):
+        broker.decode(LEG, canonical_json(dict(WIRE, filled_at=stamp)))
+    with pytest.raises(ValueError):
+        _activity(stamp)
+
+
+@pytest.mark.parametrize("offset", [-1000, 1, False])
+def test_reject_noncanonical_archived_offsets(offset):
+    for record in (broker.decode(LEG, canonical_json(WIRE)), _activity(WIRE["filled_at"])):
+        with pytest.raises(ValueError):
+            type(record).model_validate(record.model_dump() | {"offset_ns": offset})

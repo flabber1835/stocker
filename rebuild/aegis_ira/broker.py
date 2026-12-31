@@ -9,11 +9,13 @@ import re
 from typing import Callable, Literal
 from uuid import UUID
 
+from pydantic import Field, model_validator
+
 from stocker_batch.json_fields import unique_keys
 from stocker_batch.paper_orders import valid_paper_symbol
 from stocker_batch.postgres import canonical_json
 
-from .guard import Money, Record, Shares, fixed
+from .guard import Money, OffsetNs, Record, Shares, fill_time, fixed
 from .guard_journal import Intent, Receipt, _require
 
 
@@ -59,12 +61,6 @@ def _number(raw):
     return Decimal(raw)
 
 
-def _timestamp(raw):
-    _require(type(raw) is str and re.fullmatch(
-        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|\+00:00)", raw))
-    return datetime.fromisoformat(raw)
-
-
 def _invalid(_):
     raise ValueError("invalid JSON")
 
@@ -76,7 +72,28 @@ class Observation(Record):
     quantity: Shares
     price: Decimal | None
     filled: datetime | None
+    offset_ns: OffsetNs = 0
     fee: Money | None
+    last_known: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
+
+    @model_validator(mode="after")
+    def _check_time(self):
+        if self.filled is None:
+            _require(self.offset_ns == 0)
+        if self.last_known is not None:
+            _require(self.quantity > 0 and self.filled is None and self.last_known[0].utcoffset() == timedelta(0))
+        return self
+
+    @property
+    def instant(self) -> tuple[datetime, int] | None:
+        return None if self.filled is None else (self.filled, self.offset_ns)
+
+    @property
+    def lower_bound(self) -> tuple[datetime, int] | None:
+        return self.instant or self.last_known
+
+    def within(self, lower: datetime, upper: datetime) -> bool:
+        return self.instant is not None and (lower, 0) <= self.instant <= (upper, 0)
 
     @property
     def terminal(self):
@@ -84,6 +101,7 @@ class Observation(Record):
 
     def receipt(self, intent):
         """Only complete, cumulative order evidence may update the economic ledger."""
+        self._check_time()  # Copies updated after wire validation must still respect the evidence shape.
         _require(self.broker.int)
         if not self.quantity:
             _require(self.status in _OPEN | _CANCEL | {"rejected"}
@@ -129,12 +147,18 @@ def decode(intent, raw: bytes, *, fees=None, timestamps=None) -> Observation:
         _require(row["id"] == str(broker))
         quantity = _number(row["filled_qty"])
         price = None if row["filled_avg_price"] is None else _number(row["filled_avg_price"])
-        stamp = None if row["filled_at"] is None else _timestamp(row["filled_at"])
+        stamp, offset = (None, 0) if row["filled_at"] is None else fill_time(row["filled_at"])
         extra = (timestamps or {}).get(broker)
-        _require(stamp is None or extra is None or stamp == extra)
+        if extra is not None:
+            if type(extra) is datetime:
+                extra = extra, 0
+            _require(type(extra) is tuple and len(extra) == 2 and type(extra[0]) is datetime
+                     and extra[0].utcoffset() == timedelta(0) and type(extra[1]) is int and -999 <= extra[1] <= 0
+                     and (stamp is None or (stamp, offset) == extra))
+            stamp, offset = extra
         fee = (fees or {}).get(broker, Decimal(0) if intent.side == "buy" else None)
         result = Observation(broker=broker, status=row["status"], quantity=quantity,
-                             price=price, filled=stamp or extra,
+                             price=price, filled=stamp, offset_ns=offset,
                              fee=fee if quantity else None)
         result.receipt(intent)
         return result

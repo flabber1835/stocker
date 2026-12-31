@@ -76,6 +76,9 @@ class Opening:
         rows = [dict(row) for row in self.fills]
         if self.fault == "wrong_order":
             rows[-1]["order_id"] = str(UUID(int=9999))
+        if self.fault == "adjacent":
+            before = guard.fill_time(rows[-1]["transaction_time"])[0] - timedelta(microseconds=1)
+            rows[-1]["transaction_time"] = before.strftime("%Y-%m-%dT%H:%M:%S.%f999Z")
         replies = [self.reply(kind, sent, 450, value) for kind, value in (
             ("account", account), ("configuration", template.configuration), ("orders", []),
             ("positions", positions), ("activities", inventory.Page(None, rows)), ("directory", assets))]
@@ -100,11 +103,11 @@ class Opening:
         assert snapshot.observed == self.start + 100 * MS
         assert snapshot.settled is None and snapshot.trading is False
         # Match each posted fill to a known synthetic order, independently of position totals.
-        actual = [(a.order, a.asset, a.symbol, a.quantity, a.price, a.executed) for a in snapshot.activities
+        actual = [(a.order, a.asset, a.symbol, a.quantity, a.price, a.instant) for a in snapshot.activities
                   if type(a) is inventory.Fill and a.side == "buy" and a.event == "fill"
                   and a.cumulative == a.quantity and not a.leaves]
         expected = [(UUID(o["id"]), UUID(o["asset_id"]), o["symbol"], D(o["filled_qty"]),
-                     D(o["filled_avg_price"]), o["filled_at"]) for o in self.orders.values()]
+                     D(o["filled_avg_price"]), (o["filled_at"], 0)) for o in self.orders.values()]
         if len(actual) != len(snapshot.activities) or sorted(actual) != sorted(expected):
             raise ValueError("Unreconciled simulated fill")
         if snapshot.commitments != 0 or snapshot.transfers != "clear":
@@ -162,7 +165,7 @@ class Opening:
 
 @pytest.mark.parametrize("target,fault", [
     ("0.55", None), ("1", None), ("0", None), ("0.55", "late"), ("0.55", "position"),
-    ("0.55", "wrong_order"), ("0.55", "missing"), ("1", "extra"),
+    ("0.55", "wrong_order"), ("0.55", "adjacent"), ("0.55", "missing"), ("1", "extra"),
 ])
 def test_full_formation_or_hold_before_second_order(disposable_databases, target, fault):
     binding = ex.Binding(account=ACCOUNT, first=FIRST, capital=CAPITAL, compound=True,
@@ -202,6 +205,7 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, target
                 assert len(run.orders) == 1 and ex.status(db, binding, cmd) == "ready"
                 assert len(run.events) == run.baseline + 14
                 expected = {"wrong_order": "Unreconciled simulated fill", "extra": "Unexpected simulated holding",
+                            "adjacent": "Unreconciled simulated fill",
                             "missing": "Unproven simulated funding"}
                 assert run.rejected == expected.get(fault, "Unverified Roth directory")
                 break

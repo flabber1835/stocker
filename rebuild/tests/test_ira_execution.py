@@ -169,6 +169,18 @@ def test_crash_after_transmission_lookup_only(db, disposable_database, disposabl
     replay(db, disposable_databases)
 
 
+def test_reconcile_will_not_overwrite_a_partial_with_a_missing_time_bound(db):
+    f = Fixture(status="partially_filled")
+    first, _ = ex.run(db, BINDING, PLAN, EVIDENCE, NOW, f.adapter)
+    raw = canonical_json(dict(f.first, filled_qty="2", filled_at=None))
+    assert ex.reconcile(db, BINDING, first, raw) == "unknown"
+    db.execute("UPDATE roth_execution.delivery SET seen = seen - 'last_known' WHERE attempted")
+    assert ex.reconcile(db, BINDING, first, raw, timestamps={UUID(f.first["id"]): NOW}) == "conflict"
+    assert ex.halted(db, BINDING) == "invalid_fill"
+    assert ex.status(db, BINDING, first) == "partial"
+    assert f.calls == ["GET", "POST"]
+
+
 def test_partial_cancel_late_fill_no_replacement(db, disposable_databases):
     f = Fixture(status="partially_filled")
     one, two = ex.run(db, BINDING, PLAN, EVIDENCE, NOW, f.adapter)

@@ -42,6 +42,39 @@ remains in the window. One nanosecond after receipt is too late. Keep
 the full original timestamp string in the input to each record digest so
 two distinct wire values in the same microsecond still disagree.
 
+### Order and activity time agreement
+
+The offline order decoder and the activity reader use the same exact UTC
+instant for a fill. Preserve the microsecond ceiling used by the inventory
+cursor and the signed difference from that ceiling in nanoseconds, from
+−999 through zero. Comparing the pair in order compares the actual event.
+An event one nanosecond before an attempt is too early even if its ceiling
+is the attempt time. An event one nanosecond after receipt is too late.
+Reject decreasing execution times, and require an identical instant on
+repeated evidence for the same cumulative fill. A supplemental timestamp
+expressed as a datetime is exact to microseconds and cannot corroborate a
+different instant within that microsecond.
+For sub-microsecond supplements supply the complete activity instant
+(ceiling and signed nanosecond difference). A bare ceiling loses precision.
+Reject a supplement that disagrees with an order's own time.
+
+When a larger cumulative fill omits its time, retain the last observed
+instant as a lower bound in the private delivery. Carry it across further
+untimed updates and cold recovery until a timed update supersedes it.
+Leave the current fill time unknown and withhold its receipt. A timestamp
+supplement must respect the same bound. A missing bound after a journaled
+partial fill requires review. Never substitute the lower bound for the
+missing event.
+
+Keep the difference on private fill activities and delivery observations,
+including incidents and recovery images. Omit zero in serialization to
+preserve existing whole-microsecond fixtures. The economic journal keeps
+the UTC ceiling for sequencing. Use the independently sealed delivery when
+matching fill evidence or checking the lower time bound during restore.
+The journal alone cannot recover additional precision from an old record.
+This comparison does not establish the quantity, fee, or funding evidence
+required for a replacement purchase. It adds no authority or network access.
+
 Each private snapshot carries a sorted, unique set of account-scoped SHA-256
 digests covering all activity IDs observed since the independent anchor.
 Retain the ID digests after aging out row details. Reject any return of a

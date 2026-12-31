@@ -99,6 +99,40 @@ def test_fill_outside_dispatch_interval_never_releases_sibling(db, offset, dispo
     replay(db, disposable_databases)
 
 
+def test_fill_one_nanosecond_before_attempt_is_preserved_as_an_incident(db, disposable_databases):
+    attempt = NOW + timedelta(microseconds=1)
+    peer = Fixture(failure=lambda row: row.update(filled_at=NOW.strftime("%Y-%m-%dT%H:%M:%S.000000999Z")))
+    assert step(db, peer, stamp=attempt) == "conflict"
+    assert ex.halted(db, BINDING) == "invalid_fill"
+    body, = db.execute("SELECT body::text FROM roth_execution.incidents").fetchone()
+    assert ex.Incident.model_validate_json(body).incoming.instant == (attempt, -1)
+    assert peer.calls == ["GET", "POST"]
+    replay(db, disposable_databases)
+
+
+def test_lookup_preserves_nanoseconds_and_restore_checks_the_exact_attempt_bound(db, disposable_databases):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    received = NOW + timedelta(microseconds=1)
+    peer.first.update(status="filled", filled_qty="54.99", filled_avg_price="100",
+                      filled_at=NOW.strftime("%Y-%m-%dT%H:%M:%S.000000123Z"))
+    assert step(db, peer, stamp=received) == "filled"
+    first, _ = ex.lookup(db, BINDING, PLAN)
+    assert ex._delivery(db, first).seen.instant == (received, -877)
+
+    def delay_attempt(raw):
+        delivery, = (d for d in raw["delivery"] if d["attempted"])
+        assert delivery["seen"]["offset_ns"] == -877
+        delivery["attempted_at"] = delivery["seen_at"]
+
+    replay(db, disposable_databases, delay_attempt)
+    db.execute("UPDATE roth_execution.delivery SET attempted_at=seen_at WHERE attempted")
+    with pytest.raises(ValueError):
+        step(db, peer, 1, stamp=received)
+    assert ex.halted(db, BINDING) == "stage_integrity"
+    assert peer.calls == ["GET", "POST", "GET"]
+
+
 def test_cannot_substitute_a_filled_prefix_or_a_stale_read(db):
     peer = Fixture()
     assert step(db, peer) == "filled"
@@ -312,6 +346,55 @@ def test_partial_then_final_never_repeats_original_post(db, disposable_databases
     peer.first.update(status="filled", filled_qty="54.99")
     assert step(db, peer) == "filled"
     assert peer.calls == ["GET", "POST", "GET", "GET"]
+    replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("quantity,ns", [("1", 501), ("2", 499)])
+def test_partial_cannot_change_time_or_regress_within_a_microsecond(db, disposable_databases, quantity, ns):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    received = NOW + timedelta(microseconds=1)
+    partial = NOW.strftime("%Y-%m-%dT%H:%M:%S.000000")
+    peer.first.update(status="partially_filled", filled_qty="1", filled_avg_price="100", filled_at=partial + "500Z")
+    assert step(db, peer, stamp=received) == "partial"
+    peer.first.update(filled_qty=quantity, filled_at=f"{partial}{ns}Z")
+    assert step(db, peer, stamp=received) == "conflict"
+    assert ex.halted(db, BINDING) == "conflict"
+    assert peer.calls == ["GET", "POST", "GET", "GET"]
+    replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("last,expected", [(499, "conflict"), (501, "partial"), (499, "damaged")])
+def test_untimed_updates_preserve_the_prior_fill_bound(db, disposable_databases, last, expected):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    received = NOW + timedelta(microseconds=1)
+    stamp = NOW.strftime("%Y-%m-%dT%H:%M:%S.000000")
+    peer.first.update(status="partially_filled", filled_qty="1", filled_avg_price="100", filled_at=stamp + "500Z")
+    assert step(db, peer, stamp=received) == "partial"
+    for quantity in ("2", "3"):
+        peer.first.update(filled_qty=quantity, filled_at=None)
+        assert step(db, peer, stamp=received) == "pending"
+    first, _ = ex.lookup(db, BINDING, PLAN)
+    pending = ex._delivery(db, first).seen
+    assert pending.instant is None and pending.receipt(first) is None
+    assert pending.last_known == (received, -500)
+
+    def erase_bound(raw):
+        delivery, = (d for d in raw["delivery"] if d["attempted"])
+        del delivery["seen"]["last_known"]
+
+    replay(db, disposable_databases, erase_bound)
+    peer.first.update(filled_qty="4", filled_at=f"{stamp}{last}Z")
+    if expected == "damaged":
+        db.execute("UPDATE roth_execution.delivery SET seen = seen - 'last_known' WHERE attempted")
+        calls = list(peer.calls)
+        with pytest.raises(ValueError):
+            step(db, peer, stamp=received)
+        assert ex.halted(db, BINDING) == "stage_integrity" and peer.calls == calls
+        return
+    assert step(db, peer, stamp=received) == expected
+    assert peer.calls.count("POST") == 1
     replay(db, disposable_databases)
 
 
