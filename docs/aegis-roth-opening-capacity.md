@@ -89,6 +89,40 @@ a fenced restore. No new order, automatic hold release or restart of the
 same trade. These tests use only simulated fills and in-memory recovery
 stores. They grant no access to a broker or deployed instance.
 
+## 5.30 · Last safe time to start a simulated sale
+
+A direct call to the disarmed stepped dispatcher could start a sale one
+second before the opening ended even when the full rotation schedule was
+impossible. Add a mandatory time veto to this path. Keep broker access,
+the live hold, the two-second freshness rule and all existing funding,
+posting and permission checks unchanged.
+
+Use the same serial reservation math as the offline scheduler. For this
+exercise budget two activity pages per batch, a fresh bulk directory,
+four fill polls per order and seven seconds per group. Treat the preceding
+minute as fully occupied when estimating the time needed from any check.
+These are explicit simulation assumptions. This calculation can veto a
+sale but cannot reserve actual capacity, predict a fill, or make a slower
+caller’s plan safe. A real account still requires a shared durable rate
+budget and a schedule based on its actual work.
+
+Before claiming a rotation, count both claims, every sale and replacement,
+and both inventory confirmations. Before attempting each remaining sale,
+count just the unfilled sale suffix, sale confirmation and full replacement
+stage. Derive that suffix from the verified journal. Compute an exclusive
+cutoff by subtracting the corresponding schedule duration from the end
+of the opening. The duration is translation invariant because each run
+starts with a full quiet minute and uses only relative reservations.
+Equal time is too late. The earlier of this cutoff and any caller-supplied
+deadline applies. Recheck at the delivery marker, after its commit, and at
+the simulated handoff after encoding.
+
+If capacity runs out, persist a hold. Keep the original possible-delivery
+marker on any interruption after its commit. A hold must never suppress
+lookups of previously attempted orders, force a repeat send, authorize
+sales or generate a compensating order. Pure sales, formation, purchases
+after confirmed sales and idle sessions keep their existing behavior.
+
 ## Qualification
 
 Price a synthetic January 4 formation from the preceding verified model and

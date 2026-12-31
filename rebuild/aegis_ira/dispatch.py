@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Callable
 from uuid import UUID
 
-from . import broker, execution as ex, guard, guard_journal as journal
+from . import broker, execution as ex, guard, guard_journal as journal, pacing
 from .guard_journal import _require
 
 
@@ -59,6 +59,9 @@ def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, n
                 ex._stop(ledger, "proceeds_review")
                 return None
             _require(decision.stage == "sell")
+            if now >= pacing.rotation_cutoff(plan):
+                ex._stop(ledger, "rotation_capacity")
+                return None
         if row == ("rotation",):
             # The independent inventory confirmation must precede the purchase claim.
             latest = ex._previous(ledger, binding)
@@ -181,12 +184,13 @@ def _time(clock):
 class _Handoff:
     """Check the simulated send after encoding and keep the actual attempt time."""
 
-    def __init__(self, plan, reading, attempted, stamp, clock, send_before):
+    def __init__(self, plan, reading, attempted, stamp, clock, send_before, rotation_end):
         _, end = guard.opening_window(plan.close, plan.opening)
         oldest = min((reading.observed, *(q.observed for q in reading.inventory)))
         # Any required permission postdates this inventory and cannot extend its life.
         self.deadline = oldest + guard.EVIDENCE_AGE
         self.end = end if send_before is None else min(end, send_before)
+        self.rotation_end = rotation_end
         self.attempted = attempted
         self.stamp = stamp
         self.clock = clock
@@ -196,6 +200,8 @@ class _Handoff:
         now = _time(self.clock)
         if now is None or not (self.stamp <= now < self.end and now <= self.deadline):
             raise guard._Hold("stale")
+        if self.rotation_end is not None and now >= self.rotation_end:
+            raise guard._Hold("rotation_capacity")
         self.sent = now
 
     def record(self, ledger, command):
@@ -216,8 +222,8 @@ def _observe(ledger, command, peer, clock, *, handoff=None):
             observation = peer._read(command, "POST", before_post=handoff)
         if observation is not None:
             received = _time(clock)
-    except guard._Hold:
-        ex._stop(ledger, "stage_evidence")
+    except guard._Hold as exc:
+        ex._stop(ledger, "rotation_capacity" if exc.args == ("rotation_capacity",) else "stage_evidence")
         return "held"
     except broker.Malformed as exc:
         return ex._incident(ledger, ex._delivery(ledger, command), "invalid_order", raw=exc.digest)
@@ -314,6 +320,14 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
         if not command:
             ex._confirm(ledger, plan, stage, *result, ())
             return "confirmed"
+        # Only an untouched sale consumes this budget. Pending orders above must
+        # still be reconciled, even after the placement window or a durable stop.
+        rotation_end = None
+        if command.side == "sell" and _rotation(plan):
+            rotation_end = pacing.rotation_cutoff(plan, remaining_sales=len(remaining))
+            if attempted >= rotation_end:
+                ex._stop(ledger, "rotation_capacity")
+                return "held"
         _require(ledger.execute("""
             UPDATE roth_execution.delivery SET attempted=true,attempted_at=%s
             WHERE request=%s AND NOT attempted AND NOT retired
@@ -334,8 +348,12 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
         if needs_permission and not _permitted(binding, plan, attempted, stamp, permission):
             ex._stop(ledger, "proceeds_review")
             return "held"
-        if _validate(ledger, event, prefix, remaining, reading, stamp) is None or stamp < attempted:
+        if (_validate(ledger, event, prefix, remaining, reading, stamp) is None or stamp < attempted
+                or (send_before is not None and stamp >= send_before)):
             ex._stop(ledger, "stage_evidence")
             return "held"
-        handoff = _Handoff(plan, reading, attempted, stamp, clock, send_before)
+        if rotation_end is not None and stamp >= rotation_end:
+            ex._stop(ledger, "rotation_capacity")
+            return "held"
+        handoff = _Handoff(plan, reading, attempted, stamp, clock, send_before, rotation_end)
         return _observe(ledger, command, peer, clock, handoff=handoff)

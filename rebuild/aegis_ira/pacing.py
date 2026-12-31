@@ -68,10 +68,7 @@ class Window:
     calls: int
 
 
-def schedule(plan: guard.Plan, earliest: datetime, *, assets: int, pages: int, bulk: bool,
-             duration: timedelta, fill_polls: int = 1) -> tuple[Window, ...]:
-    """Preflight all stages. Each group's duration must include every planned poll and wait."""
-    plan = guard.Plan.model_validate(plan)
+def _groups(plan: guard.Plan, assets: int, pages: int, bulk: bool, fill_polls: int) -> tuple[tuple[int, ...], ...]:
     cost = read_cost(assets, pages, bulk=bulk)
     if type(fill_polls) is not int or not 1 <= fill_polls <= _LIMIT - cost - 2:
         raise ValueError("Invalid fill poll budget")
@@ -85,13 +82,42 @@ def schedule(plan: guard.Plan, earliest: datetime, *, assets: int, pages: int, b
     sales = sum(line.sell > 0 for line in plan.lines)
     buys = sum(line.buy > 0 for line in plan.lines)
     stages = (sales, buys) if sales and buys else (sales + buys,)
+    # Even an idle stage requires both a claim and an independent confirmation.
+    return tuple((cost,) + (order_cost,) * legs + (cost,) for legs in stages)
+
+
+def schedule(plan: guard.Plan, earliest: datetime, *, assets: int, pages: int, bulk: bool,
+             duration: timedelta, fill_polls: int = 1) -> tuple[Window, ...]:
+    """Preflight all stages. Each group's duration must include every planned poll and wait."""
+    plan = guard.Plan.model_validate(plan)
+    groups = _groups(plan, assets, pages, bulk, fill_polls)
     pacer = Pacer(plan.close, plan.opening)
     windows = []
-    for legs in stages:
-        # Even an idle stage requires both a claim and an independent confirmation.
-        for index in range(legs + 2):
-            calls = order_cost if 1 <= index <= legs else cost
+    for stage in groups:
+        for calls in stage:
             start = pacer.reserve(earliest, calls, duration)
             earliest = start + duration
             windows.append(Window(start, earliest, pages, assets, bulk, calls))
     return tuple(windows)
+
+
+def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None) -> datetime:
+    """Exclusive veto for a simulated claim or sale. This reserves no actual capacity."""
+    plan = guard.Plan.model_validate(plan)
+    assets = len({line.symbol for line in plan.lines} | {guard.BILL})
+    groups = _groups(plan, assets, pages=2, bulk=True, fill_polls=4)
+    if len(groups) != 2:
+        raise ValueError("Expected a rotation")
+    sales, buys = groups
+    if remaining_sales is not None:
+        if type(remaining_sales) is not int or not 1 <= remaining_sales <= len(sales) - 2:
+            raise ValueError("Invalid remaining sales")
+        # Drop the claim and completed sales. Keep the current sale and the confirmation.
+        sales = sales[-(remaining_sales + 1):]
+    pacer = Pacer(plan.close, plan.opening)
+    start = finish = pacer._free
+    duration = timedelta(seconds=7)
+    for calls in sales + buys:
+        finish = pacer.reserve(finish, calls, duration) + duration
+    # All waits are relative, including a full minute for unknown preceding traffic.
+    return pacer._cutoff - (finish - start)

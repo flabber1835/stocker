@@ -34,3 +34,9 @@ difference without fixing or deleting it. Explicit verification also fails
 when the target is absent. The only success result describes disarmed
 package readback. Use synthetic fixtures for interrupted writes, altered
 files, unsafe permissions, a missing or changing hold and repeat installs.
+
+The [5.30 rotation cutoff](aegis-roth-opening-capacity.md) introduces a
+direct dependency from the dispatcher on the offline pacing module. Include
+that module in any new package built from these sources. Preserve the
+installed 5.19 package as originally sealed and use its original reviewed
+sources for verification. Do not install the later payload over it.

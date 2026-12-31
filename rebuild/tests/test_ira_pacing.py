@@ -7,9 +7,10 @@ from uuid import UUID
 
 import pytest
 
+from aegis_ira import guard
 from aegis_ira.guard import Line
 from aegis_ira.guard_exercise import sample
-from aegis_ira.pacing import Pacer, Window, read_cost, schedule
+from aegis_ira.pacing import Pacer, Window, read_cost, rotation_cutoff, schedule
 
 
 CLOSE = date(2026, 12, 31)
@@ -153,6 +154,70 @@ def test_late_rotation_refused_before_sales_if_only_last_confirmation_would_miss
     assert windows[-1].end == END - US
     with pytest.raises(ValueError, match="Insufficient opening time"):
         schedule(plan, last, **options)
+
+
+def test_rotation_veto_counts_both_confirmations_and_only_drops_completed_work():
+    plan = sample("sale")[0].model_copy(update=dict(close=CLOSE, opening=OPENING))
+    # One sale and two buys. All seven groups fit in one burst after the quiet minute.
+    assert rotation_cutoff(plan) == END - (60 + 7 * 7) * SECOND
+    assert rotation_cutoff(plan, remaining_sales=1) == END - (60 + 6 * 7) * SECOND
+    # A positive amount of opening time alone cannot justify the first sale.
+    assert rotation_cutoff(plan, remaining_sales=1) < END - SECOND
+
+
+@pytest.mark.parametrize("remaining,seconds", [(None, 483), (20, 476), (19, 469), (11, 377), (1, 289)])
+def test_rotation_veto_matches_exclusive_restart_boundary(remaining, seconds):
+    plan = _plan(True)
+    cutoff = rotation_cutoff(plan, remaining_sales=remaining)
+    assert cutoff == END - seconds * SECOND
+    # Independent call sequence. Sales and buys share one rolling budget, even at a restart.
+    calls = ([15] + [21] * 20 if remaining is None else [21] * remaining) + [15, 15] + [21] * 21 + [15]
+
+    def finish(start):
+        pacer = Pacer(CLOSE, OPENING, restart_at=start)
+        for count in calls:
+            start = pacer.reserve(start, count, 7 * SECOND) + 7 * SECOND
+        return start
+
+    assert finish(cutoff - US) == END - US
+    with pytest.raises(ValueError, match="Insufficient opening time"):
+        finish(cutoff)
+
+
+@pytest.mark.parametrize("remaining", [True, False, 1.0, "1", 0, -1, 21])
+def test_rotation_veto_rejects_invalid_suffix(remaining):
+    with pytest.raises(ValueError, match="Invalid remaining sales"):
+        rotation_cutoff(_plan(True), remaining_sales=remaining)
+
+
+@pytest.mark.parametrize("remaining", [None, 1])
+def test_rotation_veto_rejects_nonrotation(remaining):
+    plan = _plan(True)
+    sale_only = tuple(line for line in plan.lines if line.sell)
+    idle = tuple(line.model_copy(update=dict(sell=D(0))) for line in sale_only)
+    for candidate in (_plan(False), plan.model_copy(update=dict(lines=sale_only)),
+                      plan.model_copy(update=dict(lines=idle))):
+        with pytest.raises(ValueError, match="Expected a rotation"):
+            rotation_cutoff(candidate, remaining_sales=remaining)
+
+
+def test_rotation_veto_rejects_bad_universe_or_invalid_calendar():
+    plan = _plan(True)
+    invalid = (plan.lines[0], *plan.lines[:-1])
+    no_bill = tuple(line.model_copy(update=dict(symbol="NEW20")) if line.symbol == "BIL" else line
+                    for line in plan.lines)
+    for candidate in (plan.model_copy(update=dict(lines=invalid)), plan.model_copy(update=dict(lines=no_bill)),
+                      plan.model_copy(update=dict(opening=date(2027, 1, 5)))):
+        with pytest.raises(ValueError):
+            rotation_cutoff(candidate)
+
+
+@pytest.mark.parametrize("remaining,seconds", [(None, 109), (1, 102)])
+def test_rotation_veto_refuses_impossible_schedule_even_at_open(monkeypatch, remaining, seconds):
+    plan = sample("sale")[0].model_copy(update=dict(close=CLOSE, opening=OPENING))
+    monkeypatch.setattr(guard, "opening_window", lambda *_: (BEGIN, BEGIN + seconds * SECOND))
+    with pytest.raises(ValueError, match="Insufficient opening time"):
+        rotation_cutoff(plan, remaining_sales=remaining)
 
 
 @pytest.mark.parametrize("polls", [None, False, True, -1, 0, 1.0, 136, 10**100])

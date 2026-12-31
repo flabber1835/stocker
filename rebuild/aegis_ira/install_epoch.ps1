@@ -4,7 +4,7 @@
 function Get-RothEpochFiles {
     return 'broker.py','capital.py','checkpoint.py','dispatch.py','execution.py',
         'execution_recovery.py','guard.py','guard_journal.py','guard_recovery.py',
-        'inventory.py','qualification.py','sizing.py','transition.py','vault.py'
+        'inventory.py','pacing.py','qualification.py','sizing.py','transition.py','vault.py'
 }
 
 function Get-RothEpochSource { return $PSScriptRoot }
