@@ -272,6 +272,18 @@ function Publish-RothReaderResult($Context,$Payload,$Config) {
     } finally { $serial.Dispose() }
 }
 
+function Read-RothReaderMarket($MarketPath,$MarketHash,$ServiceSid) {
+    # The imported SMB helper declares $File as a string. Use a separate
+    # scope and a distinct stream name while pinning the protected input.
+    $readerMarketStream=[IO.File]::OpenRead($MarketPath)
+    try {
+        Assert-AegisTransport ((Get-AegisHash $readerMarketStream) -ceq $MarketHash)
+        $provider=Read-RothProtectedInput $MarketPath 'market.bin' $ServiceSid
+        Assert-AegisSplitKeys $provider @('key','secret')
+        return $provider
+    } finally { $readerMarketStream.Dispose() }
+}
+
 function Invoke-RothReaderWorker([string]$Kind,[string]$Tag) {
     Add-Type -AssemblyName System.Security
     $base54='C:\ProgramData\AegisMaxRoth54'
@@ -303,12 +315,7 @@ function Invoke-RothReaderWorker([string]$Kind,[string]$Tag) {
     Assert-RothReaderInput $intent $release
     # Keep exactly the enrolled, protected key file stable across the private read.
     $market="$base55\market.bin"
-    $file=[IO.File]::OpenRead($market)
-    try {
-        Assert-AegisTransport ((Get-AegisHash $file) -ceq $release.market)
-        $provider=Read-RothProtectedInput $market 'market.bin' $who.Sid
-        Assert-AegisSplitKeys $provider @('key','secret')
-    } finally { $file.Dispose() }
+    $provider=Read-RothReaderMarket $market $release.market $who.Sid
     $context59=@{private=$private;service=$service;base=$base59;market=$market;tag=$Tag;engine=$engine.run;release=$release}
     $payload59=@{mode=$Kind;boot=$boot;support=$config.build;expected=$intent.account_number;provider=$provider}
     Publish-RothReaderResult $context59 $payload59 $config
