@@ -46,16 +46,22 @@ export function createServer58({ origin, login, root }, boot, renderer = face) {
     async render(status, key) {
       const deadline = deadlineAfter(status.close)
       const row = await projected(root, status, deadline)
-      const read = row ? await latestSession(root, row, status) : null
+      let health = null
+      try {
+        const evidence = await record(join(root, "monitor.json"), 2048)
+        if (evidence?.version === 1 && evidence.boot === boot && evidence.nonce === status.nonce &&
+            evidence.observed === status.observed && evidence.close === status.close) health = evidence
+      } catch { /* A previous support revision may have no separate monitor record. */ }
+      const read = row && health?.reader !== "hold" ? await latestSession(root, row, status) : null
       const now = Date.now()
       const due = deadline ?? row?.deadline ?? Infinity
       const overdue = status.close !== status.due || now >= due
       const until = !overdue && read ? sessionUntil(read.value, read.checked, now) : null
-      const session = until ? { kind: read.value.kind, cents: read.value.cents } : null
+      const session = until ? { kind: read.value.kind, cents: read.value.cents, date: read.value.date } : null
       const expires = Math.min(status.observed + 150000, overdue ? Infinity : due, until ?? Infinity)
       const portrait = row && !overdue ? { days: row.days, slots: row.slots } : null
       if (now >= expires) throw Error("Expired status")
-      const body = await renderer.renderFace({ status, portrait, now, bell: bells(now), key, overdue, expires, session })
+      const body = await renderer.renderFace({ status, portrait, now, bell: bells(now), key, overdue, expires, session, health })
       return { body, expires }
     },
     missing: key => renderer.renderMissing(key)

@@ -79,7 +79,12 @@ test("mechanical spin, five stops, and no sign-specific sound until the final st
   assert.equal(peak(flat, last + 0.3), 0)
 })
 
-test("only one extra reel respins at once and the significant reels stay left", () => {
+test("sub-dollar moves and exact zero are described distinctly", () => {
+  for (const [cents, expected] of [[-49,"Rounds to "], [1,"Rounds to "], [0,"No change, "]])
+    assert.equal(spin(cents).within(".rx-read").textContent, expected + "0 US dollars")
+})
+
+function spin(cents, check = () => {}) {
   let clock = 0
   const timers = [], nodes = new Map(), digits = [.74, .42]
   const node = () => ({
@@ -93,8 +98,8 @@ test("only one extra reel respins at once and the significant reels stay left", 
     return nodes.get(selector)
   }
   const js = readFileSync(new URL("./reels.mjs", import.meta.url), "utf8").replace(/^export /gm, "")
-  runInNewContext(js + "\nwireReels(within, {}, () => ({cents:1200,kind:'close'}), () => true, () => false)", {
-    within, Math: Object.assign(Object.create(Math), { random: () => digits.shift() }),
+  runInNewContext(js + "\nwireReels(within, {}, () => ({cents,kind:'close',date:'2026-12-31'}), () => true, () => false)", {
+    within, cents, Math: Object.assign(Object.create(Math), { random: () => digits.shift() }),
     document: { hidden: false, createElementNS: node, createElement: node },
     performance: { now: () => clock }, requestAnimationFrame: () => 1,
     cancelAnimationFrame() {}, clearTimeout() {},
@@ -113,9 +118,17 @@ test("only one extra reel respins at once and the significant reels stay left", 
       const face = drum.children.find(x => !x.hidden && x.style.transform.startsWith("translateY(0"))
       return face.children[0].children[0].textContent
     })
-    assert.equal(state.join(""), expected)
-    assert.equal(within(".rx-read").textContent, ms < 5310 ? "Reels spinning" : "Profit of 12 US dollars")
+    check(state.join(""), expected, ms, within)
   }
+  return { within }
+}
+
+test("only one extra reel respins at once and the significant reels stay left", () => {
+  const { within } = spin(1200, (state, expected, ms, lookup) => {
+    assert.equal(state, expected)
+    assert.equal(lookup(".rx-read").textContent, ms < 5310 ? "Reels spinning" : "Profit of 12 US dollars")
+  })
+  assert.equal(within(".rx-timing").textContent, "Close 12/31 · USD")
 })
 
 const now = Date.UTC(2026, 11, 30, 22)
@@ -150,6 +163,38 @@ test("model requires a fresh held current generation and complete, narrow eviden
   for (const change of [{ symbol: "<" }, { action: "OPEN" }, { cooldown: 5 }, { balance: 0 }]) {
     const changed = [...slots.slice(0, -1), { ...slots.at(-1), ...change }]
     assert.equal(validPortrait({ ...row, slots: changed }, status, published, now), false)
+  }
+})
+
+test("only rolling defers refresh, with one reload on a visible return", () => {
+  const html = renderFace({ ...input, expires: now + 140000 })
+  const script = html.match(/<script nonce="test">([\s\S]*)<\/script>/)[1]
+  for (const view of ["profit", "loss", "flat", "rolling", "door"]) {
+    const callbacks = {}, timeouts = [], nodes = new Map()
+    const querySelector = sel => {
+      if (!nodes.has(sel)) nodes.set(sel, { dataset:{}, addEventListener(){}, setAttribute(){}, removeAttribute(){} })
+      return nodes.get(sel)
+    }
+    const register = (key, fn) => { callbacks[key] = fn }
+    let reloads = 0
+    runInNewContext(script, {
+      document: { hidden:false, querySelector, addEventListener:register },
+      addEventListener:register, performance:{now:()=>0}, matchMedia:()=>({matches:true}),
+      location: {reload(){ reloads++ }}, cancelAnimationFrame(){}, clearTimeout(){},
+      setTimeout(fn, ms){ timeouts.push({ fn, ms }) }
+    })
+    querySelector(".rx-door").dataset.view = view
+    timeouts.find(x => x.ms === 30000).fn()
+    if (view === "rolling") {
+      assert.equal(reloads, 0)
+      querySelector(".rx-door").dataset.view = "profit"
+      timeouts.at(-1).fn()
+    }
+    assert.equal(reloads, 1)
+    callbacks.pageshow({persisted:true})
+    callbacks.visibilitychange()
+    assert.equal(reloads, 1)
+    assert.equal(querySelector("main").hidden, true)
   }
 })
 

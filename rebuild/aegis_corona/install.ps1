@@ -287,6 +287,147 @@ function Suspend-CoronaRetry($C,$New) {
     Assert-AegisTransport (!$job.Enabled -and !$job.GetInstances(0).Count -and !(Get-CoronaListenerId))
 }
 
+function Get-CoronaRecord($C,$Action,$Phase) {
+    Assert-AegisTransport ($Action -is [string] -and $Action -cin 'Upgrade','Backout','Install','Rollback' -and
+        $Phase -is [string] -and $Phase -cin 'prepared','drained','saved','promoted','started','verified')
+    $prior=if ($Action -cin 'Upgrade','Backout') { '38d59ca450b835c3c955af478616ab59737796b8' } else { $C.build }
+    $next=[Text.Encoding]::ASCII.GetString($C.package.assets['revision.txt'])
+    Assert-AegisTransport ($next -cmatch '\A[a-f0-9]{40}\z' -and $prior -cne $next)
+    return ([ordered]@{version=1;task='Aegis 5.5 Roth Display';enabled=$true;sid=$C.sid;support=$C.build
+        proof=$C.proof;prior=$prior;next=$next;action=$Action;phase=$Phase} | ConvertTo-Json -Compress)
+}
+
+function Read-CoronaRecord($C) {
+    $path="$($C.root)\corona-transition.json"
+    Assert-CoronaAccess $path $false $C.sid
+    Assert-AegisTransport ([IO.FileInfo]::new($path).Length -le 1024)
+    $record=[IO.File]::ReadAllText($path)|ConvertFrom-Json
+    $canonical=Get-CoronaRecord $C $record.action $record.phase
+    Assert-CoronaBytes $path ([Text.Encoding]::ASCII.GetBytes($canonical)) $C.sid
+    return $record
+}
+
+function Set-CoronaPhase($C,$Phase) {
+    if (!$C.ContainsKey('transition')) { return }
+    $qualificationRoot=$C.root
+    $path="$qualificationRoot\corona-transition.json"
+    $stage='corona-'+[guid]::NewGuid().ToString('N')+'.tmp'
+    $temp=Join-Path $qualificationRoot $stage
+    $bytes=[Text.Encoding]::ASCII.GetBytes((Get-CoronaRecord $C $C.transition $Phase))
+    Write-AegisQualificationFile $stage $bytes
+    Assert-CoronaBytes $temp $bytes $C.sid
+    $stream=[IO.File]::Open($temp,'Open','Write','None')
+    try { $stream.Flush($true) } finally { $stream.Dispose() }
+    if ($Phase -ceq 'prepared') { [IO.File]::Move($temp,$path) }
+    else {
+        Assert-AegisTransport ((Read-CoronaRecord $C).action -ceq $C.transition)
+        [IO.File]::Replace($temp,$path,[NullString]::Value)
+    }
+    Assert-CoronaBytes $path $bytes $C.sid
+}
+
+function Get-CoronaCurrentJob($C) {
+    $job=$C.folder.GetTask('Aegis 5.5 Roth Display')
+    return Get-CoronaJob $C $job.Enabled
+}
+
+function Restore-CoronaTransition($C,$Older) {
+    # A crash may precede any progress update. Only exact byte sets and
+    # known task states can establish which operations actually completed.
+    $action=(Read-CoronaRecord $C).action
+    $active="$($C.root)\corona"
+    $job=Get-CoronaCurrentJob $C
+    $instances=$job.GetInstances(0).Count
+    $stopped=!$job.Enabled -and $instances -eq 0
+    if ($stopped) { Assert-AegisTransport ($job.State -eq 1 -and !(Get-CoronaListenerId)) }
+    else { Assert-AegisTransport ($instances -le 1) }
+    Assert-CoronaDirectory "$($C.root)\corona-rollback" $C.package.old $C.sid
+    $new=$true
+    if ($action -cin 'Upgrade','Backout') {
+        Assert-CoronaDispatch $C $C.package.new
+        $forward=$action -ceq 'Upgrade'
+        $from,$to=$Older,$C.package.assets
+        $save,$stage="$($C.root)\corona-58","$($C.root)\corona-59"
+        if (!$forward) { $from,$to=$to,$from; $save,$stage=$stage,$save }
+        $saved=Test-Path -LiteralPath $save
+        $staged=Test-Path -LiteralPath $stage
+        $live=Test-Path -LiteralPath $active
+        Assert-AegisTransport (([int]$saved+[int]$staged+[int]$live) -eq 2)
+        if ($saved) { Assert-CoronaDirectory $save $from $C.sid }
+        if ($staged) { Assert-CoronaDirectory $stage $to $C.sid }
+        if ($live) {
+            $payload=if ($saved) { $to } else { $from }
+            Assert-CoronaDirectory $active $payload $C.sid
+        }
+        if ($stopped -and $saved) {
+            if ($live) { [IO.Directory]::Move($active,$stage) }
+            [IO.Directory]::Move($save,$active)
+            $saved=$false
+        } else { Assert-AegisTransport $live }
+        $C.previous=($forward -ne $saved)
+        $payload=if ($saved) { $to } else { $from }
+        Assert-CoronaDirectory $active $payload $C.sid
+    } else {
+        Assert-CoronaDirectory $active $C.package.assets $C.sid
+        $from,$to=$C.package.old,$C.package.new
+        if ($action -ceq 'Rollback') { $from,$to=$to,$from }
+        $changed=@()
+        foreach ($leaf in $from.Keys) {
+            $path=Join-Path $C.root $leaf
+            try { Assert-CoronaBytes $path $from[$leaf] $C.sid }
+            catch { Assert-CoronaBytes $path $to[$leaf] $C.sid; $changed+=$leaf }
+        }
+        if ($stopped) {
+            foreach ($leaf in $changed) { Set-CoronaDispatch $C $leaf $to $from }
+            $changed=@()
+        }
+        $new=($action -ceq 'Rollback') -ne ($changed.Count -gt 0)
+        $dispatch=if ($new) { $C.package.new } else { $C.package.old }
+        Assert-CoronaDispatch $C $dispatch
+    }
+    if ($stopped) {
+        if ($action -cin 'Upgrade','Backout') { Start-CoronaVersion $C $payload $C.previous; return }
+        Start-CoronaJob $C $dispatch
+    } elseif (!$job.Enabled) {
+        # Interrupted after disabling, with original verified process still attached.
+        $handle=Get-CoronaHandle $C $new
+        try {
+            Assert-AegisTransport (!$job.Enabled -and $job.GetInstances(0).Count -eq 1 -and !$handle.HasExited)
+            $job.Enabled=$true
+        } finally { $handle.Dispose() }
+    }
+    Wait-CoronaHealthy $C $new
+}
+
+function Invoke-CoronaTransition($C,$Older,$Step) {
+    $path="$($C.root)\corona-transition.json"
+    $qualificationRoot=$C.root
+    $lock="$qualificationRoot\corona-transition.lock"
+    if (!(Test-Path -LiteralPath $lock)) { Write-AegisQualificationFile 'corona-transition.lock' ([byte[]]@(1)) }
+    Assert-CoronaBytes $lock ([byte[]]@(1)) $C.sid
+    $guard=[IO.File]::Open($lock,'Open','Read','None')
+    try {
+        if ($Step -ceq 'Recover') {
+            Restore-CoronaTransition $C $Older
+        } else {
+            $C.transition=$Step
+            Set-CoronaPhase $C prepared
+            try {
+                if ($Step -cin 'Upgrade','Backout') { Switch-CoronaVersion $C $Older ($Step -ceq 'Upgrade') }
+                else { Switch-CoronaDisplay $C ($Step -ceq 'Install') }
+                Set-CoronaPhase $C verified
+            } catch {
+                Restore-CoronaTransition $C $Older
+                $null=Read-CoronaRecord $C
+                [IO.File]::Delete($path)
+                throw
+            }
+        }
+        $null=Read-CoronaRecord $C
+        [IO.File]::Delete($path)
+    } finally { $guard.Dispose(); $C.Remove('transition') }
+}
+
 function Switch-CoronaDisplay($C,[bool]$Install) {
     $from=$C.package.old
     $to=$C.package.new
@@ -298,13 +439,16 @@ function Switch-CoronaDisplay($C,[bool]$Install) {
         Assert-CoronaDirectory "$($C.root)\corona-rollback" $C.package.old $C.sid
         Assert-CoronaDispatch $C $from
         Stop-CoronaDisplay $C (!$Install)
+        Set-CoronaPhase $C drained
         try {
             foreach ($leaf in $to.Keys) {
                 Set-CoronaDispatch $C $leaf $from $to
                 $changed+=$leaf
             }
             Assert-CoronaDirectory "$($C.root)\corona" $C.package.assets $C.sid $gate
+            Set-CoronaPhase $C promoted
             Start-CoronaJob $C $to
+            Set-CoronaPhase $C started
             Wait-CoronaHealthy $C $Install
         } catch {
             Suspend-CoronaRetry $C $Install
@@ -325,6 +469,7 @@ function Start-CoronaVersion($C,$Assets,[bool]$Previous) {
         Assert-CoronaDirectory $current $Assets $C.sid $guard
         try {
             Start-CoronaJob $C $C.package.new
+            Set-CoronaPhase $C started
             Wait-CoronaHealthy $C $true
         } catch {
             Suspend-CoronaRetry $C $true
@@ -350,6 +495,7 @@ function Switch-CoronaVersion($C,$Older,[bool]$Forward) {
         Assert-CoronaDirectory $active $from $C.sid $guard
         Assert-CoronaDispatch $C $C.package.new
         Stop-CoronaDisplay $C $true
+        Set-CoronaPhase $C drained
     } finally { $guard.Dispose() }
     # Only the disabled Display task can start a projector. No running
     # projector or listener can have survived the exclusive guard and drain.
@@ -358,9 +504,11 @@ function Switch-CoronaVersion($C,$Older,[bool]$Forward) {
     try {
         [IO.Directory]::Move($active,$save)
         $saved=$true
+        Set-CoronaPhase $C saved
         Assert-CoronaDirectory $save $from $C.sid
         [IO.Directory]::Move($stage,$active)
         $switched=$true
+        Set-CoronaPhase $C promoted
         Start-CoronaVersion $C $to (!$Forward)
     } catch {
         if ($switched) {
@@ -388,7 +536,7 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58) 
         $Build58 -is [string] -and $Build58 -cmatch '\A[a-f0-9]{40}\z' -and
         $Build55 -is [string] -and $Build55 -cmatch '\A[a-f0-9]{40}\z' -and $Build58 -cne $Build55 -and
         $Proof54 -is [string] -and $Proof54 -cmatch '\A[a-f0-9]{64}\z' -and
-        $Step58 -is [string] -and $Step58 -cin 'Check','Install','Verify','Rollback','Upgrade','Backout','CheckPrevious')
+        $Step58 -is [string] -and $Step58 -cin 'Check','Install','Verify','Rollback','Upgrade','Backout','CheckPrevious','Recover')
     $reviewed=[IO.Path]::GetFullPath("$PSScriptRoot\..\..")
     $pkg=Get-CoronaPayload $reviewed $Manifest $Build58
     $scheduler=Get-AegisRecoveryScheduler
@@ -412,8 +560,14 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58) 
     }
     $new=$Step58 -cin 'Verify','Rollback','Upgrade','Backout','CheckPrevious'
     $changing=$Step58 -cin 'Upgrade','Backout','CheckPrevious'
+    $journal=Test-Path -LiteralPath "$root\corona-transition.json"
+    if ($Step58 -ceq 'Recover') {
+        Assert-AegisTransport $journal
+        $changing=(Read-CoronaRecord $context).action -cin 'Upgrade','Backout'
+    } elseif ($Step58 -cin 'Install','Rollback','Upgrade','Backout') { Assert-AegisTransport (!$journal) }
     $context.previous=$Step58 -cin 'Upgrade','CheckPrevious'
     $active=$pkg.assets
+    $older=$null
     if ($changing) {
         $older=[ordered]@{}
         foreach ($leaf in Get-CoronaAssets) {
@@ -422,6 +576,7 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58) 
         $older['revision.txt']=[Text.Encoding]::ASCII.GetBytes('38d59ca450b835c3c955af478616ab59737796b8')
         if ($context.previous) { $active=$older }
     }
+    if ($Step58 -ceq 'Recover') { Invoke-CoronaTransition $context $older $Step58; return }
     if ($new) { Assert-CoronaDispatch $context $pkg.new }
     else { Assert-CoronaDispatch $context $pkg.old }
     if ($new -or (Test-Path -LiteralPath "$root\corona-rollback")) {
@@ -434,12 +589,12 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58) 
     if ($Step58 -cin 'Check','Verify','CheckPrevious') { return }
     if ($changing) {
         if ($context.previous) { Publish-CoronaDirectory $root corona-59 $pkg.assets $proof.sid }
-        Switch-CoronaVersion $context $older $context.previous
+        Invoke-CoronaTransition $context $older $Step58
         return
     }
     if (!$new) {
         Publish-CoronaDirectory $root corona-rollback $pkg.old $proof.sid
         Publish-CoronaDirectory $root corona $pkg.assets $proof.sid
     }
-    Switch-CoronaDisplay $context (!$new)
+    Invoke-CoronaTransition $context $null $Step58
 }

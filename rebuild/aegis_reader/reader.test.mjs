@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { inspect, checkOpening } from "./reader.mjs"
+import { inspect, checkOpening, readerExit } from "./reader.mjs"
 import { launch } from "../aegis_ira/runner.mjs"
 import { sessionUntil } from "../aegis_corona/bells.mjs"
 
@@ -71,6 +71,9 @@ test("private account observations never cross into the offline projection or st
   assert.deepEqual(plan.saved.report, report)
   assert.deepEqual(plan.result, { ...held, mode: "opening", identity: true, result: "illustrated" })
   assert.equal(run("session", { issue: "baseline" }).result.result, "unavailable")
+  assert.throws(() => run("session", { issue: "identity" }), error => readerExit(error) === 61)
+  assert.throws(() => run("session", { issue: "bogus" }), error => readerExit(error) === 59)
+  assert.equal(readerExit(new Error("identity")), 59)
   assert.equal(run("session", { ...value, cents: -999950 }).result.result, "unavailable")
   const denied = { ...report, identity: false, roth: "unknown", legs: [], result: "blocked",
     reason: "identity", funding: "unchecked", blockers: [...blockers,"observation"] }

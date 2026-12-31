@@ -53,6 +53,21 @@ A failed verification must stay held. Disable the new jobs before any
 manual recovery. Do not delete the guest, overwrite evidence, start a
 second engine or change the existing account.
 
+Bound the Windows WSL listing and verification processes independently
+of the inner guest timeout. Allow 20 seconds per listing and 240 seconds
+for a cold verification. Limit the startup evidence window to five
+minutes. Only the exact client started by the worker may be stopped on a
+timeout. Never terminate a distribution on an engine timeout. The
+verified foreground anchor may run indefinitely. A missing ready signal
+or expired service logon requires operator attention. Keep the task
+password rotation procedure in the service account runbook.
+
+For new seeds derive the roster from the replay and strategy date in the
+guest. Preserve the fixed 60 voters and carry the verified total book
+count into the initialization receipt. Require the same count on the
+cold verification and every subsequent boot. Keep existing image, proof
+and registration pins intact, including the original 63-book seed.
+
 ## Owner acceptance
 
 After CI and package review, stop for the owner at the Dell. Only after

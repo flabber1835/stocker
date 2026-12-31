@@ -98,6 +98,19 @@ def test_lock_is_per_account_and_crash_leaves_durable_unknown(db, disposable_dat
         with pytest.raises(ValueError):
             j.claim(other, *_following())
         j.reconcile(other, second, "filled", **_purchase(second, now, 101))
+        incidents = other.execute("SELECT id, request FROM roth_sim.conflicts ORDER BY id").fetchall()
+        assert [r for _, r in incidents] == [first.request, second.request]
+        with pytest.raises(ValueError):
+            j.claim(other, *_held_next())
+        with pytest.raises(ValueError):
+            j.resolve(other, first, incidents[0][0], proof="a"*64, outcome="rejected", broker=event["broker"])
+        j.resolve(other, first, incidents[0][0], proof="a"*64, outcome="filled", **event)
+        with pytest.raises(ValueError):
+            j.claim(other, *_held_next())
+        with pytest.raises(ValueError):
+            j.resolve(other, second, incidents[1][0], proof="a"*64, outcome="filled", **_purchase(second, now, 101))
+        j.resolve(other, second, incidents[1][0], proof="b"*64, outcome="filled", **_purchase(second, now, 101))
+        assert other.execute("SELECT count(*) FROM roth_sim.conflicts WHERE review IS NOT NULL").fetchone() == (2,)
         for later in _following(), _held_next(cash=D(100)), _held_next(quantity=D(11)), _held_next(symbol="CCC"):
             with pytest.raises(ValueError):
                 j.claim(other, *later)
@@ -160,6 +173,12 @@ def test_identity_evidence_partial_and_recovery_only_on_original_id(db):
     with pytest.raises(ValueError):
         j.reconcile(db, intent, "filled", **(event | dict(broker=UUID(int=57))))
     assert j.reconcile(db, intent, "filled", **event) == "filled"
+    with pytest.raises(ValueError):
+        j.claim(db, *posted)
+    conflicts = db.execute("SELECT id FROM roth_sim.conflicts ORDER BY id").fetchall()
+    assert len(conflicts) == 3
+    for index, (incident,) in enumerate(conflicts):
+        j.resolve(db, intent, incident, proof=str(index+1)*64, outcome="filled", **event)
     assert len(j.claim(db, *posted)) == 2
 
 
@@ -233,3 +252,211 @@ def test_idle_cannot_be_replaced_or_backdated(db):
     for attempt in (plan, e, now), sample("formation"):
         with pytest.raises(ValueError):
             j.claim(db, *attempt)
+
+
+def _review(prior, current, *activities, proof="c"*64):
+    return j.Recovery(previous=fingerprint(prior), current=fingerprint(current), proof=proof,
+                      cash=current.cash, settled=current.settled, activities=activities)
+
+
+def test_unknown_request_never_creates_an_incident_and_terminal_conflict_survives_disconnect(db, disposable_database):
+    plan, evidence, now = sample("formation")
+    first, second = j.claim(db, plan, evidence, now)
+    with pytest.raises(ValueError):
+        j.reconcile(db, replace(first, request="c"*64), "rejected", broker=UUID(int=121))
+    fill = _purchase(first, now, 121)
+    j.reconcile(db, first, "filled", **fill)
+    j.reconcile(db, first, "filled", **fill)
+    j.reconcile(db, second, "filled", **_purchase(second, now, 122))
+    assert not db.execute("SELECT 1 FROM roth_sim.conflicts").fetchone()
+    with pytest.raises(ValueError):
+        j.reconcile(db, first, "rejected", broker=fill["broker"])
+    db.close()
+    with psycopg.connect(disposable_database, autocommit=True) as fresh:
+        incident, = fresh.execute("SELECT id FROM roth_sim.conflicts WHERE review IS NULL").fetchone()
+        assert j.reconcile(fresh, first, "unknown") == "filled"
+        with pytest.raises(ValueError):
+            j.claim(fresh, *_held_next())
+        with pytest.raises(ValueError):
+            j.resolve(fresh, first, incident, proof="0"*64, outcome="filled", **fill)
+        j.resolve(fresh, first, incident, proof="f"*64, outcome="filled", **fill)
+        assert j.claim(fresh, *_held_next()) == ()
+
+
+def test_normalized_plan_and_funding_priority_survive_restart(db, disposable_database):
+    plan, e, now = sample("formation")
+    reverse = plan.model_copy(update=dict(lines=plan.lines[::-1], exposure=D(".5500")))
+    first, second = j.claim(db, reverse, e, now)
+    assert [first.symbol, second.symbol] == ["AAA", "BIL"]
+    assert [first.size, second.size] == [D("5499"), D("4499")]
+    j.reconcile(db, first, "filled", **_purchase(first, now, 200))
+    db.close()
+    with psycopg.connect(disposable_database, autocommit=True) as fresh:
+        assert j.lookup(fresh, plan) == j.lookup(fresh, reverse) == (first, second)
+        assert j.reconcile(fresh, first, "unknown") == "filled"
+        assert j.reconcile(fresh, second, "unknown") == "unknown"
+        with pytest.raises(ValueError):
+            j.claim(fresh, reverse, e, now)
+        j.reconcile(fresh, second, "filled", **_purchase(second, now, 201))
+        assert j.claim(fresh, *_held_next()) == ()
+
+
+@pytest.mark.parametrize("change", ["higher", "lower", "purchase_fee"])
+def test_complete_contradictory_economics_hold_an_already_filled_purchase(db, change):
+    plan, e, now = sample("formation")
+    first, second = j.claim(db, plan, e, now)
+    fill = _purchase(first, now, 201)
+    j.reconcile(db, first, "filled", **fill)
+    j.reconcile(db, second, "filled", **_purchase(second, now, 202))
+    revision = ({"fee": D("0.01")} if change == "purchase_fee" else
+                {"gross": first.size + (D("0.01") if change == "higher" else D("-0.01"))})
+    with pytest.raises(ValueError, match="Contradictory"):
+        j.reconcile(db, first, "filled", **(fill | revision))
+    assert j.reconcile(db, first, "filled", **fill) == "filled"
+    with pytest.raises(ValueError):
+        j.claim(db, *_held_next())
+    incident, = db.execute("SELECT id FROM roth_sim.conflicts WHERE review IS NULL").fetchone()
+    with pytest.raises(ValueError):
+        j.resolve(db, first, incident, proof="e"*64, outcome="filled", **(fill | revision))
+    j.resolve(db, first, incident, proof="e"*64, outcome="filled", **fill)
+    assert j.claim(db, *_held_next()) == ()
+
+
+def test_overfill_cannot_advance_a_growing_partial_or_release_a_sale(db):
+    sale, = j.claim(db, *sample("sale"))
+    posted, event = _posted()
+    partial = event | dict(quantity=D(20), gross=D(2000), fee=D("0.10"))
+    j.reconcile(db, sale, "partial", **partial)
+    for outcome in "partial", "filled":
+        with pytest.raises(ValueError, match="Contradictory"):
+            j.reconcile(db, sale, outcome, **(event | dict(quantity=sale.size + D("0.000000001"))))
+    assert j.reconcile(db, sale, "unknown") == "partial"
+    assert j.reconcile(db, sale, "filled", **event) == "filled"
+    with pytest.raises(ValueError):
+        j.claim(db, *posted)
+    assert db.execute("SELECT count(*) FROM roth_sim.conflicts WHERE review IS NULL").fetchone() == (2,)
+
+
+def test_conflicting_fill_keeps_raw_timestamp_and_correlated_observation(db):
+    plan, evidence, now = sample("sale")
+    sale, = j.claim(db, plan, evidence, now)
+    (_, _, later), event = _posted()
+    assert j.reconcile(db, sale, "filled", **event) == "filled"
+    raw = now - timedelta(seconds=1)
+    stamp = j.Correlation(request=sale.request, broker=event["broker"], offset_us=2_000_000,
+                          accepted=now-timedelta(seconds=2), received=later, proof="f"*64)
+    with pytest.raises(ValueError, match="Contradictory"):
+        j.reconcile(db, sale, "filled", clock=stamp, **(event | dict(filled=raw, quantity=D("101"))))
+    record, = db.execute("SELECT evidence->'receipt' FROM roth_sim.conflicts").fetchone()
+    assert record["clock"] == stamp.model_dump(mode="json")
+    assert record["filled"] == raw.isoformat().replace("+00:00", "Z")
+
+
+def test_broker_clock_correlation_and_exact_decimal_normalization(db, disposable_database):
+    plan, e, now = sample("sale")
+    sale, = j.claim(db, plan, e, now)
+    (plan, e, later), event = _posted()
+    # The broker clock is two seconds behind the simulation's clock.
+    stamped = event | dict(quantity=D("100.0000000000"), gross=D("10000.3000"), fee=D("0.2000"),
+                           filled=now-timedelta(seconds=1))
+    clock = j.Correlation(request=sale.request, broker=event["broker"], offset_us=2_000_000,
+                          accepted=now-timedelta(seconds=2), received=later, proof="d"*64)
+    for correlation in [None, clock.model_copy(update={"request": "b"*64}),
+                        clock.model_copy(update={"broker": UUID(int=2)}), clock.model_copy(update={"offset_us": 0}),
+                        clock.model_copy(update={"accepted": now}), clock.model_copy(update={"received": now})]:
+        with pytest.raises(ValueError):
+            j.reconcile(db, sale, "filled", clock=correlation, **stamped)
+    assert j.reconcile(db, sale, "unknown") == "unknown"
+    assert j.reconcile(db, sale, "filled", clock=clock, **stamped) == "filled"
+    assert db.execute("SELECT raw_fill FROM roth_sim.clocks").fetchone() == (stamped["filled"],)
+    db.close()
+    with psycopg.connect(disposable_database, autocommit=True) as fresh:
+        assert j.reconcile(fresh, sale, "filled", **event) == "filled"
+        before = later - timedelta(microseconds=1)
+        early = e.model_copy(update=dict(observed=before, quotes=tuple(
+            q.model_copy(update={"observed": before}) for q in e.quotes)))
+        assert evaluate(plan, early, later).stage == "buy"
+        with pytest.raises(ValueError):
+            j.claim(fresh, plan, early, later)
+        assert len(j.claim(fresh, plan, e, later)) == 2
+
+
+def test_underfunded_expired_rotation_requires_explicit_cash_recovery(db, disposable_database):
+    plan, e, now = sample("sale")
+    sale, = j.claim(db, plan, e, now)
+    (plan, posted, later), event = _posted()
+    actual = D("9900.00")
+    event.update(gross=actual+event["fee"])
+    j.reconcile(db, sale, "filled", **event)
+    posted = posted.model_copy(update=dict(cash=actual, power=actual, sales=(
+        posted.sales[0].model_copy(update=event),)))
+    with pytest.raises(ValueError):
+        j.claim(db, plan, posted, later)
+    db.close()
+    with psycopg.connect(disposable_database, autocommit=True) as fresh:
+        current, e, stamp = _following()
+        current = current.model_copy(update=dict(cash=actual, power=actual, settled=actual,
+                                                 lines=tuple(t.model_copy(update={"buy": D(0)}) for t in current.lines)))
+        e = e.model_copy(update=dict(cash=actual, power=actual, settled=actual, plan_hash=fingerprint(current)))
+        review = _review(plan, current)
+        for bad in (None, review.model_copy(update={"cash": D(0)}), review.model_copy(update={"settled": D(0)}),
+                    review.model_copy(update={"previous": "f"*64})):
+            with pytest.raises(ValueError):
+                j.claim(fresh, current, e, stamp, recovery=bad)
+        assert j.claim(fresh, current, e, stamp, recovery=review) == ()
+        assert j.lookup(fresh, plan) == (sale,)
+        assert fresh.execute("SELECT count(*) FROM roth_sim.recoveries").fetchone() == (1,)
+
+
+def test_canceled_partial_fill_preserved_but_never_bypasses_unresolved_work(db, disposable_database):
+    prior, e, now = sample("formation")
+    first, second = j.claim(db, prior, e, now)
+    partial = _purchase(first, now, 301) | dict(gross=D(500))
+    j.reconcile(db, first, "partial", **partial)
+    current, e, stamp = _held_next(cash=D("5001.10"))
+    proof = _review(prior, current)
+    with pytest.raises(ValueError):
+        j.claim(db, current, e, stamp, recovery=proof)
+    assert j.reconcile(db, first, "canceled", **partial) == "canceled"
+    with pytest.raises(ValueError):
+        j.claim(db, current, e, stamp, recovery=proof)
+    db.close()
+    with psycopg.connect(disposable_database, autocommit=True) as fresh:
+        j.reconcile(fresh, second, "filled", **_purchase(second, now, 302))
+        with pytest.raises(ValueError):
+            j.claim(fresh, current, e, stamp)
+        assert j.claim(fresh, current, e, stamp, recovery=proof) == ()
+        assert j.lookup(fresh, prior) == (first, second)
+
+
+def test_missed_monday_dividend_split_fee_and_repeated_activity(db):
+    prior, e, now = sample("formation")
+    first, second = j.claim(db, prior, e, now)
+    for i, leg in enumerate((first, second)):
+        j.reconcile(db, leg, "filled", **_purchase(leg, now, 400+i))
+    monday, e, stamp = _held_next(cash=D("3.09"))
+    dividend = j.Activity(identity=UUID(int=501), effective=stamp, kind="dividend", amount=D("1.00"))
+    split = j.Activity(identity=UUID(int=502), effective=stamp+timedelta(minutes=1), kind="split",
+                       asset=first.asset, amount=D(0), numerator=2)
+    fee = j.Activity(identity=UUID(int=503), effective=stamp+timedelta(minutes=2), kind="fee", amount=D("0.01"))
+
+    def following(index, cash):
+        at = stamp + timedelta(days=index)
+        lines = (monday.lines[0].model_copy(update=dict(start=D(20))), monday.lines[1])
+        day = monday.model_copy(update=dict(lines=lines, close=at.date()-timedelta(days=1), opening=at.date(),
+                                            cash=cash, settled=cash, power=cash))
+        quotes = tuple(q.model_copy(update=dict(position=leg.start, observed=at)) for q, leg in zip(e.quotes, lines))
+        snapshot = e.model_copy(update=dict(plan_hash=fingerprint(day), observed=at, quotes=quotes,
+                                            cash=cash, settled=cash, power=cash))
+        return day, snapshot, at
+
+    tuesday = following(1, D("3.09"))
+    for bad in [None, (), (dividend, fee), (split, dividend, fee), (dividend, split), (dividend, split, fee, fee)]:
+        with pytest.raises(ValueError):
+            j.claim(db, *tuesday, recovery=None if bad is None else _review(prior, tuesday[0], *bad))
+    assert j.claim(db, *tuesday, recovery=_review(prior, tuesday[0], dividend, split, fee)) == ()
+    wednesday = following(2, D("4.09"))
+    replay = dividend.model_copy(update=dict(effective=tuesday[-1]+timedelta(hours=1)))
+    with pytest.raises(ValueError, match="Reused"):
+        j.claim(db, *wednesday, recovery=_review(tuesday[0], wednesday[0], replay, proof="d"*64))
+    assert db.execute("SELECT count(*) FROM roth_sim.activities").fetchone() == (3,)

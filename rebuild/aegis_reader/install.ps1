@@ -4,7 +4,7 @@ function Assert-RothReaderPins($Build59,$Build55,$Proof54,$Step59) {
     Assert-AegisTransport ($Build59 -is [string] -and $Build59 -cmatch '\A[a-f0-9]{40}\z' -and
         $Build55 -is [string] -and $Build55 -cmatch '\A[a-f0-9]{40}\z' -and $Build59 -cne $Build55 -and
         $Proof54 -is [string] -and $Proof54 -cmatch '\A[a-f0-9]{64}\z' -and
-        $Step59 -is [string] -and $Step59 -cin 'Check','Install','Verify','Disable')
+        $Step59 -is [string] -and $Step59 -cin 'Check','Install','Verify','Disable','DisableTask')
 }
 
 function Get-RothReaderSources {
@@ -85,11 +85,12 @@ function Assert-RothReaderPrivate($Path,$Directory,$Sid) {
     }
 }
 
-function ConvertFrom-RothReaderReceipt([string]$Text,$Check,$Kind,[long]$Earliest,[long]$Now) {
+function ConvertFrom-RothReaderReceipt([string]$Text,$Check,$Kind,[long]$Earliest,[long]$Now,$Digest59) {
     $receipt=$Text | ConvertFrom-Json
-    Assert-AegisSplitKeys $receipt @('run','boot','observed','report')
+    Assert-AegisSplitKeys $receipt @('run','boot','observed','sha256','report')
     Assert-AegisTransport ($Text.Equals(($receipt|ConvertTo-Json -Compress -Depth 4),[StringComparison]::Ordinal) -and
         $receipt.run -is [string] -and $receipt.run -ceq $Check.run -and
+        $receipt.sha256 -is [string] -and $receipt.sha256 -cmatch '\A[a-f0-9]{64}\z' -and $receipt.sha256 -ceq $Digest59 -and
         $receipt.boot -is [long] -and $receipt.boot -eq $Check.boot -and
         $receipt.observed -is [long] -and $receipt.observed -ge $receipt.boot -and
         $receipt.observed -ge $Earliest -and $receipt.observed -le $Now -and $Now-$receipt.observed -le 480000)
@@ -99,13 +100,20 @@ function ConvertFrom-RothReaderReceipt([string]$Text,$Check,$Kind,[long]$Earlies
 }
 
 function Read-RothReaderReceipt($Check,$Kind,[datetime]$Stamp) {
+    Assert-AegisTransport ($Kind -cin 'opening','session' -and
+        !(Test-Path -LiteralPath "$($Check.private)\identity.hold" -ErrorAction Stop))
     $path=Join-Path $Check.private "$Kind.json"
     Assert-RothReaderPrivate $Check.private $true $Check.sid
     Assert-RothReaderPrivate $path $false $Check.sid
     Assert-AegisTransport ([IO.FileInfo]::new($path).Length -le 2048)
+    $target=Join-Path $Check.service "$Kind.json"
+    Assert-RothReaderPrivate $Check.service $true $Check.sid
+    Assert-RothReaderPrivate $target $false $Check.sid
+    Assert-AegisTransport ([IO.FileInfo]::new($target).Length -le 16384)
+    $digest59=(Get-FileHash -LiteralPath $target).Hash.ToLowerInvariant()
     $first=[datetimeoffset]::new($Stamp.ToUniversalTime().AddSeconds(-2)).ToUnixTimeMilliseconds()
     return ConvertFrom-RothReaderReceipt ([IO.File]::ReadAllText($path)) $Check $Kind $first (
-        [datetimeoffset]::UtcNow.ToUnixTimeMilliseconds())
+        [datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()) $digest59
 }
 
 function Confirm-RothReaderHost($Check) {
@@ -134,6 +142,8 @@ function Install-RothReader($Scheduler,$Folder,$Check) {
     $sealed=New-RothReaderBinding $Check
     $Check.phase='task registration'
     Register-RothReaderJobs $Scheduler $Folder $Check
+    $Check.phase='post-prompt host verification'
+    Confirm-RothReaderHost $Check
     $Check.phase='protected package'
     Publish-RothReaderPackage $Check $sealed
     $Check.phase='opening'
@@ -141,20 +151,15 @@ function Install-RothReader($Scheduler,$Folder,$Check) {
     $Check.phase='opening identity'
     $opening=Read-RothReaderReceipt $Check opening $stamp
     $Check.phase='session qualification'
+    $session=Read-RothReaderReceipt $Check session $stamp
     Confirm-RothReaderHost $Check
     $null=Confirm-RothReaderPackage $Check.root $Check $false
     $qualificationRoot=$Check.root
     Write-AegisQualificationFile 'session-only.txt' ([Text.Encoding]::ASCII.GetBytes($Check.run))
     $null=Confirm-RothReaderPackage $Check.root $Check $true
     $Check.phase='session'
-    $progress=@{}
     try {
-        Start-RothReaderJob $Folder $Check session $progress
-        $session=Read-RothReaderReceipt $Check session $progress.stamp
-        Confirm-RothReaderHost $Check
-        $null=Confirm-RothReaderPackage $Check.root $Check $true
-        Assert-RothReaderAbsent $Folder opening
-        Assert-AegisTransport ((Get-RothReaderJob $Folder $Check session).Enabled)
+        Enable-RothReaderSession $Folder $Check
     } catch {
         $null=Disable-RothReaderJob $Folder $Check session
         throw
@@ -162,11 +167,12 @@ function Install-RothReader($Scheduler,$Folder,$Check) {
     return [ordered]@{held=$true;trading=$false;opening=$opening;openingTask='removed';session=$session;scheduled=$true}
 }
 
-function Invoke-RothReaderInstall($Build59,$Build55,$Proof54,$Step59) {
+function Invoke-RothReaderInstall($Build59,$Build55,$Proof54,$Step59,$PinnedSid=$null,$PinnedRun=$null) {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
     $check59=@{phase='preflight';failure=0;run='';boot=0;market='';build=$Build59;support=$Build55;engine=$Proof54
-        root='C:\ProgramData\AegisMaxRoth59';parent='C:\ProgramData';private='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth59'}
+        root='C:\ProgramData\AegisMaxRoth59';parent='C:\ProgramData';private='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth59'
+        service='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55'}
     try {
         . "$PSScriptRoot\..\aegis_roth\install.ps1"
         . "$PSScriptRoot\task.ps1"
@@ -176,6 +182,10 @@ function Invoke-RothReaderInstall($Build59,$Build55,$Proof54,$Step59) {
         $folder59=$scheduler59.GetFolder('\')
         $check59.sid=(Get-LocalUser -Name AegisSvc).SID.Value
         Assert-AegisServiceUser (Get-LocalUser -Name AegisSvc) $check59.sid
+        if ($Step59 -ceq 'DisableTask') {
+            $stopped=Disable-RothReaderPinnedTask $folder59 $check59 $PinnedSid $PinnedRun
+            return [ordered]@{held=$true;trading=$false;scheduled=$false;running=($stopped.GetInstances(0).Count -ne 0)}
+        }
         Assert-AegisRegular $check59.parent $true
         if ($Step59 -ceq 'Disable') {
             $installed=Read-RothReaderRelease $check59.root $check59.sid $true

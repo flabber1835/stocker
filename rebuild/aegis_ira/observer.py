@@ -1,6 +1,7 @@
 """One held observation. Only fixed Trading API reads and a closed, non-monetary result."""
 from collections.abc import Callable
 from decimal import Decimal, ROUND_DOWN
+from email.utils import format_datetime, parsedate_to_datetime
 from http.client import HTTPException, HTTPSConnection
 import json
 import re
@@ -86,34 +87,66 @@ class _Reader:
         self._secret = provider["secret"]
         self._tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self._tls.load_default_certs()
+        self._connection = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._close()
+
+    def _close(self):
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            connection.close()
 
     def remaining(self):
-        seconds = self._stop - monotonic()
-        _require(time_ns() // 1_000_000 < self._expires and seconds > 0, "stale")
+        seconds = min(self._stop - monotonic(), (self._expires - time_ns() // 1_000_000) / 1000)
+        _require(seconds > 0, "stale")
         return seconds
 
     def get(self, path):
         _require(path in (_ACCOUNT, _CONFIG, _POSITIONS, _ORDERS)
                  or (path.startswith(_ASSET) and _uuid(path[len(_ASSET):])), "input")
-        # Direct connections. A redirect, throttle or partial response ends this run.
-        conn = HTTPSConnection("api.alpaca.markets", timeout=min(8, self.remaining()), context=self._tls)
+        return self._get_json(path, _LIMIT)
+
+    def _get_json(self, path, limit):
+        # No pipelining or retry. Unexpected connection loss aborts this run.
+        timeout = min(8, self.remaining())
+        if self._connection is None:
+            self._connection = HTTPSConnection("api.alpaca.markets", timeout=timeout, context=self._tls)
+        else:
+            _require(self._connection.sock is not None, "transport")
+            self._connection.sock.settimeout(timeout)
+        conn = self._connection
+        conn.request("GET", path, headers={"APCA-API-KEY-ID": self._key,
+                                          "APCA-API-SECRET-KEY": self._secret})
+        response = conn.getresponse()
         try:
-            conn.request("GET", path, headers={"APCA-API-KEY-ID": self._key,
-                                              "APCA-API-SECRET-KEY": self._secret})
-            response = conn.getresponse()
             _require(response.status == 200, "transport")
+            date = response.getheader("Date")
+            _require(type(date) is str and len(date) == 29)
+            stamp = parsedate_to_datetime(date)
+            _require(format_datetime(stamp, usegmt=True) == date)
             size = response.getheader("Content-Length")
             transfer = response.getheader("Transfer-Encoding")
             _require(response.getheader("Content-Encoding", "identity").lower() == "identity"
                      and re.fullmatch(r"application/json(?:;\s*charset=utf-8)?",
                                       response.getheader("Content-Type", ""), re.I | re.ASCII)
-                     and (transfer is None or (transfer.lower() == "chunked" and size is None))
-                     and (size is None or (re.fullmatch(r"[0-9]{1,8}", size) and int(size) <= _LIMIT)))
-            body = response.read(_LIMIT + 1)
-            _require(0 < len(body) <= _LIMIT and (size is None or int(size) == len(body))
+                     and all(response.getheader(k) is None for k in (
+                         "Link", "X-Next-Page-Token", "Next-Page-Token", "Content-Range", "Trailer",
+                         "X-Next-Page", "X-Continuation-Token", "Continuation-Token"))
+                     and ((size is None and transfer is not None and transfer.lower() == "chunked" and response.chunked)
+                          or (transfer is None and size is not None and re.fullmatch(r"[1-9][0-9]{0,6}", size)
+                              and int(size) <= limit)))
+            body = response.read(limit + 1)
+            _require(abs(time_ns() // 1_000_000 - int(stamp.timestamp()) * 1000) <= 30_000, "stale")
+            _require(response.isclosed() and 0 < len(body) <= limit and (size is None or int(size) == len(body))
                      and self._key.encode() not in body and self._secret.encode() not in body)
         finally:
-            conn.close()
+            if response.will_close:
+                response.close()
+                self._close()
         self.remaining()
         return json.loads(body.decode("utf-8"), object_pairs_hook=_unique,
                           parse_float=Decimal, parse_constant=_invalid_number)
@@ -142,7 +175,7 @@ def _account(row, expected, report):
     return cash, power
 
 
-def _snapshot(reader, expected, report, prior=None):
+def _snapshot(reader, expected, report, prior=None, *, permit_inventory=False):
     row = reader.get(_ACCOUNT)
     if prior is not None:
         _require(row == prior[0], "changed")
@@ -162,11 +195,15 @@ def _snapshot(reader, expected, report, prior=None):
     _require(type(orders) is list and all(type(o) is dict for o in orders))
     _require(len(orders) < 500, "incomplete")
     report["orders"] = len(orders)
-    _require(not positions, "positions")
-    _require(not orders, "orders")
-    _require(_decimal(row["long_market_value"]) == _decimal(row["short_market_value"]) == 0
-             and _decimal(row["equity"]) == cash, "obligations")
-    return row, config, min(cash, power).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    if permit_inventory and prior is not None:
+        _require((positions, orders) == prior[3:], "changed")
+    if not permit_inventory:
+        _require(not positions, "positions")
+        _require(not orders, "orders")
+    if not positions:
+        _require(_decimal(row["long_market_value"]) == _decimal(row["short_market_value"]) == 0
+                 and _decimal(row["equity"]) == cash, "obligations")
+    return row, config, min(cash, power).quantize(Decimal("0.01"), rounding=ROUND_DOWN), positions, orders
 
 
 def _illustrate(model, capacity, rehearse):
@@ -193,16 +230,16 @@ def observe(provider: dict, expected: str, model: dict, rehearse: Callable) -> d
                   positions=-1, orders=-1, assets=0, funding="unchecked", equities=0, sleeve=False)
     try:
         assets = _inputs(provider, expected, model)
-        reader = _Reader(provider, model["deadline"])
-        initial = _snapshot(reader, expected, report)
-        for uid, symbol in assets.items():
-            asset = reader.get(_ASSET + uid)
-            _required(asset, "id", "symbol", "class", "status", "tradable", "fractionable")
-            _require(asset["id"] == uid and asset["symbol"] == symbol
-                     and asset["class"] == "us_equity" and asset["status"] == "active"
-                     and asset["tradable"] is True and asset["fractionable"] is True, "asset")
-            report["assets"] += 1
-        _snapshot(reader, expected, report, initial)
+        with _Reader(provider, model["deadline"]) as reader:
+            initial = _snapshot(reader, expected, report)
+            for uid, symbol in assets.items():
+                asset = reader.get(_ASSET + uid)
+                _required(asset, "id", "symbol", "class", "status", "tradable", "fractionable")
+                _require(asset["id"] == uid and asset["symbol"] == symbol
+                         and asset["class"] == "us_equity" and asset["status"] == "active"
+                         and asset["tradable"] is True and asset["fractionable"] is True, "asset")
+                report["assets"] += 1
+            _snapshot(reader, expected, report, initial)
         reader.remaining()
         outcome = _illustrate(model, initial[2], rehearse)
         reader.remaining()

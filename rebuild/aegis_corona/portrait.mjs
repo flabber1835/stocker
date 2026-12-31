@@ -9,8 +9,13 @@ function date(value) {
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value
 }
 
+export { slot as validSlot }
 function slot(s) {
-  if (!keys(s, "action cooldown symbol")) return false
+  if (!keys(s, "action cooldown symbol")) {
+    if (!keys(s, "action company cooldown symbol") || s.action !== "HOLD" ||
+        typeof s.company !== "string" || s.company !== s.company.trim() ||
+        !/^[\p{L}\p{N} &()'.,+:/®™–-]{1,120}$/u.test(s.company)) return false
+  }
   if (s.action === "COOL") return s.symbol === null && integer(s.cooldown) && s.cooldown >= 1 && s.cooldown <= 21
   if (s.cooldown !== 0) return false
   if (s.action === "-") return s.symbol === null

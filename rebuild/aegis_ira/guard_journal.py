@@ -4,10 +4,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
+from fractions import Fraction
 from hashlib import sha256
 import re
+from typing import Annotated, Literal
 from uuid import UUID
 
+from pydantic import Field
 from psycopg.errors import UniqueViolation
 from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
@@ -15,7 +18,7 @@ from psycopg.types.json import Jsonb
 from stocker_batch.rc1_fractional_funding import HEADROOM_CENTS
 from stocker_batch.planning import closing_calendar
 
-from .guard import Evidence, Plan, evaluate, fingerprint
+from .guard import Digest, Evidence, Money, Plan, Record, Shares, evaluate, fingerprint, fixed
 
 
 @dataclass(frozen=True)
@@ -29,21 +32,79 @@ class Intent:
     size: Decimal  # Sale shares or purchase principal after the dollar reserve.
 
 
+class Correlation(Record):
+    request: Digest
+    broker: UUID
+    accepted: datetime  # Broker clock, like the accompanying raw fill.
+    offset_us: Annotated[int, Field(ge=-2_000_000, le=2_000_000)]  # local minus broker
+    received: datetime  # Local clock
+    proof: Digest
+
+
+class Activity(Record):
+    identity: UUID
+    effective: datetime
+    kind: Literal["dividend", "fee", "fee_refund", "cash_in_lieu", "split"]
+    amount: Money
+    asset: UUID | None = None
+    numerator: Annotated[int, Field(gt=0, le=10**9)] = 1
+    denominator: Annotated[int, Field(gt=0, le=10**9)] = 1
+
+
+class Recovery(Record):
+    previous: Digest
+    current: Digest
+    proof: Digest
+    cash: Money
+    settled: Money
+    activities: Annotated[tuple[Activity, ...], Field(max_length=500)]
+
+
+class Stage(Record):
+    kind: Literal["stage"] = "stage"
+    plan: Plan
+    evidence: Evidence
+    issued: datetime
+    recovery: Recovery | None
+    requests: tuple[Digest, ...]
+
+
+class Receipt(Record):
+    kind: Literal["receipt"] = "receipt"
+    request: Digest
+    outcome: Literal["partial", "filled", "rejected", "canceled"]
+    broker: UUID
+    quantity: Shares | None = None
+    gross: Money | None = None
+    fee: Money | None = None
+    filled: datetime | None = None
+    clock: Correlation | None = None
+
+
 def _require(ok):
     if not ok:
         raise ValueError("Held Roth rehearsal blocked")
 
 
 @contextmanager
-def _write(db, account=None):
+def _write(db, account=None, *, lookup_only=False):
     _require(db.autocommit and db.info.transaction_status == TransactionStatus.IDLE
              and re.fullmatch("stocker_offline_test_[a-f0-9]{32}", db.info.dbname))
     with db.transaction():
+        # An older connection default (e.g. REPEATABLE READ) must not pin a
+        # pre-restore snapshot while looking up the per-account lock.
+        db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         db.execute("SET LOCAL synchronous_commit = on")
+        db.execute("SET LOCAL TIME ZONE 'UTC'")
         if account is not None:
             _require(type(account) is UUID and account.int and db.execute(
                 "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 57))", (str(account),)
             ).fetchone() == (True,))
+            # An older disposable schema cannot prove that it has a history.
+            _require(db.execute("SELECT to_regclass('roth_sim.fence') IS NOT NULL").fetchone() == (True,))
+            if not lookup_only:
+                db.execute("LOCK TABLE roth_sim.fence IN ACCESS SHARE MODE NOWAIT")
+                _require(not db.execute("SELECT 1 FROM roth_sim.fence").fetchone())
         yield
 
 
@@ -56,11 +117,18 @@ def initialize(db):
             UNION ALL SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace
         """).fetchone())
         db.execute("CREATE SCHEMA roth_sim")
+        db.execute("CREATE TABLE roth_sim.fence (account uuid PRIMARY KEY, digest text NOT NULL)")
+        db.execute("""
+            CREATE TABLE roth_sim.history (
+                sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                account uuid NOT NULL, event jsonb NOT NULL
+            )
+        """)
         db.execute("""
             CREATE TABLE roth_sim.openings (
                 account uuid NOT NULL, opening date NOT NULL, digest text NOT NULL,
                 stage text NOT NULL CHECK (stage IN ('sell','rotation','buy','idle')),
-                body jsonb NOT NULL,
+                body jsonb NOT NULL, issued timestamptz NOT NULL,
                 PRIMARY KEY (account, opening)
             )
         """)
@@ -73,6 +141,31 @@ def initialize(db):
                 broker uuid UNIQUE, quantity numeric, gross numeric, fee numeric,
                 UNIQUE(account, opening, asset), UNIQUE(account, opening, symbol),
                 FOREIGN KEY (account, opening) REFERENCES roth_sim.openings
+            )
+        """)
+        db.execute("""
+            CREATE TABLE roth_sim.conflicts (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                request text NOT NULL REFERENCES roth_sim.intents,
+                evidence jsonb NOT NULL, review text UNIQUE
+            )
+        """)
+        db.execute("""
+            CREATE TABLE roth_sim.clocks (
+                proof text PRIMARY KEY, request text NOT NULL REFERENCES roth_sim.intents,
+                raw_fill timestamptz NOT NULL, body jsonb NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE TABLE roth_sim.recoveries (
+                proof text PRIMARY KEY, account uuid NOT NULL, opening date NOT NULL, body jsonb NOT NULL,
+                UNIQUE(account, opening), FOREIGN KEY (account, opening) REFERENCES roth_sim.openings
+            )
+        """)
+        db.execute("""
+            CREATE TABLE roth_sim.activities (
+                account uuid NOT NULL, identity uuid NOT NULL,
+                proof text NOT NULL REFERENCES roth_sim.recoveries, PRIMARY KEY (account, identity)
             )
         """)
 
@@ -106,7 +199,7 @@ def _read(db, account, row):
 
 def lookup(db, plan: Plan) -> tuple[Intent, ...]:
     """Recover the exact committed identities by pinned plan after a lost claim response."""
-    with _write(db, plan.account), localcontext() as ctx:
+    with _write(db, plan.account, lookup_only=True), localcontext() as ctx:
         ctx.prec = 64
         row = db.execute("""
             SELECT opening, digest, stage, body::text FROM roth_sim.openings
@@ -116,111 +209,287 @@ def lookup(db, plan: Plan) -> tuple[Intent, ...]:
         return _read(db, plan.account, row)[1]
 
 
-def _continuity(plan, prior, receipts):
+def _adjust(cash, balances, activities, previous, observed):
+    for event in activities:
+        _require(event.identity.int and event.effective.utcoffset() == timedelta(0)
+                 and previous <= event.effective <= observed)
+        previous = event.effective
+        if event.kind == "split":
+            _require(event.amount == 0 and event.numerator != event.denominator)
+            key = next((pair for pair in balances if pair[0] == event.asset), None)
+            _require(key is not None)
+            units = Fraction(balances[key]) * 10**9 * event.numerator / event.denominator
+            _require(units.denominator == 1 and 0 < units < 10**19)
+            balances[key] = Decimal(units.numerator).scaleb(-9)
+        else:
+            _require(event.asset is None and event.amount > 0 and event.numerator == event.denominator == 1)
+            cash += -event.amount if event.kind == "fee" else event.amount
+            _require(cash >= 0)
+    return cash
+
+
+def _inventory(prior, receipts, previous):
     cash = prior.cash
-    balances = {(line.asset, line.symbol): line.start - line.sell for line in prior.lines if line.start > line.sell}
-    for intent, (_, _, qty, gross, fee, _) in receipts.items():
+    balances = {(line.asset, line.symbol): line.start for line in prior.lines if line.start}
+    complete = True
+    for intent, (status, _, qty, gross, fee, filled) in receipts.items():
+        _require(status in ("filled", "canceled", "rejected"))
+        complete = complete and status == "filled"
+        if not qty:
+            _require(status != "filled" and gross is fee is filled is None)
+            continue
+        previous = max(previous, filled)
+        key = intent.asset, intent.symbol
         if intent.side == "sell":
             cash += gross - fee
+            balances[key] -= qty
+            _require(balances[key] >= 0)
+            if not balances[key]:
+                del balances[key]
         else:
             cash -= gross + fee
-            key = intent.asset, intent.symbol
             balances[key] = balances.get(key, Decimal(0)) + qty
+    return cash, balances, previous, complete
+
+
+def _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued):
+    cash, balances, previous, complete = _inventory(prior, receipts, issued)
+    complete = complete and stage != "rotation" and prior.opening == plan.close
+    if recovery is None:
+        _require(complete)
+    else:
+        review = Recovery.model_validate(recovery)
+        _require(int(review.proof, 16) and prior.opening <= plan.close and
+                 review.previous == fingerprint(prior) and review.current == fingerprint(plan)
+                 and review.settled == review.cash == plan.settled == plan.cash
+                 and (not complete or review.activities))
+        cash = _adjust(cash, balances, review.activities, previous, evidence.observed)
+        db.execute("INSERT INTO roth_sim.recoveries VALUES (%s,%s,%s,%s)",
+                   (review.proof, prior.account, prior.opening, Jsonb(review.model_dump(mode="json"))))
+        for event in review.activities:
+            db.execute("INSERT INTO roth_sim.activities VALUES (%s,%s,%s)",
+                       (prior.account, event.identity, review.proof))
     _require(cash == plan.cash and balances == {(i.asset, i.symbol): i.start for i in plan.lines if i.start})
 
 
-def _advance(db, plan, digest, evidence, side):
+def _advance(db, plan, digest, evidence, side, recovery, now):
+    _require(not db.execute("""
+        SELECT 1 FROM roth_sim.conflicts JOIN roth_sim.intents USING (request)
+        WHERE account=%s AND review IS NULL LIMIT 1
+    """, (plan.account,)).fetchone())
     latest = db.execute("""
-        SELECT opening, digest, stage, body::text FROM roth_sim.openings
+        SELECT opening, digest, stage, body::text, issued FROM roth_sim.openings
         WHERE account=%s ORDER BY opening DESC LIMIT 1
     """, (plan.account,)).fetchone()
     has_sales = any(line.sell for line in plan.lines)
     if latest:
-        day, saved, stage, _ = latest
-        prior, _, receipts = _read(db, plan.account, latest)
-        _require(all(r[0] == "filled" for r in receipts.values()))
+        day, saved, stage, _, issued = latest
+        prior, _, receipts = _read(db, plan.account, latest[:4])
+        _require(not db.execute("""
+            SELECT 1 FROM roth_sim.clocks c JOIN roth_sim.intents i USING (request)
+            WHERE i.account=%s AND i.opening=%s AND
+                  ((c.body->>'received')::timestamptz <= %s) IS NOT TRUE LIMIT 1
+        """, (plan.account, day, evidence.observed)).fetchone())
         if day == plan.opening:
-            _require(stage == "rotation" and digest == saved and side == "buy")
+            _require(recovery is None and stage == "rotation" and digest == saved and side == "buy"
+                     and all(r[0] == "filled" for r in receipts.values()))
             posted = {s.asset: (s.broker, s.quantity, s.gross, s.fee, s.filled) for s in evidence.sales}
             _require(posted == {intent.asset: r[1:] for intent, r in receipts.items()})
             db.execute("""
-                UPDATE roth_sim.openings SET stage='buy' WHERE account=%s AND opening=%s
-            """, (plan.account, day))
+                UPDATE roth_sim.openings SET stage='buy', issued=%s WHERE account=%s AND opening=%s
+            """, (now, plan.account, day))
             return
-        _require(day == plan.close and stage != "rotation")
-        _continuity(plan, prior, receipts)
+        _require(day <= plan.close)
+        _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued)
+    else:
+        _require(recovery is None)
     # A favorable posted snapshot by itself cannot skip a missing sale claim.
     _require(not evidence.sales and ((side == "sell") == has_sales))
     stage = "rotation" if has_sales and any(line.buy for line in plan.lines) else side
-    db.execute("INSERT INTO roth_sim.openings VALUES (%s,%s,%s,%s,%s)",
-               (plan.account, plan.opening, digest, stage, Jsonb(plan.model_dump(mode="json"))))
+    db.execute("INSERT INTO roth_sim.openings VALUES (%s,%s,%s,%s,%s,%s)",
+               (plan.account, plan.opening, digest, stage, Jsonb(plan.model_dump(mode="json")), now))
 
 
-def claim(db, plan: Plan, evidence: Evidence, now: datetime) -> tuple[Intent, ...]:
+def _append(db, account, event):
+    db.execute("INSERT INTO roth_sim.history (account, event) VALUES (%s,%s)",
+               (account, Jsonb(event.model_dump(mode="json"))))
+
+
+def claim(db, plan: Plan, evidence: Evidence, now: datetime, *, recovery: Recovery | None = None) -> tuple[Intent, ...]:
     """Commit the complete stage as UNKNOWN before returning its synthetic identities."""
-    with _write(db, plan.account), localcontext() as ctx:
+    with _write(db, plan.account):
+        return _claim(db, plan, evidence, now, recovery)
+
+
+def _claim(db, plan, evidence, now, recovery):
+    with localcontext() as ctx:
         ctx.prec = 64
+        plan = Plan.model_validate(plan)
+        evidence = Evidence.model_validate(evidence)
         decision = evaluate(plan, evidence, now)
         side = decision.stage
         _require(side in ("sell", "buy", "idle"))
         digest = fingerprint(plan)
         group = tuple(_intents(plan, digest, side))
         _require(bool(group) == (side != "idle"))
-        _advance(db, plan, digest, evidence, side)
+        try:
+            _advance(db, plan, digest, evidence, side, recovery, now)
+        except UniqueViolation:
+            raise ValueError("Reused simulated recovery evidence") from None
         for i in group:
             db.execute("""
                 INSERT INTO roth_sim.intents (request, account, opening, asset, symbol, side, size, issued)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
             """, (i.request, i.account, i.opening, i.asset, i.symbol, i.side, i.size, now))
+        _append(db, plan.account, Stage(plan=plan, evidence=evidence, issued=now,
+                                      recovery=recovery, requests=tuple(i.request for i in group)))
     return group
 
 
-def _valid(value, places):
-    return (type(value) is Decimal and value.is_finite() and 0 <= value < 10**(10 if places == 9 else 16)
-            and value.as_tuple().exponent >= -places)
+def _original(db, intent):
+    _require(type(intent) is Intent and type(intent.request) is str and type(intent.size) is Decimal
+             and intent.size.is_finite() and type(intent.asset) is UUID and type(intent.symbol) is str
+             and type(intent.opening) is date and type(intent.side) is str)
+    row = db.execute("""
+        SELECT account, opening, asset, symbol, side, size, outcome, broker, quantity, gross, fee, filled, issued
+        FROM roth_sim.intents WHERE request=%s FOR UPDATE
+    """, (intent.request,)).fetchone()
+    _require(row and Intent(intent.request, *row[:6]) == intent)
+    return row[6:-1], row[-1]
+
+
+def _reported(intent, issued, outcome, broker, quantity, gross, fee, filled, clock):
+    _require(type(broker) is UUID and broker.int and type(outcome) is str
+             and outcome in ("partial", "filled", "rejected", "canceled"))
+    if outcome == "rejected" or outcome == "canceled" and quantity is None:
+        _require(quantity is gross is fee is filled is clock is None)
+    else:
+        quantity, gross, fee = fixed(quantity, 9), fixed(gross, 2), fixed(fee, 2)
+        _require(0 < quantity < 10**10 and 0 <= fee < gross < 10**16)
+        _require(type(filled) is datetime and filled.utcoffset() == timedelta(0))
+        if clock is not None:
+            _require(clock.request == intent.request and clock.broker == broker and int(clock.proof, 16)
+                     and clock.accepted.utcoffset() == clock.received.utcoffset() == timedelta(0))
+            offset = timedelta(microseconds=clock.offset_us)
+            filled += offset
+            _require(issued <= clock.accepted + offset <= filled <= clock.received)
+        # The cutoff limits dispatch. Fills can still be reported after that cutoff.
+        end = closing_calendar(intent.opening).session_close(intent.opening).to_pydatetime()
+        _require(issued <= filled <= end)
+    return outcome, broker, quantity, gross, fee, filled
+
+
+def _within_intent(intent, event):
+    outcome, _, quantity, gross, fee, _ = event
+    if quantity is None:
+        return True
+    volume = quantity if intent.side == "sell" else gross
+    return (intent.side == "sell" or fee == 0) and (
+        volume == intent.size if outcome == "filled" else volume < intent.size)
+
+
+def _receipt(intent, issued, outcome, broker, quantity, gross, fee, filled, clock):
+    event = _reported(intent, issued, outcome, broker, quantity, gross, fee, filled, clock)
+    _require(_within_intent(intent, event))
+    return event
+
+
+def _compatible(previous, event):
+    old, assigned, shares, principal, costs, last = previous
+    outcome, broker, quantity, gross, fee, filled = event
+    if old == "unknown":
+        return True
+    if old != "partial" or assigned != broker or quantity is None:
+        return False
+    if outcome == "canceled" and event[2:] == previous[2:]:
+        return True
+    return quantity > shares and gross > principal and fee >= costs and filled >= last
+
+
+def _freeze(db, request, event, other=None, *, external=False, clock=None):
+    # Keep the rejected evidence separate. Never overwrite a known receipt,
+    # and never throw until this incident transaction has committed.
+    record = dict(receipt=_record(request, event, clock).model_dump(mode="json"), duplicate_of=other, external=external)
+    db.execute("INSERT INTO roth_sim.conflicts (request, evidence) VALUES (%s,%s)", (request, Jsonb(record)))
+
+
+def _record(request, event, clock=None):
+    outcome, broker, quantity, gross, fee, filled = event
+    if clock:
+        filled -= timedelta(microseconds=clock.offset_us)
+    return Receipt(request=request, outcome=outcome, broker=broker, quantity=quantity, gross=gross, fee=fee,
+                   filled=filled, clock=clock)
+
+
+def _save(db, intent, event, clock):
+    db.execute("""
+        UPDATE roth_sim.intents SET outcome=%s, broker=%s, quantity=%s, gross=%s, fee=%s, filled=%s
+        WHERE request=%s
+    """, (*event, intent.request))
+    record = _record(intent.request, event, clock)
+    if clock:
+        db.execute("INSERT INTO roth_sim.clocks VALUES (%s,%s,%s,%s)",
+                   (clock.proof, intent.request, record.filled, Jsonb(clock.model_dump(mode="json"))))
+    _append(db, intent.account, record)
+
+
+def resolve(db, intent: Intent, incident: int, *, proof: str, outcome: str, broker: UUID,
+            quantity: Decimal | None = None, gross: Decimal | None = None, fee: Decimal | None = None,
+            filled: datetime | None = None):
+    """Independent synthetic review of one incident, matching the saved terminal receipt exactly."""
+    _require(type(incident) is int and type(proof) is str and re.fullmatch("[0-9a-f]{64}", proof)
+             and int(proof, 16) and outcome in ("filled", "rejected", "canceled"))
+    with _write(db, intent.account):
+        previous, issued = _original(db, intent)
+        _require(previous == _receipt(intent, issued, outcome, broker, quantity, gross, fee, filled, None))
+        try:
+            _require(db.execute("""
+                UPDATE roth_sim.conflicts SET review=%s WHERE id=%s AND request=%s AND review IS NULL
+            """, (proof, incident, intent.request)).rowcount == 1)
+        except UniqueViolation:
+            raise ValueError("Reused simulated conflict review") from None
 
 
 def reconcile(db, intent: Intent, outcome: str, *, broker: UUID | None = None,
               quantity: Decimal | None = None, gross: Decimal | None = None,
-              fee: Decimal | None = None, filled: datetime | None = None) -> str:
-    """Record cumulative simulated evidence for exactly one original identity."""
-    _require(type(intent) is Intent and type(intent.request) is str and type(intent.size) is Decimal
-             and intent.size.is_finite() and type(intent.asset) is UUID and type(intent.symbol) is str
-             and type(intent.opening) is date and type(intent.side) is str and type(outcome) is str
-             and outcome in ("unknown", "partial", "filled", "rejected", "canceled"))
+              fee: Decimal | None = None, filled: datetime | None = None,
+              clock: Correlation | None = None) -> str:
+    """Record cumulative synthetic evidence. A contradiction commits a durable hold."""
+    conflict = None
     with _write(db, intent.account):
-        row = db.execute("""
-            SELECT account, opening, asset, symbol, side, size, outcome, broker, quantity, gross, fee, filled, issued
-            FROM roth_sim.intents WHERE request=%s FOR UPDATE
-        """, (intent.request,)).fetchone()
-        _require(row and Intent(intent.request, *row[:6]) == intent)
-        old, assigned, shares, principal, costs, last, issued = row[6:]
+        previous, issued = _original(db, intent)
         if outcome == "unknown":
-            _require(broker is quantity is gross is fee is filled is None)
-            return old
-        _require(type(broker) is UUID and broker.int and assigned in (None, broker))
-        if outcome in ("rejected", "canceled"):
-            _require(quantity is gross is fee is filled is None and old != "partial")
+            _require(type(outcome) is str and broker is quantity is gross is fee is filled is clock is None)
+            return previous[0]
+        correlation = None if clock is None else Correlation.model_validate(clock)
+        event = _reported(intent, issued, outcome, broker, quantity, gross, fee, filled, correlation)
+        valid = _within_intent(intent, event)
+        # Once assigned, a complete but out-of-bounds report must hold the
+        # account even if it would otherwise look like a growing partial.
+        _require(valid or previous[1] is not None)
+        if event == previous:
+            return previous[0]
+        if not valid or not _compatible(previous, event):
+            _freeze(db, intent.request, event, clock=correlation)
+            conflict = "Contradictory simulated result"
         else:
-            _require(_valid(quantity, 9) and quantity and _valid(gross, 2) and gross
-                     and _valid(fee, 2) and fee < gross)
-            if intent.side == "buy":
-                _require(fee == 0)
-            volume = quantity if intent.side == "sell" else gross
-            _require(volume == intent.size if outcome == "filled" else volume < intent.size)
-            # Execution of a previously claimed intent can be observed after the dispatch cutoff.
-            end = closing_calendar(intent.opening).session_close(intent.opening).to_pydatetime()
-            _require(type(filled) is datetime and filled.utcoffset() == timedelta(0)
-                     and issued <= filled <= end)
-        if row[6:-1] == (outcome, broker, quantity, gross, fee, filled):
-            return old
-        _require(old == "unknown" or (old == "partial" and quantity > shares
-                                      and gross > principal and fee >= costs and filled >= last))
-        try:
-            db.execute("""
-                UPDATE roth_sim.intents SET outcome=%s, broker=%s, quantity=%s, gross=%s, fee=%s, filled=%s
-                WHERE request=%s
-            """, (outcome, broker, quantity, gross, fee, filled, intent.request))
-        except UniqueViolation:
-            raise ValueError("Duplicate simulated order") from None
+            try:
+                # Roll back only the conflicting update. The hold survives.
+                with db.transaction():
+                    _save(db, intent, event, correlation)
+            except UniqueViolation as exc:
+                if exc.diag.table_name == "clocks":
+                    raise ValueError("Reused simulated clock evidence") from None
+                other, account, *saved = db.execute("""
+                    SELECT request, account, outcome, broker, quantity, gross, fee, filled
+                    FROM roth_sim.intents WHERE broker=%s
+                """, (broker,)).fetchone()
+                if account == intent.account:
+                    _freeze(db, intent.request, event, other, clock=correlation)
+                else:
+                    _freeze(db, intent.request, event, external=True, clock=correlation)
+                    _freeze(db, other, saved, external=True)
+                conflict = "Duplicate simulated order"
+    if conflict:
+        raise ValueError(conflict)
     return outcome

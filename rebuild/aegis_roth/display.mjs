@@ -51,7 +51,7 @@ async function readStatus(path) {
     Number.isSafeInteger(boot) && boot > 0 && boot <= observed &&
     typeof nonce === "string" && /^[a-f0-9]{32}$/.test(nonce) &&
     held === true && bound === false && trading === false && voters === 60 &&
-    Number.isSafeInteger(books) && books >= 60 && books <= 1000 && (source !== "seed" || books === 63) &&
+    Number.isSafeInteger(books) && books >= 60 && books <= 1000 && (source !== "seed" || [63, 64].includes(books)) &&
     session(close, observed) && session(due, observed) &&
     Number.isFinite(target) && target >= 0 && target <= 1 &&
     ["seed", "independent", "replay"].includes(source))

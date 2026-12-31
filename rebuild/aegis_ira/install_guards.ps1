@@ -9,7 +9,7 @@ function Assert-RothGuardPins($Build57,$PinnedSid) {
 
 function Get-RothGuardFiles {
     $sources=[ordered]@{}
-    foreach ($leaf in 'guard.py','guard_journal.py','guard_exercise.py') {
+    foreach ($leaf in 'guard.py','guard_journal.py','guard_exercise.py','guard_recovery.py') {
         $sources[$leaf]=Join-Path $PSScriptRoot $leaf
     }
     return $sources
@@ -50,7 +50,7 @@ function Publish-RothGuardPackage($Build57,$PinnedSid) {
     Assert-RothGuardPins $Build57 $PinnedSid
     $parent57=Get-RothGuardParent
     Assert-AegisRegular $parent57 $true
-    $target57=Join-Path $parent57 'AegisMaxRoth57'
+    $target57=Join-Path $parent57 'AegisMaxRoth57v2'
     $sources=Get-RothGuardFiles
     $payload=[ordered]@{}
     foreach ($leaf in $sources.Keys) {

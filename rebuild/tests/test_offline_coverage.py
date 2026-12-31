@@ -1,4 +1,6 @@
+import json
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import pytest
 
@@ -14,7 +16,7 @@ def test_both_workers_discover_every_module_and_finish_each_case_once():
         split.pytest_collection_modifyitems(items)
         for item in items:
             split.pytest_runtest_logfinish(item.nodeid)
-        assert split.finished == ([cases[0], cases[1], cases[3]] if worker == 0 else [cases[2]])
+        assert split.finished == ([cases[1], cases[3]] if worker == 0 else [cases[0], cases[2]])
         reports.append((split.collected, split.finished))
     jobs._verify(reports)
 
@@ -26,6 +28,28 @@ def test_both_workers_discover_every_module_and_finish_each_case_once():
 def test_mismatch_missing_duplicate_or_overlapping_results_block_coverage(discovery, finished):
     with pytest.raises(ValueError):
         jobs._verify([(["a", "b"], ["a"]), (discovery, finished)])
+
+
+def test_expected_heavy_modules_split_and_new_cases_remain_included(monkeypatch):
+    items = [SimpleNamespace(path=path) for path in ("a.py", "b.py", "c.py", "d.py", "new.py")]
+    monkeypatch.setattr(jobs, "WEIGHT", {"c": 100, "a": 150})
+    assert jobs._assign(items) == [{"a.py"}, {"b.py", "c.py", "d.py", "new.py"}]
+    assert jobs._assign(items) == jobs._assign(list(reversed(items)))
+
+
+def test_plain_evidence_requires_all_worker_cases(tmp_path):
+    folders = [tmp_path / str(i) for i in range(2)]
+    target = tmp_path / "joint.xml"
+    for i, folder in enumerate(folders):
+        folder.mkdir()
+        (folder / "tests.json").write_text(json.dumps([["a", "b"], ["ab"[i]]]))
+        (folder / "results.xml").write_text(
+            f'<testsuites><testsuite><testcase name="test_{i}"/></testsuite></testsuites>')
+    jobs._junit(folders, target)
+    assert [x.get("name") for x in ElementTree.parse(target).iter("testcase")] == ["test_0", "test_1"]
+    (folders[1] / "results.xml").write_text("<testsuites/>")
+    with pytest.raises(ValueError, match="Incomplete"):
+        jobs._junit(folders, tmp_path / "partial.xml")
 
 
 def test_private_short_postgres_paths(tmp_path, monkeypatch):
@@ -48,7 +72,7 @@ def test_failed_worker_blocks_combination_even_when_the_other_passes(monkeypatch
     with pytest.raises(SystemExit, match="1, 0"):
         jobs.run([])
     for call in popen.call_args_list:
-        assert "--source=stocker_batch,deploy,aegis_backup,aegis_ira,tools.aegis_preserve_epoch" in call.args[0]
+        assert "--source=stocker_batch,deploy,aegis_backup,aegis_ira,aegis_roth,aegis_corona,tools.aegis_preserve_epoch" in call.args[0]
     first, second = (call.kwargs["env"] for call in popen.call_args_list)
     assert first["COVERAGE_FILE"] != second["COVERAGE_FILE"]
     assert first["TMPDIR"] != second["TMPDIR"]

@@ -48,6 +48,17 @@ No real capital limit is created. Use Decimal and reject ambiguous inputs.
 
 ## Restart and recovery exercise
 
+Canonicalize equivalent decimal amounts without rounding. Reject excess
+precision. For a synthetic plan lacking shadow entry slots, sort equities
+by symbol and asset ID, with BIL last, before fingerprinting, funding,
+issuing or recovering identities. The first-opening reader retains its
+own permanent-ID and entry-slot priority. Before beginning a rotation
+require enough settled resources for the entire group and reserve under
+settled-only policy. In the posted exercise, use the floor of gross sale
+marks solely as an optimistic feasibility bound. Never issue buy intents
+against this estimate. Require a completely refreshed set of marks after
+the latest fill and reconfirm actual net posting and capacity separately.
+
 Use a disposable PostgreSQL journal exclusively for simulated openings.
 One account writer, one immutable claim per account and opening, stable
 intent identity and commit before a simulated response. No arbitrary retries.
@@ -62,15 +73,82 @@ A crash, inconclusive lookup, partial fill, rejection, cancellation, duplicate
 identity or conflict cannot create a new intent. Preserve UNKNOWN and resolve
 only the original identity against exact evidence. An incomplete group
 prevents progression. Recheck before each simulated claim. Block a later
-opening while earlier work remains unresolved. This does not migrate or
+opening while earlier work remains unresolved.
+
+Use one UTC timeline for plan observations and normalized fills. An
+unexplained pre-issue timestamp stays unconfirmed. To reconcile broker
+clock skew, require separate evidence of acceptance for this request
+and broker identity, the observed clock offset (at most two seconds),
+and local receipt time. Verify issue, acceptance, fill and receipt order
+after mapping onto UTC. A subsequent claim's evidence must be observed
+at or after every correlated receipt of the preceding stage, including
+after a restart. Preserve the correlation evidence. No automatic
+subtraction of the allowed clock skew.
+
+A contradictory result for a known identity or an assigned broker ID
+persists an incident before returning failure. Preserve the original
+receipt. Block all later claims for the implicated account even after a
+restart. A missing lookup, malformed request or unknown request ID does
+not create an incident. Once a broker identity has been assigned, a
+complete receipt with an overfill, a short terminal amount or a new
+purchase fee is contradictory evidence even when it cannot satisfy the
+original order. Store that report separately from the accepted receipt.
+Continue to accept exact duplicate receipts and
+reconciliation of unresolved original requests. Release an incident only
+by independently reviewed evidence matching its original terminal receipt.
+Keep both the incident and the review.
+
+An expired rotation, canceled partial fill, rejection, missed opening,
+or non-trade adjustment can converge at a fresh opening only with a
+separate reviewed recovery tied to the preceding and current plan hashes.
+Require all original orders terminal, preserve cumulative canceled fills,
+and confirm the exact remaining fully settled cash and holdings. Apply
+independently identified dividends, fees, cash in lieu and splits once,
+in effective order. Record the review and activities atomically with the
+new opening. No historical purchase is reissued. An UNKNOWN or still-open
+partial cannot be resolved by a recovery certificate. Review digests and
+clock records are independent synthetic inputs, never live authority.
+This does not migrate or
 replace a real journal. Strategy, broker permissions, capital and fresh
 execution evidence will need separate live review.
+
+## Private simulator recovery
+
+Exercise one account per in-memory, versioned image. Include the approved
+synthetic capital and inventory, dated plan and mandate evidence, exact
+request IDs, cumulative responses, clock evidence, reviewed adjustments
+and conflicts. A broker identity collision across two simulated accounts
+leaves a local incident on each side. Each image contains only its own
+order evidence and an external-collision flag. A committed intent without
+a response is UNKNOWN regardless
+of whether an attempted submission can be proved. Do not record credentials
+or introduce any broker, installation or Shared archive interface.
+
+Replay the immutable history in order into a freshly initialized empty
+disposable database in one transaction. Require the account and image digest
+from outside the image, validate the canonical bytes, recompute identities
+and compare the resulting positions, receipts, incidents and recovery state
+with the source. Legacy disposable schemas lack the evidence to restore and
+are rejected without migration. The source remains the only simulator writer.
+Permanently fence every restored database against claims and mutations.
+Each simulated writer uses a fresh read-committed transaction and acquires
+a shared table lock before checking the fence. A restore holds the exclusive
+lock through commit. A concurrent claim for another account must either see
+the committed fence or keep the restore from acquiring an empty destination.
+Permit read-only matching of every original terminal receipt, remaining cash
+and holdings against independent synthetic evidence. A missing response,
+unsettled activity or unresolved incident cannot count as matched.
+This exercise cannot establish actual broker state or authorize a live
+restoration, even on a complete match.
 
 ## Installation and qualification
 
 Install a standalone, versioned, administrator-owned offline package at
-`C:\ProgramData\AegisMaxRoth57` with read and execute permissions for
-AegisSvc. Use a new fixed-parent staging directory and publish by rename
+`C:\ProgramData\AegisMaxRoth57v2` with read and execute permissions for
+AegisSvc. Preserve the original Roth57 package. The second revision adds
+the isolated recovery module alongside the guard, exercise and journal.
+No service loads the package as an execution adapter.
+Use a new fixed-parent staging directory and publish by rename
 only after complete verification. Refuse replacement of differing content,
 a different revision or unexpected files. An identical retry is safe.
 Leave incomplete staging inert and preserve prior releases. Do not start a

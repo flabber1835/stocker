@@ -80,6 +80,24 @@ test("the fixed offline project receives only the reviewed projection and sealed
   assert.throws(() => project(denied), /qualification blocked/)
 })
 
+test("bind public names to the verified day, asset and ticker without publishing IDs", t => {
+  const id = "10c78a26-902c-4040-9843-714784ae8ad4"
+  for (const fault of ["ok", "date", "hash", "ticker", "unsafe", "wrong-frame"]) {
+    const { model, project, path, seed, save } = fixture(t)
+    const frame = (fault === "wrong-frame" ? "c" : "b").repeat(64)
+    const names = { [id]: [fault === "ticker" ? "OTHER" : "AAA", fault === "unsafe" ? "<script>" : "Public & Co."] }
+    save(frame + ".labels", names)
+    save("collection", { ...seed, version: 1, captured: fault === "date" ? "2025-12-30" : close,
+      labels: { frame, sha: fault === "hash" ? "a".repeat(64) : hash(bytes(names)) } })
+    const slot = model.slots.find(item => item.symbol)
+    slot.label_id = id
+    project(() => bytes(model))
+    const raw = readFileSync(path, "utf8")
+    assert.ok(!raw.includes(id) && !raw.includes("label_id"))
+    assert.equal(JSON.parse(raw).slots.find(x => x.symbol).company, fault === "ok" ? "Public & Co." : undefined)
+  }
+})
+
 test("changed boot or invalid cache requires fresh evidence before atomic replacement", t => {
   const { project, model, path, save } = fixture(t)
   for (const fault of [{ boot: boot - 1 }, { days: [] }, { deadline: deadline + 1 }]) {

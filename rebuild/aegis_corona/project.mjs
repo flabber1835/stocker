@@ -1,15 +1,14 @@
 // One offline model projection. No listener, provider, account request or writer lock.
-import { spawnSync } from "node:child_process"
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { validPortrait } from "./portrait.mjs"
+import { validPortrait, validSlot } from "./portrait.mjs"
 
 const support = "C:\\ProgramData\\AegisMaxRoth55"
 const root = "C:\\Users\\AegisSvc\\AppData\\Local\\AegisMaxRoth55"
 const installed = fileURLToPath(import.meta.url) === join(support, "corona", "project.mjs")
 const library = installed ? "../" : "../aegis_roth/"
-const { check, command, encode, hash } = await import(library + "pipe.mjs")
+const { check, command, encode, execute, hash } = await import(library + "pipe.mjs")
 const { json, load, pins, readObjects, write } = await import(library + "store.mjs")
 const maximum = 64 * 1024
 const read = name => readFileSync(new URL(name, import.meta.url))
@@ -24,12 +23,7 @@ export function launch() {
 }
 
 function replay(input) {
-  const child = spawnSync("C:\\Windows\\System32\\wsl.exe", launch(), {
-    stdio: ["pipe", "pipe", "ignore"], windowsHide: true, input,
-    timeout: 1_000_000, maxBuffer: maximum, env: { SystemRoot: "C:\\Windows", WSL_UTF8: "1" }
-  })
-  check(!child.error && child.status === 0)
-  return child.stdout
+  return execute(launch(), input, maximum, 1_000_000)
 }
 
 function snapshot(folder, seed, boot, clock) {
@@ -75,6 +69,37 @@ function decode(bytes, boot) {
   return { version: 1, boot, ...model }
 }
 
+function labelsFor(folder, row) {
+  try {
+    const cache = json(join(folder, "collection.json"), 4096)
+    const { frame, sha } = cache.labels
+    const day = row.objects.find(x => x.name === row.result.close + ".sha256")
+    check(cache.version === 1 && cache.captured === row.result.close &&
+      ["close", "shared_sha256", "lineage"].every(k => cache[k] === row.result[k]) &&
+      /^[a-f0-9]{64}$/.test(frame) && day.sha === hash(Buffer.from(frame + "\n")))
+    const file = join(folder, frame + ".labels.json")
+    const stat = lstatSync(file)
+    check(stat.isFile() && stat.nlink === 1 && stat.size <= 2 << 20 && realpathSync.native(file) === file)
+    const data = readFileSync(file)
+    check(hash(data) === sha)
+    return JSON.parse(data)
+  } catch { return null }
+}
+
+function enrich(portrait, folder, row) {
+  const names = labelsFor(folder, row)
+  for (const slot of portrait.slots) {
+    const id = slot.label_id
+    delete slot.label_id
+    check(validSlot(slot) && !Object.hasOwn(slot, "company"))
+    if (!names || slot.action !== "HOLD" || typeof id !== "string" ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) continue
+    const pair = names[id]
+    if (Array.isArray(pair) && pair.length === 2 && pair[0] === slot.symbol &&
+        validSlot({ ...slot, company: pair[1] })) slot.company = pair[1]
+  }
+}
+
 export function run(folder, seed, boot, transfer = replay, clock = Date.now) {
   const path = join(folder, "portrait.json")
   const before = snapshot(folder, seed, boot, clock)
@@ -87,6 +112,7 @@ export function run(folder, seed, boot, transfer = replay, clock = Date.now) {
     readObjects(join(folder, "shared"), before.row))
   try {
     const portrait = decode(transfer(input), boot)
+    enrich(portrait, folder, before.row)
     const { row, status, published, now } = snapshot(folder, seed, boot, clock)
     check(hash(Buffer.from(JSON.stringify(row))) === selected &&
       portrait.deadline === row.result.deadline && validPortrait(portrait, status, published, now))

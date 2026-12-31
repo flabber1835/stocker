@@ -35,7 +35,25 @@ export function renderMissing(key) {
   return head(key) + `<script nonce="${key}">setTimeout(()=>location.reload(),30000)</script></body></html>`
 }
 
-function details(status, overdue, available) {
+function healthDetails(observed, health, model) {
+  if (!health) return ""
+  const when = value => Number.isSafeInteger(value) && value > 0 && value <= observed
+    ? dateFormat.format(value) : "Unavailable"
+  const line = (name, value) => '<div><dt>' + name + '</dt><dd>' + value + '</dd></div>'
+  const percent = Number.isSafeInteger(health.capacity) && health.capacity >= 0 && health.capacity <= 100
+    ? health.capacity + "%" : "Unknown"
+  const issuer = ["current", "missing", "expired", "unknown"].find(x => x === health.issuer) ?? "unknown"
+  const reader = new Map([["hold", "Identity hold"], ["absent", "Missing"], ["inactive", "Inactive"],
+    ["waiting", "Waiting"], ["available", "Observed"], ["unavailable", "No result"]])
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : "Unknown"
+  return line("Model", model ? "Ready" : "Unavailable") +
+    line("NAS verified", when(health.verified)) + line("Reader", reader.get(health.reader) ?? "Unknown") +
+    line("Last account check", when(health.lastRead)) + line("Issuer file", issuer) +
+    line("Near ranking cutoff", count(health.near)) + line("Unresolved issuers", count(health.unresolved)) + line("Issuer conflicts", count(health.conflicts)) +
+    line("Archive capacity used", percent) + (health.blocked === true ? line("Monitor", "Review required") : "")
+}
+
+function details(status, overdue, available, date, health, model) {
   const sourceLabel = {seed:"Initial snapshot", replay:"Archive replay", independent:"Independent capture"}
   return `<details class="rx-details">
 <summary><strong>Roth IRA</strong> · Held · Trading disabled</summary>
@@ -45,9 +63,11 @@ function details(status, overdue, available) {
 <div><dt>Engine</dt><dd>Running</dd></div>
 <div><dt>Checked</dt><dd>${dateFormat.format(status.observed)}</dd></div>
 <div><dt>Market data</dt><dd>${overdue ? "Overdue" : "Current"}</dd></div>
+${available && date ? '<div><dt>Roth session</dt><dd>' + date + '</dd></div>' : ''}
 <div><dt>Verified close</dt><dd>${status.close}</dd></div>
 <div><dt>Required close</dt><dd>${status.due}</dd></div>
 <div><dt>Source</dt><dd>${sourceLabel[status.source]}</dd></div>
+${healthDetails(status.observed, health, model)}
 <div><dt>Strategy books</dt><dd>${status.books}</dd></div>
 <div><dt>Voters</dt><dd>${status.voters}</dd></div>
 </dl>${status.source === "independent" ? "" : '<p class="rx-warn">Independent collection pending</p>'}
@@ -81,7 +101,7 @@ function mount(data, artTools, wire) {
   const startTick = performance.now()
   const elapsed = () => Math.max(performance.now(), startTick + Date.now() - startWall)
   const fresh = () => !document.hidden && elapsed() < data.ttl
-  let disposed = false, frame = 0, previous = -100, reset = () => {}
+  let refreshing = false, disposed = false, frame = 0, previous = -100, reset = () => {}
 
   function hide() {
     disposed = true
@@ -92,7 +112,10 @@ function mount(data, artTools, wire) {
   }
   function refresh() {
     hide()
-    if (!document.hidden) location.reload()
+    if (!document.hidden && !refreshing) {
+      refreshing = true
+      location.reload()
+    }
   }
   function tick() {
     if (disposed) return
@@ -110,9 +133,9 @@ function mount(data, artTools, wire) {
     if (document.hidden) return
     // Allow an active reveal to finish, bounded by the hard evidence expiry.
     const state = within(".rx-door").dataset.view
-    if (fresh() && ["rolling", "profit", "loss", "flat"].includes(state)) {
+    if (fresh() && state === "rolling") {
       setTimeout(reload, 1000)
-    } else location.reload()
+    } else refresh()
   }
   setTimeout(reload, Math.min(30000, Math.max(1000, data.ttl - elapsed())))
   addEventListener("pagehide", hide)
@@ -120,7 +143,13 @@ function mount(data, artTools, wire) {
   document.addEventListener("visibilitychange", () => document.hidden ? hide() : refresh())
   if (!fresh()) return
 
-  reset = wire(within, motion, () => data.result, fresh)
+  reset = wire(within, motion, () => {
+    if (elapsed() >= 30000) {
+      refresh()
+      return null
+    }
+    return data.result && { ...data.result, date: data.sessionDate }
+  }, fresh)
   tick()
   if (disposed) return
   missing.hidden = true
@@ -146,13 +175,14 @@ function mount(data, artTools, wire) {
   draw(0)
 }
 
-export function renderFace({status, portrait, now, bell, key, overdue, expires, session}) {
+export function renderFace({status, portrait, now, bell, key, overdue, expires, session, health}) {
   const model = overdue ? null : portrait
   const ttl = Math.min(status.observed + 150000, expires) - now
   if (!Number.isSafeInteger(ttl) || ttl <= 0) return renderMissing(key)
   const result = model && bell && Number.isSafeInteger(session?.cents) && Math.abs(session.cents) < 999950 &&
     session.kind === (bell.open ? "intraday" : "close") ? { kind: session.kind, cents: session.cents } : null
-  const data = JSON.stringify({model, result, ttl, bell:bell ? bell.at - now : null}).replaceAll("<", "\\u003c")
+  const sessionDate = result && /^\d{4}-\d{2}-\d{2}$/.test(session.date) ? session.date : null
+  const data = JSON.stringify({model, result, sessionDate, ttl, bell:bell ? bell.at - now : null}).replaceAll("<", "\\u003c")
   const note = overdue ? "Market data overdue" : "Model holdings unavailable"
   return head(key) + `<main hidden>
 <section class="cp-screen" data-state="${overdue ? "stale" : "suspended"}" data-model="${model ? "ready" : "missing"}">
@@ -165,7 +195,7 @@ ${door}
 <h2 class="cp-title" aria-live="polite">Core holdings</h2>
 ${model ? '<div class="cp-grid"></div>' : '<p class="rx-note">' + note + '</p>'}
 </section></section>
-${details(status, overdue, Boolean(result))}</main>
+${details(status, overdue, Boolean(result), sessionDate, health, model)}</main>
 <script nonce="${key}">
 ;(() => {
  const art = (() => {

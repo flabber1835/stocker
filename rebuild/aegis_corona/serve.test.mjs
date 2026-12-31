@@ -63,6 +63,20 @@ async function fixture(t, real = false) {
   return { state, get, put, path }
 }
 
+test("authenticated health is bound to the current observer and never interpolates arbitrary text", async t => {
+  const { get, put, path } = await fixture(t, true)
+  const health = { ...status, reader: "hold", verified: now - 100, capacity: 26, issuer: "<script>unsafe" }
+  try {
+    await put("monitor", health)
+    const page = await get()
+    assert.ok(page.body.includes("Identity hold") && page.body.includes("26%"))
+    assert.ok(!page.body.includes("unsafe"))
+    await put("monitor", { ...health, nonce: "0".repeat(32) })
+    assert.ok(!(await get()).body.includes("Identity hold"))
+    assert.equal((await get("/monitor.json")).code, 404)
+  } finally { await unlink(path("monitor")) }
+})
+
 test("only a fresh matching Roth session reaches the private door", async t => {
   const { get, put, path } = await fixture(t, true)
   const value = { date: "2026-12-31", cents: 12345, kind: "intraday", timestamp: now }
@@ -71,6 +85,8 @@ test("only a fresh matching Roth session reaches the private door", async t => {
   try {
     const page = await get()
     assert.ok(page.body.includes('"result":{"kind":"intraday","cents":12345}'))
+    assert.ok(page.body.includes('<dt>Roth session</dt><dd>2026-12-31</dd>'))
+    assert.ok(page.body.includes('<dt>Verified close</dt><dd>2026-12-30</dd>'))
     for (const s of [pins.lineage, pins.shared_sha256, status.nonce]) assert.ok(!page.body.includes(s))
     for (const change of [{ boot: boot + 1 }, { checked: now + 1 }, { checked: now - 360000 },
       { lineage: "c".repeat(64) }, { close: value.date }, { source: "independent" }, { held: false },

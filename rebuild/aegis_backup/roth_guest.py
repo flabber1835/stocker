@@ -18,6 +18,7 @@ from stocker_batch import aegis_journal as log
 from stocker_batch.aegis_books import require
 from stocker_batch.json_fields import unique_keys
 from stocker_batch.postgres import canonical_json
+from stocker_batch.planning import closing_calendar
 
 
 PINS = Path("/etc/aegis-roth54.json")
@@ -77,12 +78,25 @@ def _pins(path):
     return pins
 
 
+def _book_count(day):
+    """Post-close retention includes helpers with fewer than 60 marks."""
+    calendar = closing_calendar(day)
+    require(calendar.is_session(day))
+    marks = calendar.sessions_window(day, -log.aegis_max.MATURITY)
+    # The first of these 60 sessions already has 60 marks. It supplies
+    # the previous month for the remaining 59 possible warm launches.
+    require(len(marks) == log.aegis_max.MATURITY)
+    warming = sum(a.month != b.month for a, b in zip(marks, marks[1:]))
+    return 1 + log.aegis_max.SEATS + warming
+
+
 def _shared(folder, pins):
     """Reject a generation with extra files, even a second otherwise valid shared receipt."""
     digest, lineage = pins["shared_sha256"], pins["lineage"]
     store.role(folder, "shared")
     receipt = commit.select(folder, digest, lineage)
-    require(receipt["close"] == pins["close"] and receipt["books"] == 63 and receipt["voters"] == 60
+    require(receipt["close"] == pins["close"] and receipt["books"] == _book_count(date.fromisoformat(pins["close"]))
+            and receipt["voters"] == log.aegis_max.SEATS
             and type(receipt["books"]) is type(receipt["voters"]) is int
             and type(receipt["target"]) in (int, float) and 0 <= receipt["target"] <= 1)
     frames, days = commit.references(folder, digest, lineage)

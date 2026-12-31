@@ -56,6 +56,13 @@ Keep the 5.4 image and 5.5 production files unchanged.
 Only a separate execution-layer process may see the projection and private
 Alpaca input together. Send only HTTPS GET to api.alpaca.markets with
 certificate verification, no proxies, redirects, pagination, writes or retries.
+Reuse one verified HTTPS connection sequentially within a single observation
+or session read. Require a fully consumed, unambiguous body before the next
+request. If the server explicitly closes a completed response, establish
+a new connection only for the next distinct request in the sequence. A
+dropped transport ends the run. Never retry, pipeline or share a connection
+across accounts or runs. Bound the next socket timeout by the remaining
+budget and close the connection on every exit.
 Allow only /v2/account, /v2/account/configurations, /v2/positions, open orders
 with limit 500, and individual /v2/assets lookups by canonical asset UUID.
 Read the account first and match the independently entered account number
@@ -67,7 +74,12 @@ Match every intended active US equity and BIL by symbol and UUID, trading and
 fractionality. Recheck the account, restrictions and empty inventory before
 accepting the illustration. Bound time and response sizes. Reject mismatches,
 ambiguous fields, duplicate keys and malformed responses without returning
-untrusted text. Sequential reads do not establish a broker lock.
+untrusted text. Share the same strict response checks with the session
+reader, with separate endpoint lists and byte ceilings. Require a fresh
+HTTP Date within 30 seconds, exactly one bounded length or complete
+chunked framing, and no range, link, trailer or continuation evidence.
+Reject an ambiguous header or incomplete message, including a syntactically
+valid JSON prefix. Sequential reads do not establish a broker lock.
 
 For the illustration only, take the smaller of nonnegative cash and buying
 power, rounded down to cents. Use Decimal arithmetic and the existing Max

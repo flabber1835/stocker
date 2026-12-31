@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
-import { check, transact } from "./pipe.mjs"
-import { json, load, nextPublication, pins, readObjects, restore, seedMarket, update, write } from "./store.mjs"
+import { budget, check, remaining, transact } from "./pipe.mjs"
+import { json, load, maximumArchive, nextPublication, pins, restore, scrub, seedMarket, update, weight, write } from "./store.mjs"
 import { createDisplay, probe } from "./display.mjs"
 
 const folder = dirname(fileURLToPath(import.meta.url))
@@ -29,11 +29,78 @@ async function notify(slot) {
   const ids = privateInput()
   check(Object.keys(ids).sort().join(" ") === "evening heartbeat morning" &&
     new Set(Object.values(ids).map(validateId)).size === 3)
+  remaining(7500)
   check(await signal(ids[slot], "success"))
 }
 
-async function run([action, option, ...extra]) {
-  check(folder === "C:\\ProgramData\\AegisMaxRoth55" && !extra.length)
+function optional(path, maximum) {
+  try { return json(path, maximum) } catch { return null }
+}
+
+const matches = (record, row) => record?.close === row.result.close &&
+  record.shared_sha256 === row.result.shared_sha256 && record.lineage === row.result.lineage
+
+export function monitor(base, row, sample, receipt, { enrolled, incident, validPortrait, sessionUntil }) {
+  const { observed, nonce, boot, close, source } = sample
+  const path = join(base, "monitor.json")
+  const old = optional(path)
+  const active = enrolled || old?.active === true
+  const modelRequired = !!validPortrait || active || old?.modelRequired === true
+  const previous = matches(old, row) && old.boot === boot && Number.isSafeInteger(old.observed) &&
+    old.observed <= observed && [old.since, old.readerSince, old.lastRead ?? boot, old.lastModel ?? boot].every(
+      n => Number.isSafeInteger(n) && n >= boot && n <= old.observed) ? old : null
+  const since = previous?.since ?? observed
+  const model = optional(join(base, "portrait.json"), 65536)
+  const modelReady = matches(model, row) && model.deadline === row.result.deadline &&
+    !!validPortrait?.(model, sample, receipt, observed)
+  const current = optional(join(base, "session.json"), 1024)
+  const valid = matches(current, row) && current.version === 1 && current.boot === boot &&
+    current.source === source && current.held === true && current.bound === false && current.trading === false &&
+    Number.isSafeInteger(current.checked) && current.checked <= observed && current.checked >= boot &&
+    observed - current.checked < 600000
+  const exact = field => Object.keys(current).sort().join(" ") ===
+    ["boot", "bound", "checked", "close", "held", "lineage", "shared_sha256", "source", "trading", field,
+      "version"].sort().join(" ")
+  const available = valid && exact("value") && !!sessionUntil?.(current.value, current.checked, observed) &&
+    Math.abs(current.value.cents) < 999950
+  const ok = available || valid && exact("issue") && ["history", "baseline", "cashflow", "unavailable"].includes(current.issue)
+  const lastRead = ok ? current.checked : previous?.lastRead ?? null
+  const lastModel = modelReady ? observed : previous?.lastModel ?? null
+  const readerSince = previous?.active ? previous.readerSince : observed
+  const capacity = Math.floor(100 * Math.max(weight(row) / maximumArchive, row.objects.length / 5000))
+  const report = optional(join(base, "collection.json"))
+  const collector = matches(report, row) && report.captured === close ? report.warnings : null
+  const issuer = ["current", "expired", "missing"].includes(collector?.issuer) ? collector.issuer : "unknown"
+  const blocked = incident || capacity >= 70 || (modelRequired && observed - (lastModel ?? since) >= 1200000) ||
+    (active && (!enrolled || observed - (lastRead ?? readerSince) >= 1200000))
+  const reader = incident ? "hold" : !active ? "inactive" : !enrolled ? "absent" :
+    available ? "available" : ok ? "unavailable" : "waiting"
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null
+  const verified = Date.parse(receipt.verified)
+  const health = { ...pins(row.result), version: 1, nonce, boot, observed, since, active,
+    modelRequired, modelReady, reader, lastRead, lastModel, readerSince, capacity, blocked, issuer,
+    verified: Number.isSafeInteger(verified) && verified > 0 && verified <= observed ? verified : null,
+    near: count(collector?.near), unresolved: count(collector?.unresolved), conflicts: count(collector?.conflicts) }
+  write(path, JSON.stringify(health))
+  return health
+}
+
+export function parseRun([action, ...args]) {
+  if (["Market", "Inspect", "Restore", "Backup"].includes(action)) {
+    const n = action === "Market" ? 0 : 1
+    if (args.length > n) {
+      const ms = args.pop()
+      check(/^[1-9]\d{0,6}$/.test(ms))
+      budget(Number(ms))
+    }
+    check(args.length === n)
+  } else check(args.length === (action === "Observe" ? 1 : 0))
+  return [action, args[0]]
+}
+
+async function run(args) {
+  const [action, option] = parseRun(args)
+  check(folder === "C:\\ProgramData\\AegisMaxRoth55")
   const { origin, login, seed } = json(join(folder, "settings.json"))
   const config = { root, origin, login }
   if (action === "Display") {
@@ -54,7 +121,8 @@ async function run([action, option, ...extra]) {
   if (action === "Inspect") {
     check(["manual", "close", "morning", "evening"].includes(option))
     const selected = nextPublication(root, seed, row, option !== "close")
-    readObjects(join(root, "shared"), selected ?? row)
+    scrub(join(root, "shared"), selected ?? row)
+    remaining()
     if (selected) console.log(selected.result.shared_sha256)
     return
   }
@@ -64,13 +132,20 @@ async function run([action, option, ...extra]) {
     return
   }
   if (action === "Observe") {
-    readObjects(join(root, "shared"), row)
+    scrub(join(root, "shared"), row, Number(option))
     const receipt = json(join(root, "published.json"))
     check(receipt.shared_sha256 === row.result.shared_sha256 && receipt.lineage === row.result.lineage &&
       receipt.close === row.result.close && receipt.held === true && receipt.trading === false)
     const sample = observation(row, Number(option), Date.now())
+    const model = existsSync(join(folder, "corona", "portrait.mjs"))
+    const health = monitor(root, row, sample, receipt, {
+      validPortrait: model && (await import("./corona/portrait.mjs")).validPortrait || undefined,
+      sessionUntil: model && (await import("./corona/bells.mjs")).sessionUntil || undefined,
+      enrolled: existsSync("C:\\ProgramData\\AegisMaxRoth59\\session-only.txt"),
+      incident: existsSync(join(root, "..", "AegisMaxRoth59", "identity.hold"))
+    })
     write(join(root, "status.json"), JSON.stringify(sample))
-    check(await probe(config))
+    check(!health.blocked && await probe(config))
     await notify("heartbeat")
     return
   }

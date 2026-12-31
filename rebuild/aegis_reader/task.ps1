@@ -34,7 +34,7 @@ function New-RothReaderDefinition($Scheduler,$Check,$Kind) {
         $timer=$def.Triggers.Create(1)
         $timer.StartBoundary='2026-12-29T00:00:00'
         $timer.Repetition.Interval='PT5M'
-    } else { $s.ExecutionTimeLimit='PT22M' }
+    } else { $s.ExecutionTimeLimit='PT25M' }
     $action=$def.Actions.Create(0)
     $action.Path='C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
     $action.WorkingDirectory='C:\ProgramData\AegisMaxRoth59'
@@ -49,7 +49,7 @@ function Assert-RothReaderDefinition($Def,$Check,$Kind,[bool]$Enabled) {
         $user=[Security.Principal.NTAccount]::new($user).Translate([Security.Principal.SecurityIdentifier]).Value
     }
     $s=$Def.Settings
-    $duration=if ($Kind -ceq 'session') { 180 } else { 1320 }
+    $duration=if ($Kind -ceq 'session') { 180 } else { 1500 }
     Assert-AegisTransport ($Def.RegistrationInfo.Description -ceq "$name $($Check.build) $($Check.run)" -and
         $user -ceq $Check.sid -and $Def.Principal.LogonType -eq 1 -and !$Def.Principal.GroupId -and
         $Def.Principal.RunLevel -eq 0 -and $s.Enabled -eq $Enabled -and $s.AllowDemandStart -and
@@ -115,21 +115,19 @@ function Register-RothReaderJobs($Scheduler,$Folder,$Check) {
 }
 
 function Start-RothReaderJob($Folder,$Check,$Kind,$Progress) {
+    Assert-AegisTransport ($Kind -ceq 'opening')
     Assert-AegisServiceUser (Get-LocalUser -Name AegisSvc) $Check.sid
     $job=Get-RothReaderJob $Folder $Check $Kind
     Assert-AegisTransport (!$job.Enabled -and $job.State -eq 1 -and !$job.GetInstances(0).Count)
     $prior=$job.LastRunTime
     $Progress.started=[datetime]::Now.AddSeconds(-2)
     $watch=[Diagnostics.Stopwatch]::StartNew()
-    $limit=if ($Kind -ceq 'session') { 195 } else { 1335 }
+    $limit=1515
     $job.Enabled=$true
     $job=Get-RothReaderJob $Folder $Check $Kind
     Assert-AegisTransport ($job.Enabled)
-    # A five-minute boundary can coincide with the first manual session check.
-    if ($Kind -ceq 'opening' -or ($job.State -eq 3 -and $job.LastRunTime -eq $prior)) {
-        Assert-AegisTransport ($job.State -eq 3 -and !$job.GetInstances(0).Count -and $job.LastRunTime -eq $prior)
-        $null=$job.Run($null)
-    }
+    Assert-AegisTransport ($job.State -eq 3 -and !$job.GetInstances(0).Count -and $job.LastRunTime -eq $prior)
+    $null=$job.Run($null)
     do {
         Start-Sleep -Seconds 2
         Assert-AegisTransport ($watch.Elapsed.TotalSeconds -lt $limit)
@@ -143,6 +141,23 @@ function Start-RothReaderJob($Folder,$Check,$Kind,$Progress) {
     }
     $Progress.stamp=$job.LastRunTime
     Assert-AegisTransport ($Progress.code -is [int] -and $Progress.code -eq 0)
+}
+
+function Enable-RothReaderSession($Folder,$Check) {
+    Assert-RothReaderAbsent $Folder opening
+    $null=Confirm-RothReaderPackage $Check.root $Check $true
+    $job=Get-RothReaderJob $Folder $Check session
+    Assert-AegisTransport (!$job.Enabled -and $job.State -eq 1 -and !$job.GetInstances(0).Count)
+    $job.Enabled=$true
+    Assert-AegisTransport ((Get-RothReaderJob $Folder $Check session).Enabled)
+}
+
+function Disable-RothReaderPinnedTask($Folder,$Check,$PinnedSid,$PinnedRun) {
+    Assert-AegisTransport ($PinnedSid -is [string] -and $PinnedSid -ceq $Check.sid -and
+        $PinnedSid -cmatch '\AS-1-5-21-(?:\d{1,10}-){3}\d{1,10}\z' -and
+        $PinnedRun -is [string] -and $PinnedRun -cmatch '\A[0-9a-f]{32}\z')
+    $Check.run=$PinnedRun
+    return Disable-RothReaderJob $Folder $Check session
 }
 
 function Disable-RothReaderJob($Folder,$Check,$Kind) {

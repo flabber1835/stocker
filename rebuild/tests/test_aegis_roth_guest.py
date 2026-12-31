@@ -22,6 +22,14 @@ def _dir(folder):
     return folder
 
 
+def test_post_close_roster_tracks_monthly_launch_and_maturity():
+    expected = {"2026-12-30": 63, "2027-01-04": 64, "2027-01-27": 64, "2027-01-28": 63}
+    for day, count in expected.items():
+        assert guest._book_count(date.fromisoformat(day)) == count
+    with pytest.raises(ValueError):
+        guest._book_count(date(2027, 1, 1))
+
+
 def _replay(root):
     pins = guest.archive_replay.pins
     boundary = guest.capture.BOUNDARY
@@ -146,7 +154,7 @@ def test_bad_independent_inputs_cannot_reach_the_restore(guest_home, fault):
     assert not g.calls
 
 
-@pytest.mark.parametrize("change", [dict(books=62), dict(voters=59), dict(recovery_hold=False),
+@pytest.mark.parametrize("change", [dict(books=62), dict(books=64), dict(voters=59), dict(recovery_hold=False),
                                      dict(trading_enabled=True), dict(target=2), dict(account="unexpected")])
 def test_claimed_success_is_insufficient(guest_home, change):
     g = guest_home

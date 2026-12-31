@@ -9,7 +9,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { command, decode, encode, hash, object, transact } from "./pipe.mjs"
 import { observation } from "./service.mjs"
-import { load, nextPublication, pins, readObjects, restore, seedMarket, update, validate } from "./store.mjs"
+import { load, loadPending, nextPublication, pins, readObjects, restore, scrub, seedMarket, update, validate } from "./store.mjs"
 
 const forbidden = () => assert.fail("unexpected provider or guest request")
 const original = "2026-12-28"
@@ -58,6 +58,76 @@ function fixture(t) {
   })
   return { ...data, row, root, shared, pending: join(root, data.seed.shared_sha256 + ".pending") }
 }
+
+test("advance reconstructs exactly one new market day from a four-object reply", t => {
+  const { root, shared, seed, frame, row, second } = fixture(t)
+  const files = new Map([...second.files].filter(([name]) => name.startsWith(second.result.shared_sha256) ||
+    name === due + ".sha256"))
+  files.set(frame.result.digest + ".aegis", Buffer.concat([...frame.files.values()]))
+  const invoke = subset => update(root, seed, () => ({}), deadline, action =>
+    action === "collect" ? frame : { result: second.result, files: subset, delta: true })
+  const incomplete = new Map(files)
+  incomplete.delete(frame.result.digest + ".aegis")
+  assert.throws(() => invoke(incomplete))
+  assert.throws(() => invoke(new Map(files).set("aegis-archive.role", Buffer.from("wrong"))))
+  assert.deepEqual(load(root, seed), row)
+  const after = invoke(files)
+  const committed = readObjects(shared, after)
+  assert.equal(after.objects.length, row.objects.length + 2)
+  assert.ok(!committed.has(seed.shared_sha256 + ".aegis"))
+  for (const [name, bytes] of files) assert.deepEqual(committed.get(name), bytes)
+  assert.deepEqual(readObjects(shared, row).get(original + ".sha256"), committed.get(original + ".sha256"))
+})
+
+test("a paged seed requires stable inventory and complete staged replay", t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "roth-sliced-")))
+  const folder = join(root, "shared")
+  mkdirSync(folder)
+  t.after(() => {
+    for (const dir of [folder, root]) {
+      for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
+      rmdirSync(dir)
+    }
+  })
+  const { seed, first } = sample()
+  const names = [...first.files.keys()].sort()
+  const fingerprint = hash(Buffer.from(names.join("\n")))
+  const run = (different, replay) => seedMarket(root, seed, (action, selected, files, frame, key, probe, offset = 0) => {
+    assert.deepEqual(selected, seed)
+    if (action === "restore") {
+      assert.deepEqual(files, first.files)
+      if (!replay) throw Error("replay mismatch")
+      return first
+    }
+    assert.equal(action, "seed")
+    const page = { count: names.length, offset, fingerprint: different && offset ? "0".repeat(64) : fingerprint }
+    return { result: { ...first.result, page },
+      files: new Map(names.slice(offset, offset + 2).map(name => [name, first.files.get(name)])) }
+  })
+  assert.throws(() => run(true, true))
+  assert.throws(() => run(false, false), /replay mismatch/)
+  assert.ok(!existsSync(join(root, "current.json")))
+  assert.deepEqual(run(false, true), load(root, seed))
+})
+
+test("heartbeat metadata, reboot and periodic scrubs fail closed on a same-size mutation", t => {
+  const { root, shared, row } = fixture(t)
+  const evidence = join(root, "verified-observation.json")
+  scrub(shared, row, 101, 200)
+  const original = readFileSync(evidence)
+  scrub(shared, row, 101, 300)
+  assert.deepEqual(readFileSync(evidence), original)
+  scrub(shared, row, 101, 600200)
+  assert.equal(JSON.parse(readFileSync(evidence)).checked, 600200)
+  scrub(shared, row, 600201, 600202)
+  assert.equal(JSON.parse(readFileSync(evidence)).boot, 600201)
+  const file = join(shared, row.objects[0].name)
+  const data = readFileSync(file)
+  data[0] ^= 1
+  writeFileSync(file, data)
+  assert.throws(() => scrub(shared, row, 600201, 600204))
+  assert.throws(() => scrub(shared, row))
+})
 
 test("seed verification, same-day idempotence, and detached restore require the exact result", t => {
   const { root, shared, row, seed, first } = fixture(t)
@@ -119,6 +189,132 @@ test("a damaged pending record cannot trigger recapture or advance", t => {
     assert.deepEqual(readFileSync(pending), bad)
     assert.deepEqual(load(root, seed), row)
   }
+})
+
+function dated(frame, generation, predecessor) {
+  const { close, next, deadline } = generation.result
+  return { files: frame.files, result: { ...frame.result, captured: close, after: next, deadline,
+    warnings: {issuer: "current", near: 2, unresolved: 3, conflicts: 0},
+    ...(predecessor ? {predecessor: predecessor.result.digest} : {}) } }
+}
+
+test("the last slot preserves today before retrying a blocked prior replay, then catches up offline", t => {
+  const { root, seed, row, frame, nextFrame, second, third, pending } = fixture(t)
+  const reported = () => JSON.parse(readFileSync(join(root, "collection.json")))
+  const late = Date.parse("2026-12-31T04:20:00Z")
+  const calls = []
+  const blocked = (action, selected, files, previous) => {
+    calls.push(action)
+    assert.deepEqual(selected, seed)
+    if (action === "collect" && !previous.size) return dated(frame, second)
+    assert.deepEqual(previous, frame.files)
+    if (action === "collect") return dated(nextFrame, third, frame)
+    throw Error("blocked replay")
+  }
+  assert.throws(() => update(root, seed, () => ({}), deadline, blocked), /blocked replay/)
+  assert.equal(reported().captured, due)
+  const saved = readFileSync(pending)
+  assert.throws(() => update(root, seed, () => ({}), late, blocked), /blocked replay/)
+  assert.deepEqual(calls, ["collect", "advance", "collect", "advance"])
+  assert.deepEqual(load(root, seed), row)
+  assert.deepEqual(readFileSync(pending), saved)
+  assert.equal(reported().captured, third.result.close)
+  assert.equal(reported().close, original)
+  const offline = action => { throw Error(action) }
+  assert.throws(() => update(root, seed, () => ({}), third.result.deadline, offline), /advance/)
+  assert.equal(reported().captured, third.result.close)
+  assert.equal(reported().incomplete, true)
+  const advanced = []
+  const ready = (action, selected, files, day) => {
+    assert.equal(action, "advance")
+    advanced.push(selected.close)
+    assert.deepEqual(day, selected.close === original ? frame.files : nextFrame.files)
+    return selected.close === original ? second : third
+  }
+  const current = update(root, seed, forbidden, late, ready)
+  assert.deepEqual(advanced, [original, due])
+  assert.deepEqual(current.result, third.result)
+  assert.deepEqual(pins(reported()), pins(third.result))
+  assert.equal(loadPending(root, current), null)
+  assert.ok(!readdirSync(root).some(name => /\.(pending|ahead)$/.test(name)))
+})
+
+test("a pre-upgrade pending capture also continues to today's due close in the same invocation", t => {
+  const { root, seed, pending, frame, nextFrame, second, third } = fixture(t)
+  writeFileSync(pending, encode({ ...frame.result, selected: seed, next: due }, frame.files))
+  const calls = []
+  const current = update(root, seed, () => ({}), second.result.deadline, (action, selected) => {
+    calls.push(action)
+    if (action === "collect") return dated(nextFrame, third)
+    return selected.close === original ? second : third
+  })
+  assert.deepEqual(calls, ["advance", "collect", "advance"])
+  assert.deepEqual(current.result, third.result)
+})
+
+test("a failed same-day source still allows the earlier verified day to reach NAS publication", t => {
+  const { root, seed, frame, second, pending } = fixture(t)
+  const first = dated(frame, second)
+  writeFileSync(pending, encode({ ...first.result, selected: seed, next: due }, first.files))
+  const current = update(root, seed, () => ({}), second.result.deadline, (action) => {
+    if (action === "collect") throw Error("temporary outage")
+    return second
+  })
+  assert.deepEqual(current.result, second.result)
+  assert.equal(existsSync(pending), false)
+  assert.equal(loadPending(root, current), null)
+})
+
+test("queued capture is bound to the actual prior native digest", t => {
+  const { root, seed, frame, nextFrame, second, third, pending } = fixture(t)
+  const first = dated(frame, second)
+  writeFileSync(pending, encode({ ...first.result, selected: seed, next: due }, first.files))
+  const name = hash(Buffer.from(frame.result.digest + "\n")) + ".ahead"
+  const different = dated(nextFrame, third, nextFrame)
+  writeFileSync(join(root, name), encode({ ...different.result, next: third.result.close }, nextFrame.files))
+  const current = update(root, seed, forbidden, second.result.deadline, action => {
+    assert.equal(action, "advance")
+    return second
+  })
+  assert.throws(() => loadPending(root, current))
+  assert.throws(() => update(root, seed, forbidden, second.result.deadline, forbidden))
+})
+
+test("display labels stay outside pending and immutable archives and follow the committed day", t => {
+  const { root, seed, frame, second } = fixture(t)
+  const names = Buffer.from(JSON.stringify({ sample: ["ABC", "Example"] }))
+  const day = dated(frame, second)
+  day.files = new Map(day.files).set("labels.json", names)
+  const current = update(root, seed, () => ({}), deadline, (action, selected, shared, files) => {
+    if (action === "collect") return day
+    assert.deepEqual(files, frame.files)
+    return second
+  })
+  const report = JSON.parse(readFileSync(join(root, "collection.json")))
+  assert.deepEqual(pins(report), pins(current.result))
+  assert.deepEqual(report.labels, {frame: frame.result.digest, sha: hash(names)})
+  assert.deepEqual(report.warnings, day.result.warnings)
+  assert.deepEqual(readFileSync(join(root, frame.result.digest + ".labels.json")), names)
+  assert.ok(current.objects.every(x => !x.name.includes("label")))
+})
+
+test("seed identity survives later generations and a matching NAS receipt, including legacy metadata", t => {
+  const { root, seed, frame, nextFrame, first, second, third } = fixture(t)
+  for (const [prior, day, next] of [[first, frame, second], [second, nextFrame, third]]) {
+    update(root, seed, () => ({}), prior.result.deadline, action => action === "collect" ? day : next)
+  }
+  writeFileSync(join(root, "published.json"), JSON.stringify({ ...pins(third.result), held: true, trading: false }))
+  const bad = { ...seed, lineage: "d".repeat(64) }
+  assert.throws(() => load(root, bad))
+  assert.throws(() => load(root, {...seed, shared_sha256: "f".repeat(64)}))
+  const origin = join(root, third.result.shared_sha256 + ".origin")
+  writeFileSync(origin, "a".repeat(64))
+  assert.throws(() => load(root, seed))
+  unlinkSync(origin)
+  unlinkSync(join(root, second.result.shared_sha256 + ".origin"))
+  assert.throws(() => load(root, bad))
+  assert.deepEqual(load(root, seed).result, third.result)
+  assert.equal(nextPublication(root, seed, load(root, seed), false), null)
 })
 
 test("a NAS outage across two closes retains both selections and resumes from the last restore", t => {
@@ -218,6 +414,7 @@ test("metadata seal binds otherwise plausible timing and exposure changes", t =>
 
 test("receipt shape, hold, calendar, object identity and source remain mandatory", t => {
   const { row, seed } = fixture(t)
+  validate({ ...row, result: { ...row.result, books: 64 } }, seed)
   for (const field of [{ recovery_hold: false }, { trading_enabled: true }, { voters: 59 }, { target: 1.1 },
     { books: 100 }, { close: "2026-02-30" }, { next: original }, { deadline: deadline + 86400000 },
     { account: "unexpected" }]) {

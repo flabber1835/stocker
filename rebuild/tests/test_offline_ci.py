@@ -78,13 +78,17 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
     report = tmp_path / "coverage.json"
     backup = Path(__file__).resolve().parents[1] / "aegis_backup"
     files = {f"aegis_backup/{p.name}": dict(executed_lines=[1]) for p in backup.glob("*.py")}
+    for directory in ("aegis_roth", "aegis_corona", "aegis_ira"):
+        for file in (backup.parent / directory).glob("*.py"):
+            files[f"{directory}/{file.name}"] = dict(executed_lines=[1])
     files["tools/aegis_preserve_epoch.py"] = dict(executed_lines=[1])
     report.write_text(json.dumps(dict(meta=dict(branch_coverage=True), totals=totals, files=files)))
     offline_ci.coverage(report)
     output = capsys.readouterr().out
     assert "Branches 1 / 4 (25.00%)" in output and "Lines 7 / 8 (87.50%)" in output
     assert "aegis_backup" in output and "tools/aegis_preserve_epoch.py" in output
-    for source in ("aegis_backup/archive.py", "aegis_backup/portable.py", "aegis_backup/publish.py",
+    for source in ("aegis_ira/guard_recovery.py", "aegis_roth/collect.py", "aegis_corona/projection.py",
+                   "aegis_backup/archive.py", "aegis_backup/portable.py", "aegis_backup/publish.py",
                    "tools/aegis_preserve_epoch.py"):
         for broken in ({}, {source: dict(executed_lines=[])}):
             partial = {k: v for k, v in files.items() if k != source} | broken

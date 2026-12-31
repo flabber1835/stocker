@@ -1,12 +1,12 @@
 """Offline Roth opening policy. A stage names a simulation, never an authorization."""
 
 from datetime import date, datetime, timedelta
-from decimal import Decimal, localcontext
+from decimal import Decimal, ROUND_FLOOR, localcontext
 from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from stocker_batch import rc1_fractional_funding as funding, rc1_posted
 from stocker_batch.paper_orders import valid_paper_symbol
@@ -16,8 +16,24 @@ from stocker_batch.v3_allocation import BILL
 
 
 ZERO = Decimal(0)
-Money = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2, allow_inf_nan=False)]
-Shares = Annotated[Decimal, Field(ge=0, max_digits=19, decimal_places=9, allow_inf_nan=False)]
+
+
+def fixed(value: Decimal, places: int) -> Decimal:
+    """Canonicalize exact amounts without rounding away any nonzero digits."""
+    if type(value) is not Decimal or not value.is_finite() or value and value.adjusted() >= 16:
+        raise ValueError("Invalid decimal")
+    with localcontext() as ctx:
+        ctx.prec = 64
+        scaled = (value or ZERO).quantize(Decimal(1).scaleb(-places))
+    if scaled != value:
+        raise ValueError("Inexact decimal")
+    return scaled
+
+
+Money = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2, allow_inf_nan=False),
+                  AfterValidator(lambda value: fixed(value, 2))]
+Shares = Annotated[Decimal, Field(ge=0, max_digits=19, decimal_places=9, allow_inf_nan=False),
+                   AfterValidator(lambda value: fixed(value, 9))]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -42,12 +58,18 @@ class Plan(Record):
     opening: date
     lineage: Digest
     capital: Money
-    exposure: Annotated[Decimal, Field(ge=0, le=1, max_digits=20, decimal_places=19)]
+    exposure: Annotated[Decimal, Field(ge=0, le=1, max_digits=20, decimal_places=19),
+                        AfterValidator(lambda value: fixed(value, 19))]
     cash: Money
     power: Money
     settled: Money
     reuse_posted: bool
     lines: Annotated[tuple[Line, ...], Field(min_length=1, max_length=41)]
+
+    @field_validator("lines")
+    @classmethod
+    def _ordered(cls, lines):
+        return tuple(sorted(lines, key=lambda line: (line.symbol == BILL, line.symbol, line.asset)))
 
 
 class Quote(Asset):
@@ -158,6 +180,9 @@ def _inventory(plan, e, begin):
     for s in e.sales:
         _require(s.broker.int and _utc(s.filled) and begin <= s.filled <= e.observed and s.gross > s.fee, "sales")
         net += s.gross - s.fee
+    if completed:
+        last = max(s.filled for s in e.sales)
+        _require(all(q.observed >= last for q in e.quotes), "sales")
     marked = {True: ZERO, False: ZERO}
     prior = remaining = 0
     for line in plan.lines:
@@ -168,8 +193,7 @@ def _inventory(plan, e, begin):
         _require(line.start >= line.sell and not (line.buy and line.sell), "direction")
         left = line.start - line.sell
         if completed and line.sell:
-            _require(completed[line.asset].quantity == line.sell and
-                     completed[line.asset].filled <= q.observed, "sales")
+            _require(completed[line.asset].quantity == line.sell, "sales")
         _require(q.position == (left if completed else line.start), "inventory")
         core = line.symbol != BILL
         prior += int(core and line.start > 0)
@@ -193,7 +217,7 @@ def funded_group(buys, slots, *, cash, power, capacity):
                                  pending_credit=ZERO, reserved_debit=cash - capacity + reserve)
     headroom = Decimal(funding.HEADROOM_CENTS).scaleb(-2)
     _require(sum(buys.values()) + reserve <= capacity and len(purchases) == len(buys)
-             and {p.security_id for p in purchases} == buys.keys()
+             and [p.security_id for p in purchases] == list(buys)
              and all(p.status == "funded" and p.notional is not None and p.notional >= 1
                      and p.notional + headroom == p.budget == buys[p.security_id]
                      and not p.obligation_if_filled for p in purchases), "funding")
@@ -212,6 +236,14 @@ def _group(plan, e, marked, net, selling):
     value = sum(q.position * q.price for q in e.quotes) + e.cash - e.commitments
     check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
     if selling:
+        # This is an optimistic feasibility veto, never purchasing power.
+        # For settled-only plans the entire basket must fit without any sale.
+        upper = min(e.cash, e.power, e.settled) - e.commitments
+        if plan.reuse_posted:
+            marks = {q.asset: q.price for q in e.quotes}
+            upper += sum(line.sell * marks[line.asset] for line in plan.lines).quantize(
+                Decimal("0.01"), rounding=ROUND_FLOOR)
+        _require(sum(buys.values()) + rc1_posted.rounding_buffer(buys, upper) <= upper, "funding")
         return "sell"
     available = e.settled + (net if plan.reuse_posted else ZERO)
     capacity = max(ZERO, min(e.cash, e.power, available) - e.commitments)

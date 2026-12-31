@@ -117,6 +117,19 @@ foreach ($mutation in @(
     Reject-Worker { Test-RothSupportEngine $sample.config }
 }
 
+$sample=New-EngineSample
+$sample.context.proof=[pscustomobject]$sample.context.proof
+$sample.config=[pscustomobject]$sample.config
+$sample.context.proof | Add-Member -NotePropertyName fresh -NotePropertyValue 'shared-only-v1'
+$sample.context.proof | Add-Member -NotePropertyName recovery_checkpoint -NotePropertyValue ('4'*64)
+Reject-Worker { Test-RothSupportEngine $sample.config }
+$sample.config | Add-Member -NotePropertyName recovery_checkpoint -NotePropertyValue ('5'*64)
+Reject-Worker { Test-RothSupportEngine $sample.config }
+$sample.config.recovery_checkpoint='4'*64
+$null=Test-RothSupportEngine $sample.config
+$sample.context.proof.PSObject.Properties.Remove('recovery_checkpoint')
+Reject-Worker { Test-RothSupportEngine $sample.config }
+
 $weekday=[datetime]::new(2026,12,28)
 foreach ($minute in 500,504) {
     Expect-Worker ((Get-RothSupportSlot $weekday.AddMinutes($minute).AddSeconds(59)) -ceq 'morning')
@@ -127,21 +140,27 @@ foreach ($minute in 1030,1034) {
 foreach ($minute in 499,505,1029,1035) { Reject-Worker { Get-RothSupportSlot $weekday.AddMinutes($minute) } }
 foreach ($day in 5,6) { Reject-Worker { Get-RothSupportSlot $weekday.AddDays($day).AddMinutes(500) } }
 
-# Stand in for both sides with empty directories under a fresh temporary root.
-# No source, NAS object, or returned file is opened by the transport fakes.
-$storage=Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
-$runId='1'*32
+foreach ($minute in 647,827) {
+    $window=New-RothWorkWindow Market $weekday.AddMinutes($minute)
+    Expect-Worker ($window.limit -eq 32*60000)
+}
+Expect-Worker ((New-RothWorkWindow Market $weekday.AddMinutes(980)).limit -eq 48*60000)
+Expect-Worker ((New-RothWorkWindow Backup $weekday.AddMinutes(504)).limit -eq 21*60000)
+$workWindow=@{clock=@{ElapsedMilliseconds=22};limit=23}
+Expect-Worker ((Get-RothRemaining) -eq 1)
+$workWindow.clock.ElapsedMilliseconds++
+Reject-Worker { Get-RothRemaining }
+
+# Real disposable local files and synthetic transport identities. Only the
+# in-memory session and local transfer fakes replace SMB / Node / WSL.
+$storage=Join-Path $PSScriptRoot ('worker-test-'+[guid]::NewGuid().ToString('N'))
 $destination="$storage\RothShared"
-$returned="$storage\$runId"
+$proofs="$storage\RothCheckpoints"
+$transfer=@{fault='';restores=@();signals=@();uploads=@();downloads=@();failId='';pin=''}
 $settings=@{share='\\kingdom\home\AegisMaxBackup';principal='2'*64}
-$digest='3'*64
-$generation=@{result=@{shared_sha256=$digest};objects=@(
-    @{name="$digest.verified.json";size=100;sha='4'*64},
-    @{name='aegis-archive.role';size=23;sha='5'*64},
-    @{name="$digest.aegis";size=1024;sha=$digest},
-    @{name='2026-12-28.sha256';size=65;sha='6'*64}
-)}
-$transfer=@{fault='';uploads=@();downloads=@();readbacks=0;restore=0}
+$engine=@{run='9'*32}
+$workWindow=@{clock=@{ElapsedMilliseconds=0};limit=1200000}
+
 function Get-AegisEndpoint($Path) {
     Expect-Worker ($Path -ceq $settings.share)
     return @{Path=$storage}
@@ -154,125 +173,213 @@ function Connect-AegisDestination($Site) {
 function Get-AegisSession($Site) {
     return @{Encrypted=($transfer.fault -ne 'plaintext');Principal=$settings.principal}
 }
-function Assert-AegisSession($Site,$Session) {
-    # The session comparison checks continuity. The worker separately requires encryption.
+function Assert-AegisSession($Site,$Session,$Handle) {
     Expect-Worker ($Site.Path -ceq $storage -and $Session.Principal -ceq $settings.principal)
     if ($transfer.fault -eq 'changed') { throw 'Session changed' }
 }
+function Assert-AegisPrivate($Path) {
+    Expect-Worker ($Path.StartsWith("$storage\") -or $Path -ceq $storage)
+}
 function New-AegisPrivateDirectory($Path) {
-    Expect-Worker ($Path -ceq $returned)
-    $null=[IO.Directory]::CreateDirectory($returned)
+    Assert-AegisPrivate $Path
+    $null=[IO.Directory]::CreateDirectory($Path)
 }
-function Assert-AegisRegular($Path,$Directory) {
-    if ($Directory) { Expect-Worker ($Path -cin $destination,$returned) }
-    else { Expect-Worker ([IO.Path]::GetDirectoryName($Path) -ceq $returned) }
-}
-function Test-Path($LiteralPath) {
-    Expect-Worker ($LiteralPath -ceq $returned -or [IO.Path]::GetDirectoryName($LiteralPath) -ceq $destination)
-    return $LiteralPath -ceq "$destination\aegis-archive.role"
-}
-function Assert-AegisReadback($Path,$Length,$Hash,$Site,$Session) {
-    Expect-Worker ($Path -ceq "$destination\aegis-archive.role" -and $Length -eq 23 -and $Hash -ceq ('5'*64))
-    $transfer.readbacks++
-    if ($transfer.fault -eq 'conflict') { throw 'Conflicting object' }
+function Get-RothLegacyPin($Config) { return $transfer.pin }
+function Test-RothSupportEngine($Config) {
+    if ($transfer.fault -ceq 'engine') { throw 'Engine stopped' }
+    return $engine
 }
 function Copy-AegisObject($From,$To,$Hash,$Publishing,$Site,$Session,$Length,$Metadata) {
     $leaf=[IO.Path]::GetFileName($From)
-    $entry=$generation.objects | Where-Object { $_.name -ceq $leaf }
-    Expect-Worker ($Length -eq $entry.size -and $Hash -ceq $entry.sha -and $Metadata -eq !$leaf.EndsWith('.aegis'))
+    Expect-Worker ($Metadata -eq !$leaf.EndsWith('.aegis') -and [IO.Path]::GetFileName($To) -in
+        $leaf,($leaf.Replace('.checkpoint.json','.json')))
+    Assert-AegisReadback $From $Length $Hash
     if ($Publishing) {
-        Expect-Worker ($From -ceq "$storage\shared\$leaf" -and $To -ceq "$destination\$leaf")
+        Expect-Worker ($To.StartsWith("$destination\") -or $To.StartsWith("$proofs\"))
         $transfer.uploads+=$leaf
     } else {
-        Expect-Worker ($From -ceq "$destination\$leaf" -and $To -ceq "$returned\$leaf")
+        Expect-Worker ($From.StartsWith("$destination\") -and $To.StartsWith("$storage\"))
         $transfer.downloads+=$leaf
-        if ($transfer.fault -eq 'download') { throw 'Readback failed' }
+        if ($transfer.fault -ceq 'disk') {
+            [IO.File]::WriteAllText((Join-Path ([IO.Path]::GetDirectoryName($To)) ('aegis-'+('a'*32)+'.partial')),'short')
+            throw 'Synthetic low space'
+        }
     }
+    [IO.File]::Copy($From,$To,$false)
+    if (!$Publishing -and $transfer.fault -ceq $leaf) { throw 'Synthetic transfer interrupted' }
+    if ($To.StartsWith("$proofs\") -and $transfer.fault -ceq 'checkpoint') { throw 'Lost publication confirmation' }
+    if ($transfer.fault -ceq 'slow') { $workWindow.clock.ElapsedMilliseconds=$workWindow.limit }
     return $Length
 }
+function Read-WorkerReceipt {
+    if ([IO.File]::Exists("$storage\published.json")) {
+        return [IO.File]::ReadAllText("$storage\published.json") | ConvertFrom-Json
+    }
+}
 function Invoke-RothSupportNode($Action,$Option) {
-    Expect-Worker ($Action -ceq 'Restore' -and $Option -ceq $runId)
-    $transfer.restore++
-    if ($transfer.fault -eq 'restore') { throw 'Restore failed' }
+    $prior=Read-WorkerReceipt
+    $candidate=if (!$prior) { $first } elseif ($prior.shared_sha256 -ceq $first) { $second } else { $last }
+    if ($Action -ceq 'Inspect') {
+        if (!$prior -or $prior.shared_sha256 -cne $sampleKey) { return $candidate }
+        if ($Option -cne 'close') { return $sampleKey }
+        return
+    }
+    if ($Action -ceq 'Restore') {
+        Expect-Worker ($Option -cmatch '\A[a-f0-9]{32}\z' -and [IO.Directory]::Exists("$storage\$Option"))
+        $key=if ($prior -and $prior.shared_sha256 -ceq $sampleKey) { $sampleKey } else { $candidate }
+        $transfer.restores+=$key
+        if ($key -ceq $transfer.failId) { throw 'Synthetic restore failed' }
+        return
+    }
+    Expect-Worker ($Action -ceq 'Backup' -and $prior.shared_sha256 -ceq $sampleKey)
+    $transfer.signals+=$Option
 }
 
+function Add-WorkerSelection($Date,$Previous,[long]$Deadline) {
+    $source="$storage\shared"
+    [IO.File]::WriteAllText("$source\sample",$Date)
+    $key=Get-RothPrivateDigest "$source\sample"
+    [IO.File]::Move("$source\sample","$source\$key.aegis")
+    $items=@()
+    foreach ($leaf in "$key.verified.json","$key.aegis",'aegis-archive.role',"$Date.sha256") {
+        if (![IO.File]::Exists("$source\$leaf")) { [IO.File]::WriteAllText("$source\$leaf",$leaf) }
+        $items+=@{name=$leaf;sha=Get-RothPrivateDigest "$source\$leaf";size=[IO.FileInfo]::new("$source\$leaf").Length}
+    }
+    $record=@{result=@{close=$Date;lineage='3'*64;shared_sha256=$key;deadline=$Deadline}
+        previous=$Previous;source=if ($Previous) { 'independent' } else { 'seed' };objects=$items}
+    $selection="$storage\$key.selection.json"
+    [IO.File]::WriteAllText($selection,($record | ConvertTo-Json -Compress -Depth 6))
+    [IO.File]::WriteAllText("$storage\$key.seal",(Get-RothPrivateDigest $selection))
+    return $key
+}
+
+function Send-WorkerSample($Slot) {
+    Publish-RothGenerations $settings $engine $Slot ([datetime]::Now) $false
+}
+function Assert-WorkerClean {
+    Expect-Worker (![IO.File]::Exists("$storage\return.json") -and
+        !@([IO.Directory]::GetDirectories($storage) | Where-Object { [IO.Path]::GetFileName($_) -cmatch '^[a-f0-9]{32}$' }).Count)
+}
 $null=New-Item -Path $storage -ItemType Directory -ErrorAction Stop
 try {
-    Copy-RothGeneration $settings $generation $runId
-    Expect-Worker ($transfer.uploads.Count -eq 3 -and $transfer.downloads.Count -eq 4 -and
-        $transfer.uploads[-1] -ceq "$digest.verified.json" -and $transfer.downloads[-1] -ceq "$digest.verified.json" -and
-        $transfer.readbacks -eq 1 -and $transfer.restore -eq 1 -and ![IO.Directory]::Exists($returned))
-    Reject-Worker { Copy-RothGeneration $settings $generation '..' }
-    foreach ($fault in 'mapping','plaintext','changed','conflict','download','restore') {
-        $transfer.fault=$fault
-        $transfer.restore=0
-        $transfer.uploads=@()
-        Reject-Worker { Copy-RothGeneration $settings $generation $runId }
-        if ($fault -ceq 'restore') {
-            Expect-Worker ($transfer.restore -eq 1 -and [IO.Directory]::Exists($returned))
-        } else {
-            Expect-Worker ($transfer.restore -eq 0 -and "$digest.verified.json" -cnotin $transfer.uploads)
-        }
-        if ([IO.Directory]::Exists($returned)) { [IO.Directory]::Delete($returned,$false) }
-    }
-} finally {
-    foreach ($dir in $returned,$destination,$storage) {
-        if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir,$false) }
-    }
-}
-# Two local closes accumulated while the NAS was down. Fail the second readback, then resume.
-& {
-    $first='a'*64
-    $last='b'*64
-    $engine=@{run='9'*32}
-    $state=@{published='';failed=$last;copies=@();receipts=@();signals=@()}
-    function Invoke-RothSupportNode($Action,$Option) {
-        if ($Action -ceq 'Inspect') {
-            if (!$state.published) { return $first }
-            if ($state.published -ceq $first -or $Option -cne 'close') { return $last }
-            return
-        }
-        Expect-Worker ($Action -ceq 'Backup' -and $state.published -ceq $last)
-        $state.signals+=$Option
-    }
-    function Copy-RothGeneration($Config,$Row,$Id) {
-        $state.copies+=$Row.result.shared_sha256
-        if ($Row.result.shared_sha256 -ceq $state.failed) { throw 'Restore failed' }
-    }
-    function Test-RothSupportEngine($Config) { return $engine }
-    function Write-AegisLocal($Path,$Record,$Replace) {
-        if ($Replace) {
-            Expect-Worker ($Path -ceq "$storage\published.json")
-            $state.published=$Record.shared_sha256
-        } else {
-            Expect-Worker ($Path.StartsWith("$storage\$($Record.slot)-"))
-            $state.receipts+=$Record.slot
-        }
-    }
-    $null=New-Item -Path $storage -ItemType Directory -ErrorAction Stop
+    $null=[IO.Directory]::CreateDirectory("$storage\shared")
+    $busy=Open-RothWriter "$storage\writer.lock"
     try {
-        foreach ($key in $first,$last) {
-            $row=@{source='independent';previous=@{shared_sha256=$first};result=@{
-                shared_sha256=$key;lineage='e'*64;deadline=[datetimeoffset]::UtcNow.AddDays(1).ToUnixTimeMilliseconds()
-                close=if ($key -ceq $first) { '2026-12-29' } else { '2026-12-30' }
-            }}
-            $body=$row | ConvertTo-Json -Compress -Depth 4
-            [IO.File]::WriteAllText("$storage\$key.selection.json",$body)
-        }
-        [IO.File]::WriteAllText("$storage\current.json",$body)
-        Reject-Worker { Publish-RothGenerations $settings $engine morning ([datetime]::Now) $false }
-        Expect-Worker ($state.published -ceq $first -and ($state.copies -join ',') -ceq "$first,$last" -and
-            ($state.receipts -join ',') -ceq 'close' -and !$state.signals.Count)
-        $state.failed=''
-        Publish-RothGenerations $settings $engine evening ([datetime]::Now) $false
-        Publish-RothGenerations $settings $engine close ([datetime]::Now) $false
-        Expect-Worker ($state.published -ceq $last -and ($state.copies -join ',') -ceq "$first,$last,$last" -and
-            ($state.receipts -join ',') -ceq 'close,evening' -and ($state.signals -join ',') -ceq 'evening')
-    } finally {
-        foreach ($file in 'current.json',"$first.selection.json","$last.selection.json") {
-            [IO.File]::Delete("$storage\$file")
-        }
-        [IO.Directory]::Delete($storage,$false)
+        $workWindow.clock.ElapsedMilliseconds=120000
+        Reject-Worker { Open-RothWriter "$storage\writer.lock" }
+    } finally { $busy.Dispose() }
+    $workWindow.clock.ElapsedMilliseconds=0
+    $future=[datetimeoffset]::UtcNow.AddDays(1).ToUnixTimeMilliseconds()
+    $first=Add-WorkerSelection '2026-12-28' $null $future
+    $settings.seed=(Read-RothSelection $first).result
+    $second=Add-WorkerSelection '2026-12-29' $settings.seed $future
+    $last=Add-WorkerSelection '2026-12-30' (Read-RothSelection $second).result $future
+    $sampleKey=$first
+    [IO.File]::Copy("$storage\$first.selection.json","$storage\current.json")
+    Reject-Worker { Send-WorkerSample close }
+    Expect-Worker (![IO.Directory]::Exists($destination))
+    $recovered55=[pscustomobject]$settings
+    $recovered55 | Add-Member -NotePropertyName recovery_checkpoint -NotePropertyValue ('f'*64)
+    Reject-Worker { Confirm-RothPublished (Get-RothPublicationSite $settings) $recovered55 manual $first }
+    Expect-Worker (![IO.Directory]::Exists($destination))
+    foreach ($fault in 'mapping','plaintext','changed') {
+        $transfer.fault=$fault
+        Reject-Worker { Send-WorkerSample manual }
+        Expect-Worker (!$transfer.uploads.Count)
+    }
+    $transfer.fault=''
+    Reject-Worker { Copy-RothGeneration (Get-RothPublicationSite $settings) (Read-RothSelection $first) '..' $false }
+    foreach ($fault in (@('disk','slow')+(Read-RothSelection $first).objects.name)) {
+        $transfer.fault=$fault
+        Reject-Worker { Send-WorkerSample manual }
+        $workWindow.clock.ElapsedMilliseconds=0
+        Assert-WorkerClean
+        Expect-Worker (!$transfer.restores.Count -and !(Read-WorkerReceipt))
+    }
+    $transfer.fault=''
+    $transfer.failId=$first
+    foreach ($attempt in 1..2) {
+        Reject-Worker { Send-WorkerSample manual }
+        Assert-WorkerClean
+    }
+    Expect-Worker ($transfer.restores.Count -eq 2 -and $transfer.uploads[-1] -ceq "$first.verified.json")
+    $transfer.failId=''
+    $transfer.fault='engine'
+    Reject-Worker { Send-WorkerSample manual }
+    Expect-Worker (![IO.File]::Exists("$proofs\$first.json") -and !(Read-WorkerReceipt))
+    $transfer.fault='checkpoint'
+    Reject-Worker { Send-WorkerSample manual }
+    Expect-Worker ([IO.File]::Exists("$proofs\$first.json") -and !(Read-WorkerReceipt))
+    $transfer.fault=''
+    Send-WorkerSample manual
+    $seedReceipt=Read-WorkerReceipt
+    Expect-Worker ($seedReceipt.checkpoint_sha256 -ceq (Get-RothPrivateDigest "$proofs\$first.json"))
+    # Only a separately pinned legacy receipt plus the pre-existing Shared bytes can migrate.
+    [IO.File]::Delete("$proofs\$first.json")
+    [IO.File]::Delete("$storage\$first.checkpoint.json")
+    [IO.Directory]::Delete($proofs,$false)
+    $seedReceipt.PSObject.Properties.Remove('checkpoint_sha256')
+    Write-AegisLocal "$storage\published.json" $seedReceipt $true
+    Reject-Worker { Send-WorkerSample close }
+    $transfer.pin=Get-RothPrivateDigest "$storage\published.json"
+    [IO.Directory]::Move($destination,"$storage\old")
+    Reject-Worker { Send-WorkerSample close }
+    Expect-Worker (![IO.Directory]::Exists($destination))
+    [IO.Directory]::Move("$storage\old",$destination)
+    Send-WorkerSample close
+    $seedProof=[IO.File]::ReadAllText("$proofs\$first.json") | ConvertFrom-Json
+    Expect-Worker ($seedProof.legacy -and $seedProof.verified -ceq $seedReceipt.verified)
+    # A crash left a marked scratch directory. Unknown entries stop rather than disappear.
+    $run='b'*32
+    $null=[IO.Directory]::CreateDirectory("$storage\$run")
+    Write-AegisLocal "$storage\return.json" @{version=1;id=$run;shared_sha256=$first}
+    [IO.File]::WriteAllText("$storage\$run\unknown",'untouched')
+    Reject-Worker { Clear-RothReturn }
+    Expect-Worker ([IO.File]::ReadAllText("$storage\$run\unknown") -ceq 'untouched')
+    [IO.File]::Delete("$storage\$run\unknown")
+    [IO.File]::WriteAllText("$storage\$run\$first.aegis",'stale copy')
+    Clear-RothReturn
+    Assert-WorkerClean
+    # Two accumulated closes. Stop on loss of the previous archive or checkpoint.
+    $sampleKey=$last
+    [IO.File]::Copy("$storage\$last.selection.json","$storage\current.json",$true)
+    foreach ($path in "$proofs\$first.json","$destination\$first.aegis") {
+        [IO.File]::Move($path,"$path.keep")
+        Reject-Worker { Send-WorkerSample morning }
+        Expect-Worker (![IO.File]::Exists($path) -and ![IO.File]::Exists("$destination\$second.aegis"))
+        [IO.File]::Move("$path.keep",$path)
+    }
+    $transfer.failId=$last
+    Reject-Worker { Send-WorkerSample morning }
+    Expect-Worker ((Read-WorkerReceipt).shared_sha256 -ceq $second -and !$transfer.signals.Count)
+    $transfer.failId=''
+    $secondHash=Get-RothPrivateDigest "$proofs\$second.json"
+    [IO.File]::Move("$proofs\$second.json","$proofs\$second.keep")
+    Reject-Worker { Send-WorkerSample evening }
+    [IO.File]::Move("$proofs\$second.keep","$proofs\$second.json")
+    # Even a successful restore cannot signal a late backup.
+    $old=([IO.File]::ReadAllText("$storage\current.json") | ConvertFrom-Json)
+    $old.result.deadline=1
+    [IO.File]::WriteAllText("$storage\current.json",($old | ConvertTo-Json -Compress -Depth 8))
+    Reject-Worker { Send-WorkerSample evening }
+    $lastHash=Get-RothPrivateDigest "$proofs\$last.json"
+    Expect-Worker ((Read-WorkerReceipt).checkpoint_sha256 -ceq $lastHash -and !$transfer.signals.Count)
+    [IO.File]::Copy("$storage\$last.selection.json","$storage\current.json",$true)
+    Send-WorkerSample evening
+    Send-WorkerSample close
+    Assert-WorkerClean
+    Expect-Worker (($transfer.signals -join ',') -ceq 'evening' -and (Get-RothPrivateDigest "$proofs\$last.json") -ceq $lastHash)
+    # Recover lineage from only external head hash and the synthetic NAS.
+    $record=[IO.File]::ReadAllText("$proofs\$last.json") | ConvertFrom-Json
+    Expect-Worker ($record.previous_checkpoint_sha256 -ceq $secondHash -and $record.previous_shared_sha256 -ceq $second -and
+        $record.seed -ceq $first -and $record.close -ceq '2026-12-30' -and
+        $record.verification_sha256 -ceq (Get-RothPrivateDigest "$destination\$last.verified.json"))
+} finally {
+    foreach ($directory in (@([IO.Directory]::GetDirectories($storage))+@($storage))) {
+        Assert-AegisPrivate $directory
+        Assert-AegisRegular $directory $true
+        foreach ($leaf in [IO.Directory]::GetFiles($directory)) { [IO.File]::Delete($leaf) }
+        [IO.Directory]::Delete($directory,$false)
     }
 }
-'PASS Roth engine binding, task processes, slot windows, ordered publication and restore failures'
+'PASS Roth engine, task process, slot budgets, publication order, bounded scratch, independent checkpoints and recovery'

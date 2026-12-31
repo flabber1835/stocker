@@ -52,6 +52,7 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_observer",
     "tests.test_ira_guard",
     "tests.test_ira_guard_journal",
+    "tests.test_ira_guard_recovery",
     "tests.test_aegis_archive_store",
     "tests.test_aegis_backup_database",
     "tests.test_aegis_backup_envelope",
@@ -95,13 +96,18 @@ def coverage(report: Path) -> None:
     supporting = [backup / f"{name}.py" for name in (
         "portable", "publish", "database", "envelope", "journal", "recovery", "roth_image", "roth_guest",
     )]
+    for module in ("aegis_roth/advance", "aegis_roth/collect", "aegis_roth/guest", "aegis_roth/provider",
+                   "aegis_corona/projection", "aegis_ira/session", "aegis_ira/opening", "aegis_ira/observer",
+                   "aegis_ira/guard", "aegis_ira/guard_exercise", "aegis_ira/entry",
+                   "aegis_ira/sizing", "aegis_ira/projection", "aegis_ira/guard_journal", "aegis_ira/guard_recovery"):
+        supporting.append(backup.parent / f"{module}.py")
     for source in (*backup.glob("archive*.py"), *supporting, backup.parent / "tools/aegis_preserve_epoch.py"):
         name = source.relative_to(backup.parent).as_posix()
         if not data["files"].get(name, {}).get("executed_lines"):
             raise ValueError(f"Missing archive coverage for {name}")
     totals = data["totals"]
     print("### Rebuild Python coverage in the pytest process")
-    print("Includes `stocker_batch`, `deploy`, `aegis_backup`, `aegis_ira` and `tools/aegis_preserve_epoch.py`. "
+    print("Includes `stocker_batch`, `deploy`, `aegis_backup`, `aegis_ira`, `aegis_roth`, `aegis_corona` and `tools/aegis_preserve_epoch.py`. "
           "Child processes are outside the measurement.\n")
     for label, hits, count in (("Lines", "covered_lines", "num_statements"),
                                ("Branches", "covered_branches", "num_branches")):

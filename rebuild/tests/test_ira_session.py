@@ -40,6 +40,12 @@ def history(opening, stamp, prior, change):
 
 
 class Wire:
+    def isclosed(self):
+        return True
+
+    def settimeout(self, timeout):
+        assert 0 < timeout <= 8
+
     def __init__(self):
         self.now = epoch("2026-12-31T14:42:15Z")
         self.initial, self.final = deepcopy(ACCOUNT), deepcopy(ACCOUNT)
@@ -49,8 +55,11 @@ class Wire:
         self.calls = []
         self.hosts = []
         self.closed = 0
+        self.sock = self
+        self.will_close = False
+        self.chunked = True
         self.status = 200
-        self.headers = {"Content-Type": "application/json; charset=utf-8"}
+        self.headers = {"Content-Type": "application/json; charset=utf-8", "Transfer-Encoding": "chunked"}
         self.tick = 0
         self.payload = None
 
@@ -103,8 +112,8 @@ def wire(monkeypatch):
 def test_exact_read_boundary_and_no_model_or_account_values(wire):
     wire.final["equity"] = "2134.15"  # current account equity is not the historical session mark
     assert wire.run() == observed("2026-12-31T14:42:00Z")
-    assert wire.closed == len(wire.calls) == 4
-    assert wire.hosts == [("api.alpaca.markets", 8, True, ssl.CERT_REQUIRED)] * 4
+    assert len(wire.calls) == 4 and wire.closed == 1
+    assert wire.hosts == [("api.alpaca.markets", 8, True, ssl.CERT_REQUIRED)]
     for method, path, headers in wire.calls:
         assert method == "GET"
         assert headers == {"APCA-API-KEY-ID": PROVIDER["key"], "APCA-API-SECRET-KEY": PROVIDER["secret"]}
@@ -144,6 +153,31 @@ def test_dividend_and_fees_remain_in_return(wire):
                        dict(id="1::3", activity_type="FEE", net_amount="-0.03")]
     wire.history["cashflow"] = {"DIV": [12.37] * 13, "CSD": [0] * 13}
     assert wire.run() == observed("2026-12-31T14:42:00Z")
+
+
+@pytest.mark.parametrize("side", ["initial", "final"])
+@pytest.mark.parametrize("field", ["pending_transfer_in", "pending_transfer_out"])
+@pytest.mark.parametrize("value", [None, "missing"])
+def test_ledger_does_not_prove_missing_pending_transfers(wire, side, field, value):
+    if value is None:
+        getattr(wire, side)[field] = None
+    else:
+        del getattr(wire, side)[field]
+    assert wire.report() == {"issue": "cashflow"}
+
+
+@pytest.mark.parametrize("field", ["accrued_fees", "pending_reg_taf_fees", "intraday_adjustments"])
+def test_unattributed_debit_at_close_is_distinct_from_posted_fee(wire, field):
+    wire.now = epoch(CLOSE)
+    wire.history = history("2026-12-31T14:30:00Z", CLOSE, "2026-12-30", -0.01)
+    wire.activities = [dict(id="1::2", activity_type="FEE", net_amount="-0.01")]
+    wire.final[field] = "0.01"
+    assert wire.report() == {"issue": "cashflow"}
+
+
+def test_only_reconciled_dollars_determine_sign_and_amount(wire):
+    wire.history["profit_loss_pct"] = [-0.35] * 13
+    assert wire.report() == observed("2026-12-31T14:42:00Z")
 
 
 @pytest.mark.parametrize("field,value", [

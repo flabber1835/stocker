@@ -60,6 +60,20 @@ def _output(stage):
     return result
 
 
+@pytest.mark.parametrize("count", [64, 65, 64.0, True])
+def test_image_allows_a_warming_roster_but_not_unbounded_counts(stage, count):
+    import json
+    shared = stage / "inputs/shared"
+    receipt, = shared.glob("*.verified.json")
+    row = json.loads(receipt.read_bytes())
+    receipt.write_bytes(roth._canonical(dict(row, books=count)))
+    if type(count) is int and count == 64:
+        _output(stage)
+    else:
+        with pytest.raises(ValueError):
+            _output(stage)
+
+
 def test_contains_only_pinned_software_root_pins_and_shared(stage):
     with tarfile.open(fileobj=_output(stage)) as archive:
         root = roth.ROOT

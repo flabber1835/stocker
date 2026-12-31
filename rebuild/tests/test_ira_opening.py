@@ -138,8 +138,8 @@ def test_refusal_preserves_independent_source_and_reports_unexplained_balances(w
     (0, dict(multiplier="2"), "restriction"), (1, dict(suspend_trade=True), "configuration"),
     (0, dict(pending_transfer_out=".01"), "response"), (0, dict(accrued_fees="0.01"), "obligations"),
     (4, dict(fractionable=False), "asset"), (5, dict(symbol="PRIVATE"), "asset"),
-    (6, dict(id=ID), "asset"), (-4, dict(cash="9999"), "changed"), (-1, [{}], "orders"),
-    (-2, [{}], "positions"), (3, [{}] * 500, "incomplete"),
+    (6, dict(id=ID), "asset"), (-4, dict(cash="9999"), "changed"), (-1, [{}], "changed"),
+    (-2, [{}], "changed"), (3, [{}] * 500, "incomplete"),
 ])
 def test_complete_snapshot_and_unchanged_identity_required(wire, monkeypatch, index, change, reason):
     value = _setup(wire, monkeypatch)
@@ -151,8 +151,52 @@ def test_complete_snapshot_and_unchanged_identity_required(wire, monkeypatch, in
     assert report["reason"] == reason
     if reason == "identity":
         assert len(wire.paths) == 1
-    if reason in ("identity", "subtype", "changed"):
-        assert report["identity"] is False and report["roth"] == "unknown"
+    assert report["identity"] is False and report["roth"] == "unknown"
+
+
+@pytest.mark.parametrize("index", [1, 2, 3, 4, 5, 9, 10, 11, 12])
+@pytest.mark.parametrize("headers,reason", [
+    ({"Date": "Thu, 31 Jan 2019 00:00:00 GMT"}, "stale"), ({"X-Next-Page-Token": "x"}, "response"),
+    ({"Link": "more"}, "response"), ({"Content-Range": "items 0-0/2"}, "response"),
+])
+def test_partial_or_stale_200_cannot_qualify_reader(wire, monkeypatch, index, headers, reason):
+    value = _setup(wire, monkeypatch)
+    wire.per_request[index] = headers
+    report = _observe(value)
+    assert not report["identity"] and report["reason"] == reason
+    assert len(wire.paths) == index
+
+
+@pytest.mark.parametrize("index", [8, 9, 10, 11])
+def test_interrupted_second_pass_cannot_qualify(wire, monkeypatch, index):
+    value = _setup(wire, monkeypatch)
+    wire.rows[index] = None
+    report = _observe(value)
+    assert report["identity"] is False and report["roth"] == "unknown"
+    assert not report["legs"]
+
+
+@pytest.mark.parametrize("index,reason", [(2, "positions"), (3, "orders")])
+@pytest.mark.parametrize("stable", [True, False])
+def test_known_inventory_can_only_identify_a_stable_account(wire, monkeypatch, index, reason, stable):
+    value = _setup(wire, monkeypatch)
+    wire.expected = SNAPSHOT * 2
+    del wire.rows[4:-4]
+    wire.rows[index] = [{"id": "same"}]
+    wire.rows[index + 4] = [{"id": "same" if stable else "other"}]
+    report = _observe(value)
+    assert report["identity"] is stable and not report["legs"] and not report["assets"]
+    assert report["reason"] == (reason if stable else "changed")
+    assert not wire.rows
+
+
+def test_stable_unfunded_account_preserves_unverified_obligations(wire, monkeypatch):
+    value = _setup(wire, monkeypatch, cash="0")
+    for index in (0, -4):
+        del wire.rows[index]["pending_transfer_in"]
+    report = _observe(value)
+    assert report["identity"] is True and report["obligations"] == "unknown"
+    assert report["funding"] == "unfunded" and not report["legs"]
 
 
 @pytest.mark.parametrize("fields", [dict(account_type="cash"), dict(account_sub_type="roth"), dict(ira_type=None)])
