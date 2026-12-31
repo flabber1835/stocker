@@ -1,9 +1,11 @@
-// One held collection, with the installed writer's protocol but no write or publication path.
+// One held collection. The only destination is the new private review directory.
 import { lstatSync, readdirSync, readFileSync, readSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { seal as sealEvidence } from "./vault.mjs"
 
-const installed = fileURLToPath(import.meta.url) === "C:\\ProgramData\\AegisMaxRoth532\\capture.mjs"
+const installed = fileURLToPath(import.meta.url) === "C:\\ProgramData\\AegisMaxRoth533\\capture.mjs"
+const destination = "C:\\Users\\AegisSvc\\AppData\\Local\\AegisMaxRoth533"
 const base = new URL(installed ? "../AegisMaxRoth55/" : "../aegis_roth/", import.meta.url)
 const support = fileURLToPath(base)
 const storage = "C:\\Users\\AegisSvc\\AppData\\Local\\AegisMaxRoth55"
@@ -36,10 +38,10 @@ function providerInput(raw, check) {
   } finally { raw.fill(0) }
 }
 
-export async function inspect({ root, folder, input, clock, transfer, before }) {
+export async function inspect({ root, folder, input, clock, transfer, before, directory }) {
   let stage = 90
   try {
-    const { command, check, encode, hash } = await import(new URL("pipe.mjs", base))
+    const { command, check, encode, hash, decode, limit } = await import(new URL("pipe.mjs", base))
     const { json, load, pins, readObjects } = await import(new URL("store.mjs", base))
     stage = 91
     const provider = providerInput(input(), check)
@@ -80,9 +82,17 @@ export async function inspect({ root, folder, input, clock, transfer, before }) 
       modules.set(issuer, bytes)
     }
     const args = command("collect")
-    const wrapper = readFileSync(new URL("./diagnose.py", import.meta.url), "utf8").replaceAll("\r\n", "\n")
+    const wrapper = ["diagnose.py", "difference.py", "preserve.py"].map(name =>
+      readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n")).join("\n")
     check(args.at(-3) === "-c" && args.at(-1) === "collect")
-    args[args.length - 2] = "__name__='aegis_diagnostic'\n" + args.at(-2) + "\n" + wrapper
+    args[args.length - 2] = "__name__='aegis_quarantine'\n" + args.at(-2) + "\n" + wrapper
+    // Bound Windows' quoted command line including escapes and the executable.
+    check(args.reduce((n, value) => n + value.length + value.split('"').length + 4, 128) < 32000)
+    const claimPath = join(directory, "capture.claim")
+    const info = lstatSync(claimPath)
+    check(info.isFile() && info.size === 32 && info.nlink === 1)
+    const claim = readFileSync(claimPath, "latin1")
+    check(/^[a-f0-9]{32}$/.test(claim) && readdirSync(directory).length === 1)
     stage = 96
     const shared = readObjects(join(root, "shared"), row)
     const frame = encode({ pins: selected, provider, probe: false }, modules, shared, new Map())
@@ -93,27 +103,29 @@ export async function inspect({ root, folder, input, clock, transfer, before }) 
       const launch = clock()
       check(Number.isSafeInteger(launch) && launch >= start && launch < latest)
       stage = 97
-      const response = transfer(args, frame, 39, 1250000)
+      const response = transfer(args, frame, limit, 1250000)
       stage = 98
-      check(Buffer.isBuffer(response) && response.length <= 39)
-      const code = response.toString("latin1")
-      check(code === "C532.00" || /^C532\.(?:0[1-9]|[1-8][0-9])(?:\.[0-9]{2}-[1-9][0-9]{0,3}){0,4}$/.test(code))
+      check(Buffer.isBuffer(response) && response.length <= limit)
+      const code = response.length <= 39 ? response.toString("latin1") : null
+      if (code !== null) check(/^C533\.(?:0[1-9]|[1-8][0-9])(?:\.[0-9]{2}-[1-9][0-9]{0,3}){0,4}$/.test(code))
       stage = 99
       unchanged()
       const finished = clock()
       check(Number.isSafeInteger(finished) && finished >= launch && finished < latest + 25 * 60000)
-      return code
+      if (code !== null) return code
+      stage = 98
+      return sealEvidence(directory, selected, response, claim, decode)
     } finally { frame.fill(0) }
-  } catch { return "C532." + stage }
+  } catch { return "C533." + stage }
 }
 
 if (import.meta.main) {
-  let result = "C532.90"
+  let result = "C533.90"
   if (installed && process.argv.length === 2) {
     try {
       const { budget, execute } = await import(new URL("pipe.mjs", base))
       budget(1260000)
-      result = await inspect({ root: storage, folder: support, input: stdin, clock: Date.now,
+      result = await inspect({ root: storage, folder: support, directory: destination, input: stdin, clock: Date.now,
         transfer: execute, before: process.env.AEGIS_CAPTURE_BEFORE })
     } catch {}
   }

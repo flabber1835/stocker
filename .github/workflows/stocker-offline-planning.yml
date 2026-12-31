@@ -134,7 +134,7 @@ jobs:
         run: node --test aegis_funding/funding.test.mjs
       - name: Verify one-use timing observation with synthetic responses
         run: node --test aegis_timing/timing.test.mjs
-      - name: Verify read-only capture diagnostics with synthetic data
-        run: node --test aegis_capture/capture.test.mjs
+      - name: Verify isolated capture and evidence quarantine with synthetic data
+        run: node --test aegis_capture/capture.test.mjs aegis_capture/vault.test.mjs
       - name: Verify slot evidence and monitor behavior offline
         run: node --test aegis_watch/backups.test.mjs aegis_watch/network.test.mjs aegis_watch/watch.test.mjs
