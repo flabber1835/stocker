@@ -118,7 +118,8 @@ def test_recorded_sale_does_not_issue_missing_buys_on_restore(pair):
     assert len(j.claim(src, *posted)) == 2
 
 
-def test_conflict_remains_frozen_and_other_accounts_never_enter_the_image(pair):
+@pytest.mark.parametrize("conflict", ["rejection", "overfill"])
+def test_conflict_remains_frozen_and_other_accounts_never_enter_the_image(pair, conflict):
     src, dst = pair
     plan, e, now = sample("formation")
     first, second = j.claim(src, plan, e, now)
@@ -128,10 +129,17 @@ def test_conflict_remains_frozen_and_other_accounts_never_enter_the_image(pair):
     events = [_purchase(i, now, n) for i, n in [(first, 301), (second, 302)]]
     for intent, event in zip((first, second), events):
         j.reconcile(src, intent, "filled", **event)
-    with pytest.raises(ValueError):
-        j.reconcile(src, first, "rejected", broker=events[0]["broker"])
+    with pytest.raises(ValueError, match="Contradictory"):
+        if conflict == "rejection":
+            j.reconcile(src, first, "rejected", broker=events[0]["broker"])
+        else:
+            j.reconcile(src, first, "filled", **(events[0] | dict(gross=first.size + D("0.01"))))
     data, digest = _restore(pair, plan)
     assert str(other.account).encode() not in data
+    if conflict == "overfill":
+        assert json.loads(data)["conflicts"][0]["receipt"]["gross"] == "5499.01"
+        assert dst.execute("SELECT gross FROM roth_sim.intents WHERE request=%s",
+                           (first.request,)).fetchone() == (first.size,)
     report = [j.Receipt(request=i.request, outcome="filled", **details)
               for i, details in zip((first, second), events)]
     with pytest.raises(ValueError):

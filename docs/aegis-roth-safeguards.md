@@ -80,14 +80,20 @@ unexplained pre-issue timestamp stays unconfirmed. To reconcile broker
 clock skew, require separate evidence of acceptance for this request
 and broker identity, the observed clock offset (at most two seconds),
 and local receipt time. Verify issue, acceptance, fill and receipt order
-after mapping onto UTC. Preserve the correlation evidence. No automatic
+after mapping onto UTC. A subsequent claim's evidence must be observed
+at or after every correlated receipt of the preceding stage, including
+after a restart. Preserve the correlation evidence. No automatic
 subtraction of the allowed clock skew.
 
 A contradictory result for a known identity or an assigned broker ID
 persists an incident before returning failure. Preserve the original
 receipt. Block all later claims for the implicated account even after a
 restart. A missing lookup, malformed request or unknown request ID does
-not create an incident. Continue to accept exact duplicate receipts and
+not create an incident. Once a broker identity has been assigned, a
+complete receipt with an overfill, a short terminal amount or a new
+purchase fee is contradictory evidence even when it cannot satisfy the
+original order. Store that report separately from the accepted receipt.
+Continue to accept exact duplicate receipts and
 reconciliation of unresolved original requests. Release an incident only
 by independently reviewed evidence matching its original terminal receipt.
 Keep both the incident and the review.

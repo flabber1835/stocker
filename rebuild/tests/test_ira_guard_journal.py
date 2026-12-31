@@ -301,6 +301,57 @@ def test_normalized_plan_and_funding_priority_survive_restart(db, disposable_dat
         assert j.claim(fresh, *_held_next()) == ()
 
 
+@pytest.mark.parametrize("change", ["higher", "lower", "purchase_fee"])
+def test_complete_contradictory_economics_hold_an_already_filled_purchase(db, change):
+    plan, e, now = sample("formation")
+    first, second = j.claim(db, plan, e, now)
+    fill = _purchase(first, now, 201)
+    j.reconcile(db, first, "filled", **fill)
+    j.reconcile(db, second, "filled", **_purchase(second, now, 202))
+    revision = ({"fee": D("0.01")} if change == "purchase_fee" else
+                {"gross": first.size + (D("0.01") if change == "higher" else D("-0.01"))})
+    with pytest.raises(ValueError, match="Contradictory"):
+        j.reconcile(db, first, "filled", **(fill | revision))
+    assert j.reconcile(db, first, "filled", **fill) == "filled"
+    with pytest.raises(ValueError):
+        j.claim(db, *_held_next())
+    incident, = db.execute("SELECT id FROM roth_sim.conflicts WHERE review IS NULL").fetchone()
+    with pytest.raises(ValueError):
+        j.resolve(db, first, incident, proof="e"*64, outcome="filled", **(fill | revision))
+    j.resolve(db, first, incident, proof="e"*64, outcome="filled", **fill)
+    assert j.claim(db, *_held_next()) == ()
+
+
+def test_overfill_cannot_advance_a_growing_partial_or_release_a_sale(db):
+    sale, = j.claim(db, *sample("sale"))
+    posted, event = _posted()
+    partial = event | dict(quantity=D(20), gross=D(2000), fee=D("0.10"))
+    j.reconcile(db, sale, "partial", **partial)
+    for outcome in "partial", "filled":
+        with pytest.raises(ValueError, match="Contradictory"):
+            j.reconcile(db, sale, outcome, **(event | dict(quantity=sale.size + D("0.000000001"))))
+    assert j.reconcile(db, sale, "unknown") == "partial"
+    assert j.reconcile(db, sale, "filled", **event) == "filled"
+    with pytest.raises(ValueError):
+        j.claim(db, *posted)
+    assert db.execute("SELECT count(*) FROM roth_sim.conflicts WHERE review IS NULL").fetchone() == (2,)
+
+
+def test_conflicting_fill_keeps_raw_timestamp_and_correlated_observation(db):
+    plan, evidence, now = sample("sale")
+    sale, = j.claim(db, plan, evidence, now)
+    (_, _, later), event = _posted()
+    assert j.reconcile(db, sale, "filled", **event) == "filled"
+    raw = now - timedelta(seconds=1)
+    stamp = j.Correlation(request=sale.request, broker=event["broker"], offset_us=2_000_000,
+                          accepted=now-timedelta(seconds=2), received=later, proof="f"*64)
+    with pytest.raises(ValueError, match="Contradictory"):
+        j.reconcile(db, sale, "filled", clock=stamp, **(event | dict(filled=raw, quantity=D("101"))))
+    record, = db.execute("SELECT evidence->'receipt' FROM roth_sim.conflicts").fetchone()
+    assert record["clock"] == stamp.model_dump(mode="json")
+    assert record["filled"] == raw.isoformat().replace("+00:00", "Z")
+
+
 def test_broker_clock_correlation_and_exact_decimal_normalization(db, disposable_database):
     plan, e, now = sample("sale")
     sale, = j.claim(db, plan, e, now)
@@ -321,6 +372,12 @@ def test_broker_clock_correlation_and_exact_decimal_normalization(db, disposable
     db.close()
     with psycopg.connect(disposable_database, autocommit=True) as fresh:
         assert j.reconcile(fresh, sale, "filled", **event) == "filled"
+        before = later - timedelta(microseconds=1)
+        early = e.model_copy(update=dict(observed=before, quotes=tuple(
+            q.model_copy(update={"observed": before}) for q in e.quotes)))
+        assert evaluate(plan, early, later).stage == "buy"
+        with pytest.raises(ValueError):
+            j.claim(fresh, plan, early, later)
         assert len(j.claim(fresh, plan, e, later)) == 2
 
 

@@ -7,8 +7,13 @@ $ErrorActionPreference='Stop'
 function Expect-Upgrade([bool]$Ok) {
     if (!$Ok) { throw "Upgrade regression at line $($MyInvocation.ScriptLineNumber)" }
 }
-function Reject-Upgrade([scriptblock]$Body) {
-    try { $null=& $Body } catch { return }
+function Reject-Upgrade([scriptblock]$Body,[string]$ExpectedError='') {
+    try { $null=& $Body } catch {
+        if ($ExpectedError -and $_.Exception.Message -cne $ExpectedError) {
+            throw "Expected '$ExpectedError', got '$($_.Exception.Message)' at $($_.ScriptStackTrace)"
+        }
+        return
+    }
     throw "Unexpected upgrade acceptance at line $($MyInvocation.ScriptLineNumber)"
 }
 
@@ -22,6 +27,12 @@ foreach ($slot55 in 500,647,680,827,860,980,1030,1100,1220) {
 }
 
 function Assert-RothUpgradeWindow($C,$Now) {}
+function Get-Acl($LiteralPath) {
+    # The test folder inherits arbitrary runner ACLs. Model the pinned
+    # administrator-owned file and a changed descriptor independently.
+    Expect-Upgrade ($LiteralPath -ceq "$root55\engine\roth_worker.ps1")
+    return [pscustomobject]@{Sddl=$test55.engineAcl}
+}
 function Assert-AegisRothEngine($Folder,$Proof,$Reboot) {
     Expect-Upgrade ($Proof.sid -ceq $sid55 -and $Reboot)
 }
@@ -57,6 +68,7 @@ function Get-RothSupportJob($Folder,$Role,$Sid,$BuildId,[bool]$Enabled) {
 }
 
 $test55=@{writes=0;interrupt=0;checks=0;failObservation=$false}
+$test55.engineAcl="O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;$sid55)"
 $test55.engine=@{run='e'*32;pid=4433;started='555';guid='abc'}
 $context55.engineRun=$test55.engine.Clone()
 $context55.engineProof=@{sid=$sid55}
@@ -126,12 +138,15 @@ try {
     $test55.engine.pid++
     Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Upgrade }
     $test55.engine.pid--
+    $test55.engineAcl=$context55.engineAcl.Replace('0x1200a9','FA')
+    Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Upgrade } 'Aegis backup transport check failed'
+    $test55.engineAcl=$context55.engineAcl
     $held55=[IO.File]::Open("$root55\private\writer.lock",'Open','ReadWrite','None')
     try { Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Upgrade } } finally { $held55.Dispose() }
     Invoke-RothUpgradeTransition $context55 Check
     Expect-Upgrade (!$test55.writes -and $folder55.jobs.Observe.Enabled)
     $test55.interrupt=4
-    Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Upgrade }
+    Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Upgrade } 'Synthetic interruption'
     Expect-Upgrade ($test55.writes -eq 4 -and !$folder55.jobs.Observe.Enabled -and !$folder55.jobs.Market.Enabled -and
         !$folder55.jobs.Backup.Enabled -and (Get-RothUpgradeImage $context55) -ceq 'partial')
     $pin55=[IO.File]::ReadAllText("$root55\program\publication.json") | ConvertFrom-Json
@@ -144,11 +159,11 @@ try {
     Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Recover }
     [IO.File]::Copy("$root55\prior-support\display.mjs","$root55\program\display.mjs",$true)
     $test55.interrupt=7
-    Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Recover }
+    Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Recover } 'Synthetic interruption'
     Expect-Upgrade ($test55.writes -eq 7 -and (Get-RothUpgradeHash "$root55\engine\roth_worker.ps1") -ceq
         $context55.files['roth_worker.ps1'].old -and !$folder55.jobs.Observe.Enabled)
     $test55.failObservation=$true
-    Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Recover }
+    Reject-Upgrade { Invoke-RothUpgradeTransition $context55 Recover } 'No observation'
     Expect-Upgrade ($folder55.jobs.Observe.Enabled -and $folder55.jobs.Market.Enabled -and $folder55.jobs.Backup.Enabled -and
         (Get-RothUpgradeImage $context55) -ceq 'installed')
     Expect-Upgrade ((Get-RothUpgradeHash "$root55\engine\roth_worker.ps1") -ceq $context55.files['roth_worker.ps1'].new -and

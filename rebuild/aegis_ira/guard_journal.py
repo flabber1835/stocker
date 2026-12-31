@@ -285,6 +285,11 @@ def _advance(db, plan, digest, evidence, side, recovery, now):
     if latest:
         day, saved, stage, _, issued = latest
         prior, _, receipts = _read(db, plan.account, latest[:4])
+        _require(not db.execute("""
+            SELECT 1 FROM roth_sim.clocks c JOIN roth_sim.intents i USING (request)
+            WHERE i.account=%s AND i.opening=%s AND
+                  ((c.body->>'received')::timestamptz <= %s) IS NOT TRUE LIMIT 1
+        """, (plan.account, day, evidence.observed)).fetchone())
         if day == plan.opening:
             _require(recovery is None and stage == "rotation" and digest == saved and side == "buy"
                      and all(r[0] == "filled" for r in receipts.values()))
@@ -353,7 +358,7 @@ def _original(db, intent):
     return row[6:-1], row[-1]
 
 
-def _receipt(intent, issued, outcome, broker, quantity, gross, fee, filled, clock):
+def _reported(intent, issued, outcome, broker, quantity, gross, fee, filled, clock):
     _require(type(broker) is UUID and broker.int and type(outcome) is str
              and outcome in ("partial", "filled", "rejected", "canceled"))
     if outcome == "rejected" or outcome == "canceled" and quantity is None:
@@ -361,10 +366,6 @@ def _receipt(intent, issued, outcome, broker, quantity, gross, fee, filled, cloc
     else:
         quantity, gross, fee = fixed(quantity, 9), fixed(gross, 2), fixed(fee, 2)
         _require(0 < quantity < 10**10 and 0 <= fee < gross < 10**16)
-        if intent.side == "buy":
-            _require(fee == 0)
-        volume = quantity if intent.side == "sell" else gross
-        _require(volume == intent.size if outcome == "filled" else volume < intent.size)
         _require(type(filled) is datetime and filled.utcoffset() == timedelta(0))
         if clock is not None:
             _require(clock.request == intent.request and clock.broker == broker and int(clock.proof, 16)
@@ -376,6 +377,21 @@ def _receipt(intent, issued, outcome, broker, quantity, gross, fee, filled, cloc
         end = closing_calendar(intent.opening).session_close(intent.opening).to_pydatetime()
         _require(issued <= filled <= end)
     return outcome, broker, quantity, gross, fee, filled
+
+
+def _within_intent(intent, event):
+    outcome, _, quantity, gross, fee, _ = event
+    if quantity is None:
+        return True
+    volume = quantity if intent.side == "sell" else gross
+    return (intent.side == "sell" or fee == 0) and (
+        volume == intent.size if outcome == "filled" else volume < intent.size)
+
+
+def _receipt(intent, issued, outcome, broker, quantity, gross, fee, filled, clock):
+    event = _reported(intent, issued, outcome, broker, quantity, gross, fee, filled, clock)
+    _require(_within_intent(intent, event))
+    return event
 
 
 def _compatible(previous, event):
@@ -390,10 +406,10 @@ def _compatible(previous, event):
     return quantity > shares and gross > principal and fee >= costs and filled >= last
 
 
-def _freeze(db, request, event, other=None, *, external=False):
+def _freeze(db, request, event, other=None, *, external=False, clock=None):
     # Keep the rejected evidence separate. Never overwrite a known receipt,
     # and never throw until this incident transaction has committed.
-    record = dict(receipt=_record(request, event).model_dump(mode="json"), duplicate_of=other, external=external)
+    record = dict(receipt=_record(request, event, clock).model_dump(mode="json"), duplicate_of=other, external=external)
     db.execute("INSERT INTO roth_sim.conflicts (request, evidence) VALUES (%s,%s)", (request, Jsonb(record)))
 
 
@@ -446,11 +462,15 @@ def reconcile(db, intent: Intent, outcome: str, *, broker: UUID | None = None,
             _require(type(outcome) is str and broker is quantity is gross is fee is filled is clock is None)
             return previous[0]
         correlation = None if clock is None else Correlation.model_validate(clock)
-        event = _receipt(intent, issued, outcome, broker, quantity, gross, fee, filled, correlation)
+        event = _reported(intent, issued, outcome, broker, quantity, gross, fee, filled, correlation)
+        valid = _within_intent(intent, event)
+        # Once assigned, a complete but out-of-bounds report must hold the
+        # account even if it would otherwise look like a growing partial.
+        _require(valid or previous[1] is not None)
         if event == previous:
             return previous[0]
-        if not _compatible(previous, event):
-            _freeze(db, intent.request, event)
+        if not valid or not _compatible(previous, event):
+            _freeze(db, intent.request, event, clock=correlation)
             conflict = "Contradictory simulated result"
         else:
             try:
@@ -465,9 +485,9 @@ def reconcile(db, intent: Intent, outcome: str, *, broker: UUID | None = None,
                     FROM roth_sim.intents WHERE broker=%s
                 """, (broker,)).fetchone()
                 if account == intent.account:
-                    _freeze(db, intent.request, event, other)
+                    _freeze(db, intent.request, event, other, clock=correlation)
                 else:
-                    _freeze(db, intent.request, event, external=True)
+                    _freeze(db, intent.request, event, external=True, clock=correlation)
                     _freeze(db, other, saved, external=True)
                 conflict = "Duplicate simulated order"
     if conflict:
