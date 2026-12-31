@@ -149,37 +149,153 @@ def test_stop_after_look_up_before_marker(db, disposable_database):
     assert all(ex.status(db, BINDING, c) == "ready" for c in ex.lookup(db, BINDING, PLAN))
 
 
-@pytest.mark.parametrize("condition", ["allowed", "revoked", "unverified", "timeout", "unposted", "missing"])
+def permit(plan, observed, allowed=True):
+    return dispatch.Permission(account=BINDING.account, mandate=BINDING.mandate, plan_hash=guard.fingerprint(plan),
+                               observed=observed, allowed=allowed)
+
+
+@pytest.mark.parametrize("permission", [None, False, True, 1, "yes", "wrong_account", "wrong_mandate", "wrong_plan",
+                                        "prior", "future", "refused"])
+def test_rotation_requires_permission_before_creating_any_sale(disposable_database, disposable_databases, permission):
+    plan, before, start = sample("sale")
+    change = {"wrong_account": dict(account=plan.lines[0].asset), "wrong_mandate": dict(mandate="f" * 64),
+              "wrong_plan": dict(plan_hash=guard.fingerprint(PLAN)), "refused": dict(allowed=False),
+              "prior": dict(observed=start - timedelta(microseconds=1)),
+              "future": dict(observed=start + timedelta(microseconds=1))}.get(permission)
+    if change:
+        permission = permit(plan, start).model_copy(update=change)
+    with psycopg.connect(disposable_database, autocommit=True) as conn:
+        ex.initialize(conn, BINDING)
+        assert dispatch.begin(conn, BINDING, plan, before, start, eligible=permission) is None
+        assert ex.halted(conn, BINDING) == "proceeds_review"
+        assert not conn.execute("SELECT 1 FROM roth_execution.openings").fetchone()
+        assert not conn.execute("SELECT 1 FROM roth_execution.delivery").fetchone()
+        with pytest.raises(ValueError):
+            dispatch.begin(conn, BINDING, plan, before, start, eligible=permit(plan, start))
+        replay(conn, disposable_databases)
+
+
+@pytest.mark.parametrize("unknown", [{}, {"settled": None}, {"commitments": None}])
+def test_early_probe_cannot_manufacture_a_funding_incident(disposable_database, unknown):
+    plan, before, start = sample("sale")
+    early = start - timedelta(minutes=3)
+    holdings = tuple(q.model_copy(update=dict(observed=early)) for q in before.inventory)
+    probe = before.model_copy(update=dict(observed=early, inventory=holdings, **unknown))
+    with psycopg.connect(disposable_database, autocommit=True) as conn:
+        ex.initialize(conn, BINDING)
+        with pytest.raises(ValueError):
+            dispatch.begin(conn, BINDING, plan, probe, early)
+        assert ex.halted(conn, BINDING) is None
+        assert len(dispatch.begin(conn, BINDING, plan, before, start, eligible=permit(plan, start))) == 1
+
+
+@pytest.mark.parametrize("when", ["absent", "revoked", "timeout", "after_marker", "regressed"])
+def test_rotation_rechecks_permission_before_sale_and_never_reissues(disposable_database, disposable_databases, when):
+    plan, before, start = sample("sale")
+    peer = Fixture()
+    probes = []
+
+    def permitted():
+        probes.append(when)
+        if when == "timeout":
+            raise TimeoutError
+        if when == "regressed":
+            return permit(plan, start + timedelta(milliseconds=300 if len(probes) == 1 else 100))
+        return permit(plan, start, len(probes) == 1 and when == "after_marker")
+
+    with psycopg.connect(disposable_database, autocommit=True) as conn:
+        ex.initialize(conn, BINDING)
+        sale, = dispatch.begin(conn, BINDING, plan, before, start, eligible=permit(plan, start))
+        now = start + timedelta(milliseconds=400)
+        assert dispatch.step(conn, BINDING, plan, peer.adapter, lambda: before, lambda: now,
+                             eligible=None if when == "absent" else permitted) == "held"
+        assert ex.halted(conn, BINDING) == "proceeds_review"
+        assert peer.calls == ["GET"]
+        marked = when in ("after_marker", "regressed")
+        assert ex.status(conn, BINDING, sale) == ("unknown" if marked else "ready")
+        outcome = dispatch.step(conn, BINDING, plan, peer.adapter, lambda: pytest.fail("no resubmission"),
+                                lambda: start, eligible=lambda: permit(plan, start))
+        assert outcome == ("unknown" if marked else "held")
+        assert peer.calls == (["GET", "GET"] if marked else ["GET"])
+        assert ex.halted(conn, BINDING) == "proceeds_review"
+        replay(conn, disposable_databases)
+
+
+@pytest.mark.parametrize("sale_only", [True, False])
+def test_sale_without_proceeds_reuse_does_not_require_permission(disposable_database, sale_only):
+    plan, before, start = sample("sale")
+    cash = D(0) if sale_only else PLAN.cash
+    lines = tuple(line.model_copy(update=dict(buy=D(0))) for line in plan.lines) if sale_only else plan.lines
+    plan = plan.model_copy(update=dict(cash=cash, settled=cash, power=cash, lines=lines, reuse_posted=sale_only))
+    before = before.model_copy(update=dict(cash=cash, settled=cash, power=cash, plan_hash=guard.fingerprint(plan)))
+    peer = Fixture(status="accepted")
+    with psycopg.connect(disposable_database, autocommit=True) as conn:
+        binding = BINDING.model_copy(update=dict(reuse_posted=sale_only))
+        ex.initialize(conn, binding)
+        sale, = dispatch.begin(conn, binding, plan, before, start)
+        assert sale.side == "sell"
+        assert dispatch.step(conn, binding, plan, peer.adapter, lambda: before, lambda: start,
+                             eligible=lambda: pytest.fail("no permission needed")) == "pending"
+        assert peer.calls == ["GET", "POST"]
+
+
+def test_pending_sale_is_polled_without_new_permission(disposable_database):
+    plan, before, start = sample("sale")
+    peer = Fixture(status="accepted")
+    with psycopg.connect(disposable_database, autocommit=True) as conn:
+        ex.initialize(conn, BINDING)
+        dispatch.begin(conn, BINDING, plan, before, start, eligible=permit(plan, start))
+        assert dispatch.step(conn, BINDING, plan, peer.adapter, lambda: before, lambda: start,
+                             eligible=lambda: permit(plan, start)) == "pending"
+        ex.halt(conn, BINDING)
+        assert dispatch.step(conn, BINDING, plan, peer.adapter, lambda: pytest.fail("lookup only"), lambda: start,
+                             eligible=lambda: pytest.fail("no permission required")) == "pending"
+        assert ex.halted(conn, BINDING) == "manual"
+        assert peer.calls == ["GET", "POST", "GET"]
+
+
+@pytest.mark.parametrize("condition", ["allowed", "revoked", "unverified", "timeout", "unposted", "missing",
+                                       "after_marker", "stale_permission"])
 def test_rotation_waits_for_confirmation_permission_and_posting(disposable_database, disposable_databases, condition):
     peer = Fixture()
     plan, before, start = sample("sale")
     _, after, end = sample("posted")
     with psycopg.connect(disposable_database, autocommit=True) as conn:
         ex.initialize(conn, BINDING)
-        assert len(dispatch.begin(conn, BINDING, plan, before, start)) == 1
+        assert len(dispatch.begin(conn, BINDING, plan, before, start, eligible=permit(plan, start))) == 1
         times = iter((start, start, end))
-        assert dispatch.step(conn, BINDING, plan, peer.adapter, lambda: before, lambda: next(times)) == "filled"
+        assert dispatch.step(conn, BINDING, plan, peer.adapter, lambda: before, lambda: next(times),
+                             eligible=lambda: permit(plan, start)) == "filled"
         with pytest.raises(ValueError):
-            dispatch.begin(conn, BINDING, plan, after, end, eligible=True)
+            dispatch.begin(conn, BINDING, plan, after, end, eligible=permit(plan, end))
         assert dispatch.step(conn, BINDING, plan, peer.adapter, lambda: after, lambda: end) == "confirmed"
         if condition == "allowed":
             conn.execute("UPDATE roth_execution.delivery SET seen_at=%s", (end + timedelta(seconds=1),))
             with pytest.raises(ValueError):
-                dispatch.begin(conn, BINDING, plan, after, end, eligible=True)
+                dispatch.begin(conn, BINDING, plan, after, end, eligible=permit(plan, end))
             conn.execute("UPDATE roth_execution.delivery SET seen_at=%s", (end,))
         proof = after.model_copy(update=dict(cash=D(0))) if condition == "unposted" else after
         if condition == "missing":
             proof = after.model_copy(update=dict(sales=()))
-        group = dispatch.begin(conn, BINDING, plan, proof, end, eligible=condition != "unverified")
+        group = dispatch.begin(conn, BINDING, plan, proof, end,
+                               eligible=permit(plan, end, condition != "unverified"))
         if condition in ("unverified", "unposted", "missing"):
             assert group is None
         else:
+            probes = []
+
             def eligible():
+                probes.append(condition)
                 if condition == "timeout":
                     raise TimeoutError
-                return condition == "allowed"
+                if condition == "stale_permission":
+                    return permit(plan, start)
+                allow = condition == "allowed" or condition == "after_marker" and len(probes) == 1
+                return permit(plan, end, allow)
             outcome = dispatch.step(conn, BINDING, plan, peer.adapter, lambda: after, lambda: end, eligible=eligible)
             assert outcome == ("filled" if condition == "allowed" else "held")
+            if condition == "after_marker":
+                assert ex.status(conn, BINDING, group[0]) == "unknown"
         if condition != "allowed":
             assert ex.halted(conn, BINDING) == "proceeds_review"
             assert peer.calls == ["GET", "POST"] or peer.calls == ["GET", "POST", "GET"]

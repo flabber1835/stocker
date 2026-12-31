@@ -230,6 +230,19 @@ def funded_group(buys, slots, *, cash, power, capacity):
     return purchases
 
 
+def check_sales(plan, e, buys, marked, net, sold):
+    # Include only unsold exits at the sealed close. Filled exits are already in
+    # cash at their actual net amount. This ceiling can veto sales, never fund a buy.
+    exits = sum((line.sell * line.raw_close for line in plan.lines if line.asset not in sold), ZERO)
+    value = sum(marked.values()) + exits + e.cash - e.commitments
+    check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
+    available = plan.settled + (net if plan.reuse_posted else ZERO)
+    upper = min(e.cash, e.power, available) - e.commitments
+    if plan.reuse_posted:
+        upper += exits.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+    _require(sum(buys.values()) + rc1_posted.rounding_buffer(buys, upper) <= upper, "funding")
+
+
 def _group(plan, e, marked, net, selling):
     # The observed balances must both have advanced by the exact net sale amount.
     # In particular, the allocator's $1 discrepancy tolerance cannot mask a lagged posting.
@@ -238,19 +251,11 @@ def _group(plan, e, marked, net, selling):
     buys = {line.symbol: line.buy for line in plan.lines if line.buy}
     if not buys:
         return "sell" if selling else "idle"
-    # Retained marks are the same on both sides of a sale. Replace only the
-    # exited quantity with actual net cash once the sale has posted.
-    exits = sum((line.sell * line.raw_close for line in plan.lines), ZERO) if selling else ZERO
-    value = sum(marked.values()) + exits + e.cash - e.commitments
-    check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
     if selling:
-        # This is an optimistic feasibility veto, never purchasing power.
-        # For settled-only plans the entire basket must fit without any sale.
-        upper = min(e.cash, e.power, e.settled) - e.commitments
-        if plan.reuse_posted:
-            upper += exits.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
-        _require(sum(buys.values()) + rc1_posted.rounding_buffer(buys, upper) <= upper, "funding")
+        check_sales(plan, e, buys, marked, net, ())
         return "sell"
+    value = sum(marked.values()) + e.cash - e.commitments
+    check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
     available = e.settled + (net if plan.reuse_posted else ZERO)
     capacity = max(ZERO, min(e.cash, e.power, available) - e.commitments)
     slots = {key: i for i, key in enumerate(k for k in buys if k != BILL)}
