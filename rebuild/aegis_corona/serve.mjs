@@ -18,7 +18,7 @@ for (const size of [32, 180, 192, 512]) {
 assets.set("/palace.webmanifest", {
   type: "application/manifest+json",
   body: JSON.stringify({
-    name: "Aegis Max", short_name: "Aegis Max", start_url: "/", scope: "/", display: "standalone",
+    name: face.appName, short_name: face.appName, start_url: "/", scope: "/", display: "standalone",
     theme_color: "#020309", background_color: "#020309",
     icons: [192, 512].map(size => ({
       src: "/palace-" + size + ".png", sizes: size + "x" + size, type: "image/png"

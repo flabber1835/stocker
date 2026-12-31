@@ -83,7 +83,7 @@ function Assert-CoronaDirectory($Path,$Payload,$Sid,$Gate=$null) {
 }
 
 function Publish-CoronaDirectory($Root,$Name,$Payload,$Sid) {
-    Assert-AegisTransport ($Name -cin 'corona','corona-rollback','corona-59','corona-515','corona-519')
+    Assert-AegisTransport ($Name -cin 'corona','corona-rollback','corona-59','corona-515','corona-519','corona-523')
     $destination=Join-Path $Root $Name
     if (!(Test-Path -LiteralPath $destination)) {
         # Shared writers require a dynamically scoped destination.
@@ -212,7 +212,9 @@ function Stop-CoronaDisplay($C,$New) {
 }
 
 function Read-CoronaResponse($Origin,$Leaf,$Type) {
-    Assert-AegisTransport ($Origin -cmatch '\Ahttps://[a-z0-9.-]+\.ts\.net:8444\z' -and $Leaf -cin '/','/health.json')
+    $manifest=$Leaf -ceq '/palace.webmanifest' -and $Type -ceq 'application/manifest+json'
+    Assert-AegisTransport ($Origin -cmatch '\Ahttps://[a-z0-9.-]+\.ts\.net:8444\z' -and
+        ($Leaf -cin '/','/health.json' -or $manifest))
     $request=[Net.HttpWebRequest]::CreateHttp($Origin+$Leaf)
     $refresh=$Leaf -ceq '/' -and $Type -ceq 'application/json'
     if ($refresh) { $request.Accept='application/json' }
@@ -227,7 +229,7 @@ function Read-CoronaResponse($Origin,$Leaf,$Type) {
             $response.ContentType -ceq $Type -and $response.ContentLength -le 4MB)
         $reader=[IO.StreamReader]::new($response.GetResponseStream(),[Text.UTF8Encoding]::new($false,$true),$false)
         try {
-            $limit=if ($refresh) { 256KB } elseif ($Leaf -ceq '/') { 4MB } else { 256 }
+            $limit=if ($refresh) { 256KB } elseif ($manifest) { 2KB } elseif ($Leaf -ceq '/') { 4MB } else { 256 }
             $buffer=[char[]]::new($limit+1)
             $count=$reader.ReadBlock($buffer,0,$buffer.Length)
             Assert-AegisTransport ($count -gt 0 -and $count -lt $buffer.Length)
@@ -236,16 +238,41 @@ function Read-CoronaResponse($Origin,$Leaf,$Type) {
     } finally { $response.Dispose() }
 }
 
+function Confirm-CoronaPalace($C,$Page) {
+    $name='Aegis Max'
+    if (!$C.previous) {
+        $name="Caesar's Palace"
+        $start=$Page.IndexOf('<head>',[StringComparison]::Ordinal)
+        $end=$Page.IndexOf('</head>',[StringComparison]::Ordinal)
+        Assert-AegisTransport ($start -gt 0 -and $end -gt $start)
+        $head=$Page.Substring($start,$end-$start)
+        Assert-AegisTransport ($head.Contains('<title>'+$name+'</title>') -and
+            $head.Contains('<meta name="apple-mobile-web-app-title" content="'+$name+'">') -and
+            ([regex]::Matches($head,'(?i)<title\b')).Count -eq 1 -and
+            ([regex]::Matches($head,'(?i)apple-mobile-web-app-title')).Count -eq 1)
+    }
+    # Match the reviewed JSON.stringify output, including both icon identities.
+    $expected=('{"name":"'+$name+'","short_name":"'+$name+'","start_url":"/","scope":"/","display":"standalone",'+
+        '"theme_color":"#020309","background_color":"#020309","icons":['+
+        '{"src":"/palace-192.png","sizes":"192x192","type":"image/png"},'+
+        '{"src":"/palace-512.png","sizes":"512x512","type":"image/png"}]}')
+    $actual=Read-CoronaResponse $C.origin '/palace.webmanifest' 'application/manifest+json'
+    Assert-AegisTransport ($expected.Equals($actual,[StringComparison]::Ordinal))
+}
+
 function Confirm-CoronaPage($C,[bool]$New) {
     $page=Read-CoronaResponse $C.origin '/' 'text/html; charset=utf-8'
     Assert-AegisTransport ($page.Contains('data-corona="58"') -eq $New -and
         ($New -or ($page.Contains('Target exposure') -and $page.Contains('Trading disabled'))))
     if ($C['pricing']) {
-        $expected=if ($C['casino']) {
+        $expected=if ($C['palace']) {
+            if ($C.previous) { '519' } else { '523' }
+        } elseif ($C['casino']) {
             if ($C.previous) { '515' } else { '519' }
         } elseif ($C.previous) { '59' } else { '515' }
-        Assert-AegisTransport ($New -and ([regex]::Matches($page,'data-reels=')).Count -eq 1 -and
+        Assert-AegisTransport ($New -and ([regex]::Matches($page,'(?i)\bdata-reels\s*=')).Count -eq 1 -and
             $page.Contains('data-reels="'+$expected+'"'))
+        if ($C['palace']) { Confirm-CoronaPalace $C $page }
         if ($expected -cne '59') {
             foreach ($link in '/palace-180.png','/palace-32.png','/palace.webmanifest') {
                 Assert-AegisTransport ($page.Contains($link))
@@ -321,6 +348,10 @@ function Suspend-CoronaRetry($C,$New) {
 }
 
 function Get-CoronaLayout($C) {
+    if ($C['palace']) {
+        Assert-AegisTransport ($C['pricing'] -eq $true -and $C['casino'] -eq $true)
+        return @{prior='c6e4f27414f18ce0ad27278e4428474e695deb89';save='corona-519';stage='corona-523'}
+    }
     if ($C['casino']) {
         Assert-AegisTransport ($C['pricing'] -eq $true)
         return @{prior='d65ad37f7072f6930d70a7cf7786870baaedd6e8';save='corona-515';stage='corona-519'}
@@ -339,9 +370,14 @@ function Get-CoronaPrevious($C,$Manifest) {
         $older[$leaf]=Read-CoronaBytes $C.reviewed $Manifest "previous/$leaf"
         if ($full) {
             $same=$Manifest."previous/$leaf" -ieq $Manifest."rebuild/aegis_corona/$leaf"
-            if ($leaf -ceq 'face.mjs') { Assert-AegisTransport (!$same) }
-            elseif ($leaf -cnotin 'face.css','reels.mjs','reels.css','palace-32.png','palace-180.png',
-                    'palace-192.png','palace-512.png') { Assert-AegisTransport $same }
+            if ($C['palace']) {
+                if ($leaf -cin 'face.mjs','serve.mjs') { Assert-AegisTransport (!$same) }
+                elseif ($leaf -cnotin 'face.css','reels.css') { Assert-AegisTransport $same }
+            } else {
+                if ($leaf -ceq 'face.mjs') { Assert-AegisTransport (!$same) }
+                elseif ($leaf -cnotin 'face.css','reels.mjs','reels.css','palace-32.png','palace-180.png',
+                        'palace-192.png','palace-512.png') { Assert-AegisTransport $same }
+            }
         }
     }
     $older['revision.txt']=[Text.Encoding]::ASCII.GetBytes($layout.prior)
@@ -604,7 +640,7 @@ function Switch-CoronaVersion($C,$Older,[bool]$Forward) {
     }
 }
 
-function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58,[switch]$Pricing,[switch]$Casino) {
+function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58,[switch]$Pricing,[switch]$Casino,[switch]$Palace) {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
     . "$PSScriptRoot\..\aegis_roth\install.ps1"
@@ -616,7 +652,7 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58,[
         $Proof54 -is [string] -and $Proof54 -cmatch '\A[a-f0-9]{64}\z' -and
         $Step58 -is [string] -and $Step58 -cin 'Check','Install','Verify','Rollback','Upgrade','Backout','CheckPrevious','Recover')
     $reviewed=[IO.Path]::GetFullPath("$PSScriptRoot\..\..")
-    Assert-AegisTransport ((!$Casino -or $Pricing) -and
+    Assert-AegisTransport ((!$Casino -or $Pricing) -and (!$Palace -or ($Pricing -and $Casino)) -and
         (!$Pricing -or $Step58 -cin 'Upgrade','Backout','Verify','CheckPrevious','Recover'))
     $pkg=Get-CoronaPayload $reviewed $Manifest $Build58 -Pricing:$Pricing
     $scheduler=Get-AegisRecoveryScheduler
@@ -633,7 +669,7 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58,[
     Assert-CoronaAccess "$root\settings.json" $false $proof.sid
     $config=[IO.File]::ReadAllText("$root\settings.json") | ConvertFrom-Json
     $context=@{reviewed=$reviewed;package=$pkg;root=$root;sid=$proof.sid;boot=$boot;origin=$config.origin
-        folder=$folder;others=@{};build=$Build55;proof=$Proof54;pricing=[bool]$Pricing;casino=[bool]$Casino}
+        folder=$folder;others=@{};build=$Build55;proof=$Proof54;pricing=[bool]$Pricing;casino=[bool]$Casino;palace=[bool]$Palace}
     $layout=Get-CoronaLayout $context
     Assert-AegisTransport (!$Pricing -or $layout.prior -cne $Build58)
     foreach ($roleName in 'Market','Observe','Backup','Drill') {
