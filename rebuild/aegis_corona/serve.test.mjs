@@ -53,10 +53,12 @@ async function fixture(t, real = false) {
     const headers = { host: new URL(origin).host, "tailscale-user-login": login, ...override }
     return new Promise((resolve, reject) => {
       request({ hostname: "127.0.0.1", port: server.address().port, path: url, method, headers }, res => {
-        let body = ""
-        res.setEncoding("utf8")
-        res.on("data", part => body += part)
-        res.on("end", () => resolve({ code: res.statusCode, body, headers: res.headers }))
+        const parts = []
+        res.on("data", part => parts.push(part))
+        res.on("end", () => {
+          const bytes = Buffer.concat(parts)
+          resolve({ code: res.statusCode, body: bytes.toString(), bytes, headers: res.headers })
+        })
       }).on("error", reject).end()
     })
   }
@@ -118,6 +120,61 @@ test("the real dashboard renders in place without exporting private evidence", a
   assert.equal(unavailable.code, 503)
   assert.ok(unavailable.body.includes("Roth status unavailable"))
   assert.ok(!unavailable.body.includes('data-model="ready"'))
+})
+
+test("authenticated Home Screen and browser assets are fixed, private and independent of stale readings", async t => {
+  const { get, put } = await fixture(t, true)
+  const page = await get()
+  for (const item of ["apple-touch-icon", "/palace-32.png", "/palace-180.png", "/palace.webmanifest",
+    "enrollWelcome(document.querySelector", "worker-src 'self'", "manifest-src 'self'", "img-src 'self'"])
+    assert.ok((page.body + page.headers["content-security-policy"]).includes(item))
+  await put("status", { ...status, observed: now - 150001 })
+  const manifest = await get("/palace.webmanifest")
+  assert.equal(manifest.headers["content-type"], "application/manifest+json")
+  assert.equal(JSON.parse(manifest.body).display, "standalone")
+  assert.deepEqual(JSON.parse(manifest.body).icons.map(i => i.src), ["/palace-192.png", "/palace-512.png"])
+  for (const size of [32, 180, 192, 512]) {
+    const path = "/palace-" + size + ".png"
+    const { code, bytes, headers } = await get(path)
+    assert.equal(code, 200)
+    assert.equal(headers["content-type"], "image/png")
+    assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a")
+    assert.equal(bytes.readUInt32BE(16), size)
+    assert.equal(bytes.readUInt32BE(20), size)
+    assert.equal((await get(path, { "tailscale-user-login": "someone-else" })).code, 403)
+    assert.equal((await get(path + "?x")).code, 404)
+  }
+  assert.equal((await get("/welcome-worker.js")).headers["content-type"], "text/javascript; charset=utf-8")
+  for (const url of ["/welcome-worker.js", "/palace.webmanifest"])
+    assert.equal((await get(url, { origin: "https://other.example" })).code, 403)
+  assert.equal((await get("/palace-128.png")).code, 404)
+  assert.equal((await get("/welcome-key")).code, 404)
+  assert.equal((await get("/")).code, 503)
+})
+
+test("refresh observes the same private projection, age, owner and generation checks", async t => {
+  const { get, put } = await fixture(t, true)
+  const headers = { accept: "application/json" }
+  const reply = await get("/", headers)
+  assert.equal(reply.headers.vary, "Accept")
+  assert.equal(reply.headers["content-type"], "application/json")
+  assert.equal(reply.headers["cache-control"], "no-store")
+  assert.ok((await get()).headers["content-security-policy"].includes("connect-src 'self'"))
+  const page = JSON.parse(reply.body)
+  assert.equal(page.version, 515)
+  assert.equal(page.ttl, 150000)
+  assert.deepEqual(page.model, { days: portrait.days, slots: portrait.slots })
+  assert.equal(page.result, null)
+  for (const s of [status.nonce, login, pins.lineage, pins.shared_sha256, "<script", "checked", "boot"])
+    assert.ok(!reply.body.includes(s))
+  assert.equal((await get("/", { ...headers, "tailscale-user-login": "other" })).code, 403)
+  assert.equal((await get("/", { ...headers, origin: "https://other.example" })).code, 403)
+  await put("published", { ...published, lineage: "c".repeat(64) })
+  assert.equal(JSON.parse((await get("/", headers)).body).model, null)
+  await put("status", { ...status, observed: now - 150001 })
+  const expired = await get("/", headers)
+  assert.equal(expired.code, 503)
+  assert.equal(expired.body, "")
 })
 
 test("the existing owner boundary and exact heartbeat bypass projection and rendering", async t => {

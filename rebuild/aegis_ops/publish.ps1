@@ -37,7 +37,22 @@ function Send-RothOpsReceipt($Site,$Directory,$Item,[bool]$Prior) {
     Assert-AegisSession $Site.site $Site.session
 }
 
-function Publish-RothOpsArchive($PrivateDir,$Service,$Config,$Shared) {
+function Get-RothOpsPreviousReceipt($Prior,$Service,$Now) {
+    $root=$Prior.private
+    Assert-AegisRegular $root $true
+    Assert-AegisPrivate $root
+    $pin=Read-RothReaderData "$root\archive.json" 256 | ConvertFrom-Json
+    Assert-AegisSplitKeys $pin @('sha')
+    Assert-AegisTransport ($pin.sha -is [string] -and $pin.sha -cmatch '\A[a-f0-9]{64}\z' -and
+        $pin.sha -ceq $Prior.sha)
+    $marker="$root\sent-$($pin.sha)"
+    Assert-AegisRegular $marker $false
+    Assert-AegisPrivate $marker
+    Assert-AegisTransport ([IO.FileInfo]::new($marker).Length -eq 0)
+    return Read-RothOpsReceipt "$root\receipt-$($pin.sha).json" $pin.sha $Service $Now
+}
+
+function Publish-RothOpsArchive($PrivateDir,$Service,$Config,$Shared,$Prior) {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $latest="$PrivateDir\archive.json"
     $previous=$null
@@ -72,11 +87,15 @@ function Publish-RothOpsArchive($PrivateDir,$Service,$Config,$Shared) {
         $target=Get-RothPublicationSite $Config
         $folder=Join-Path $target.site.Path 'RothExecution'
         Assert-AegisSession $target.site $target.session
-        if ($previous) { Send-RothOpsReceipt $target $folder $previous $true }
-        else {
-            $null=[IO.Directory]::CreateDirectory($folder)
-            Assert-AegisRegular $folder $true
+        # The first 5.15 write must continue an existing, independently read
+        # lineage. Never create a new NAS folder over a missing prior one.
+        if (!$previous) {
+            $previous=Get-RothOpsPreviousReceipt $Prior $Service $now
+            foreach ($item in $pending) {
+                Assert-AegisTransport ($item.checked -gt $previous.checked -and $item.sha -cne $previous.sha)
+            }
         }
+        Send-RothOpsReceipt $target $folder $previous $true
         foreach ($item in $pending|Sort-Object checked,sha) {
             Assert-AegisTransport ($timer.Elapsed.TotalSeconds -lt 25)
             Send-RothOpsReceipt $target $folder $item $false

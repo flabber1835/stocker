@@ -90,31 +90,33 @@ def test_sale_feasibility_counts_commitments_and_rounding_but_never_spends_marks
     check(p, e, now, "sell")
     check(p, change(e, commitments=D(".30")), now, "funding")
     p, e = pinned(p, e, cash=D("100"), power=D("100"), settled=D(0))
-    lower = change(e.quotes[-1], price=D("99.99"))
-    check(p, change(e, cash=p.cash, power=p.power, quotes=(*e.quotes[:-1], lower)), now, "funding")
+    lower = change(p.lines[-1], raw_close=D("99.99"))
+    p, e = pinned(p, e, lines=(*p.lines[:-1], lower))
+    check(p, change(e, cash=p.cash, power=p.power), now, "funding")
 
 
 @pytest.mark.parametrize("sleeve", [False, True])
-def test_retained_marks_must_follow_last_fill_on_both_sleeves(sleeve):
+def test_retained_inventory_must_follow_last_fill_on_both_sleeves(sleeve):
     p, e, now = demo.sample("posted")
     x, y, z = p.lines
-    a, b, c = e.quotes
+    a, b, c = e.inventory
     if sleeve:
         x, a = change(x, symbol="BIL"), change(a, symbol="BIL")
         z, c = change(z, symbol="CCC"), change(c, symbol="CCC")
-    x = change(x, start=D(1), buy=D("5400"))
-    a = change(a, position=D(1), price=D(100))
+    x = change(x, start=D(1), raw_close=D(100), buy=D("5400"))
+    a = change(a, position=D(1))
     p, e = pinned(p, e, lines=(x, y, z), exposure=D(".45") if sleeve else D(1))
-    check(p, change(e, quotes=(a, b, c)), now, "buy")
-    check(p, change(e, quotes=(change(a, observed=now-timedelta(seconds=2)), b, c)), now, "sales")
-    check(p, change(e, quotes=(change(a, price=D("100.01")), b, c)), now, "capital")
+    check(p, change(e, inventory=(a, b, c)), now, "buy")
+    check(p, change(e, inventory=(change(a, observed=now-timedelta(seconds=2)), b, c)), now, "sales")
+    revised, current = pinned(p, e, lines=(change(x, raw_close=D("100.01")), y, z))
+    check(revised, change(current, inventory=(a, b, c)), now, "capital")
 
 
 def test_market_window():
     p, e, now = demo.sample("formation")
     for difference, expected in [(-181, "window"), (-180, "buy"), (599, "buy"), (600, "window")]:
         stamp = now + timedelta(seconds=difference)
-        shifted = change(e, observed=stamp, quotes=tuple(change(q, observed=stamp) for q in e.quotes))
+        shifted = change(e, observed=stamp, inventory=tuple(change(q, observed=stamp) for q in e.inventory))
         check(p, shifted, stamp, expected)
     check(p, e, now + timedelta(seconds=2), "buy")
     check(p, e, now + timedelta(seconds=2, microseconds=1), "stale")
@@ -127,20 +129,20 @@ def test_market_window():
     # July opening is 13:30 UTC. The exchange calendar decides daylight saving.
     june = now.replace(month=7, day=7, hour=13)
     plan, fresh = pinned(p, e, close=date(2026, 7, 6), opening=june.date())
-    check(plan, change(fresh, observed=june, quotes=tuple(change(q, observed=june) for q in e.quotes)), june, "buy")
+    check(plan, change(fresh, observed=june, inventory=tuple(change(q, observed=june) for q in e.inventory)), june, "buy")
 
 
 def test_asset_and_direction():
     p, e, now = demo.sample("sale")
     a, b, bill = p.lines
-    x, y, z = e.quotes
+    x, y, z = e.inventory
     for values in (dict(symbol="ZZZ"), dict(asset=x.asset), dict(eligible_fractional_us_equity=False)):
-        check(p, change(e, quotes=(x, y, change(z, **values))), now, "asset")
-    check(p, change(e, quotes=(x, y)), now, "asset")
-    check(p, change(e, quotes=(x, y, z, z)), now, "asset")
-    check(p, change(e, quotes=(x, y, change(z, price=D(0)))), now, "invalid")
-    check(p, change(e, quotes=(x, y, change(z, position=D(99)))), now, "inventory")
-    check(p, change(e, quotes=(x, y, change(z, position=D(-1)))), now, "invalid")
+        check(p, change(e, inventory=(x, y, change(z, **values))), now, "asset")
+    check(p, change(e, inventory=(x, y)), now, "asset")
+    check(p, change(e, inventory=(x, y, z, z)), now, "asset")
+    check(change(p, lines=(*p.lines[:-1], change(p.lines[-1], raw_close=D(0)))), e, now, "invalid")
+    check(p, change(e, inventory=(x, y, change(z, position=D(99)))), now, "inventory")
+    check(p, change(e, inventory=(x, y, change(z, position=D(-1)))), now, "invalid")
     for lines in ((a, a, bill), (a, change(b, symbol=a.symbol), bill)):
         check(*pinned(p, e, lines=lines), now, "asset")
     for line in (change(bill, sell=D("100.000000001")), change(bill, buy=D(3))):
@@ -157,9 +159,9 @@ def test_sale_group_must_match_before_buy():
                      dict(filled=now-timedelta(minutes=4)), dict(filled=now.replace(tzinfo=None))):
         check(p, change(e, sales=(change(s, **modified),)), now, "sales")
     check(p, change(e, sales=(s, s)), now, "sales")
-    x, y, z = e.quotes
-    check(p, change(e, quotes=(x, y, change(z, observed=now-timedelta(seconds=2)))), now, "sales")
-    check(p, change(e, quotes=(x, y, change(z, position=D("0.000000001")))), now, "inventory")
+    x, y, z = e.inventory
+    check(p, change(e, inventory=(x, y, change(z, observed=now-timedelta(seconds=2)))), now, "sales")
+    check(p, change(e, inventory=(x, y, change(z, position=D("0.000000001")))), now, "inventory")
     check(p, change(e, sales=()), now, "inventory")
     check(p, change(e, sales=(change(s, fee=D("0.21")),)), now, "posting")
     check(p, change(e, settled=D("10000.10")), now, "posting")
@@ -174,7 +176,7 @@ def test_two_sales_and_repeated_broker_identity():
     s, = e.sales
     extra = change(p.lines[-1], symbol="CCC", asset=UUID(int=104), start=D("0.25"), sell=D("0.25"))
     p, e = pinned(p, e, lines=p.lines+(extra,))
-    e = change(e, quotes=e.quotes+(change(e.quotes[-1], symbol="CCC", asset=extra.asset),))
+    e = change(e, inventory=e.inventory+(change(e.inventory[-1], symbol="CCC", asset=extra.asset),))
     check(p, e, now, "sales")
     credit = change(s, asset=extra.asset, quantity=extra.sell, gross=D("0.51"), fee=D("0.01"))
     e = change(e, cash=e.cash+D("0.50"), sales=(s, credit))
@@ -183,21 +185,21 @@ def test_two_sales_and_repeated_broker_identity():
     # A discrepancy below the ordinary dollar tolerance is still stale buying power.
     check(p, e, now, "posting")
     check(p, change(e, power=e.cash), now, "buy")
-    delayed = change(e.quotes[0], observed=now-timedelta(seconds=1))
+    delayed = change(e.inventory[0], observed=now-timedelta(seconds=1))
     last = change(s, filled=now)
     for sales in ((e.sales[1], last), (last, e.sales[1])):
-        check(p, change(e, power=e.cash, sales=sales, quotes=(delayed, *e.quotes[1:])), now, "sales")
+        check(p, change(e, power=e.cash, sales=sales, inventory=(delayed, *e.inventory[1:])), now, "sales")
 
 
 def test_account_ceiling_includes_retained_holdings_and_sleeve():
     p, e, now = demo.sample("formation")
     a, b = p.lines
-    x, y = e.quotes
+    x, y = e.inventory
     for original, retained, index in ((a, x, 0), (b, y, 1)):
-        lines, quotes = list(p.lines), list(e.quotes)
-        lines[index] = change(original, start=D(1))
-        quotes[index] = change(retained, position=D(1), price=D(100))
-        revised, current = pinned(p, change(e, quotes=tuple(quotes)), lines=tuple(lines))
+        lines, inventory = list(p.lines), list(e.inventory)
+        lines[index] = change(original, start=D(1), raw_close=D(100))
+        inventory[index] = change(retained, position=D(1))
+        revised, current = pinned(p, change(e, inventory=tuple(inventory)), lines=tuple(lines))
         check(revised, current, now, "capital")
         lines[index] = change(lines[index], buy=original.buy-D(100))
         check(*pinned(p, current, lines=tuple(lines)), now, "buy")
@@ -215,17 +217,17 @@ def test_full_twenty_plus_bill_and_overflow():
     p, e, now = demo.sample("formation")
     for count, expected in [(20, "buy"), (21, "slots")]:
         lines = [change(p.lines[0], asset=UUID(int=200+i), symbol=f"T{i}", buy=D(250)) for i in range(count)]
-        quotes = [change(e.quotes[0], asset=t.asset, symbol=t.symbol) for t in lines]
+        inventory = [change(e.inventory[0], asset=t.asset, symbol=t.symbol) for t in lines]
         # The sleeve has no equity slot, even when first in the source plan.
         revised, current = pinned(p, e, lines=(p.lines[1], *lines))
-        check(revised, change(current, quotes=(e.quotes[1], *quotes)), now, expected)
+        check(revised, change(current, inventory=(e.inventory[1], *inventory)), now, expected)
 
 
 def test_exit_only_and_idle():
     for case, stage in (("sale", "sell"), ("posted", "idle")):
         p, e, now = demo.sample(case)
         reduced, current = pinned(p, e, lines=(p.lines[-1],))
-        check(reduced, change(current, quotes=(e.quotes[-1],)), now, stage)
+        check(reduced, change(current, inventory=(e.inventory[-1],)), now, stage)
     p, e, now = demo.sample("formation")
     check(*pinned(p, e, lines=tuple(change(line, buy=D(0)) for line in p.lines)), now, "idle")
 
@@ -249,3 +251,28 @@ def test_never_accept_partial_or_modified_funding(monkeypatch, mode):
 
     monkeypatch.setattr(g.funding, "allocate", clipped)
     check(p, e, now, "funding")
+
+
+def test_plan_pins_prices_and_inventory_has_no_price_input():
+    p, e, now = demo.sample("formation")
+    a, b = p.lines
+    check(change(p, lines=(change(a, raw_close=D("109.98")), b)), e, now, "mandate")
+    check(change(p, lines=(change(a, raw_close=D("100.0030")), b)), e, now, "buy")
+    prior = e.inventory[0].model_dump()
+    with pytest.raises(ValueError):
+        g.Holding(**prior, price=D("110"))
+    check(p, change(e, inventory=(change(e.inventory[0], observed=now - timedelta(seconds=3)),
+                                  e.inventory[1])), now, "stale")
+
+
+def test_adverse_bil_gap_requires_posted_net_and_blocks_entire_underfunded_group():
+    plan, e, now = demo.sample("posted")
+    # Sell 100 BIL at 99.90 instead of the 100.003 closing reference.
+    sales = (change(e.sales[0], gross=D("9990")),)
+    lagging = change(e, sales=sales, cash=D("9989.80"))
+    check(plan, lagging, now, "posting")
+    check(plan, change(lagging, power=lagging.cash), now, "capital")
+    # A favorable gap may fill the same basket. It cannot increase the order sizes.
+    gain = change(e, sales=(change(e.sales[0], gross=D("10500")),), cash=D("10499.80"), power=D("10499.80"))
+    check(plan, gain, now, "buy")
+    assert [line.buy for line in plan.lines] == [5500, 4500, 0]

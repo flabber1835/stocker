@@ -4,10 +4,42 @@ Replace only the private display under the [held support contract](aegis-roth-su
 Keep the existing AegisSvc identity, listener, host, user restriction, protected task,
 startup and retry triggers, engine checks, no-store responses, CSP and exact
 health probe. No shared credentials, new account reads, external analytics,
-notifications, broker adapter or trading authority. No changes to any other
+operational notifications, broker adapter or trading authority. No changes to any other
 task or its execution path. Preserve the status details, close dates and the
 distinction between an initial replay and an independent capture. Do not
 show an exposure percentage on this dashboard.
+
+## 5.15 web app icon
+
+Package the supplied square Caesar's Palace artwork as static PNGs for the
+browser tab, Apple Home Screen and web manifest. Keep the in-page logo unchanged.
+Serve only the four fixed reviewed icon paths and a static same-origin manifest
+through the existing authenticated GET boundary, even when observation is stale.
+No filesystem lookup from the URL, status content, new origin or offline cache.
+The earlier display package remains independently restorable.
+
+## 5.15 Home Screen welcome
+
+Only the installed, standalone dashboard offers enrollment. Prepare a
+same-origin service worker without a fetch handler or offline cache. Request
+notification permission immediately on the first trusted tap of the existing
+entry control, as required by iOS. No dedicated button or prompts in an
+ordinary tab. Denial, dismissal or missing support must leave the dashboard
+and sound independent. Preserve an existing unrelated subscription.
+
+A separate VAPID signing key belongs to this installation. Create it once
+under AegisSvc with Windows user protection, outside the reviewed release,
+accounts and backups. Pass it privately only to the display child, never
+through arguments, logs or the projector. Expose only its public key.
+Failure to provision disables push alone. Keep Node file access read-only.
+The only new action is a same-origin, owner-only, bounded POST for a single
+welcome to the browser's subscription. Reject other origins, destinations,
+payloads and redirects. Send an empty Web Push through the supported
+provider with short expiry. No account, trading or device data in the
+message. The worker always displays “Welcome to Caesar’s Palace” on receipt.
+Use per-install browser state and server deduplication to avoid repeat
+welcomes. Do not register devices for operational alerts or store subscription
+secrets on the server. Keep Healthchecks independent. No order capability.
 
 ## Read boundary
 
@@ -43,6 +75,33 @@ restricted Node HTTP process reads only the reviewed assets, public
 configuration subset, status and the narrow model evidence, with generation
 checks. No process creation from the web server. Never return credentials,
 identifiers, archive digests, file names or raw account information.
+
+## Release 5.15 refresh and zero
+
+Keep the private owner-only GET at / and /health.json. An explicit
+Accept: application/json on / returns only the current presentation
+fields, under the same status, projection, account and expiry checks
+as HTML. Set Vary: Accept, no-store and allow same-origin connections
+on the reviewed page. Polling adds no origin, endpoint, credentials or disk
+cache. Load the updated server from the new dashboard package, leaving
+the root 5.5 files and the 5.9 rollback package intact.
+
+Refresh the view in place. Keep the logo, canvas, selected ticker,
+expanded details and current reel mode through a routine poll. Keep
+settled digits visible until the owner taps to return. Refresh changed
+amounts silently after a roll. Never replay audio on a poll. Suppress
+expired, unavailable or hidden results. Use local elapsed time including
+the request duration, invalidate late responses, and require fresh state
+after backgrounding. A network failure cannot extend the previous data.
+Rebuild model visuals only when the model changes.
+
+For a verified zero, including a change rounding to zero, spin all
+five reels. Use a leading zero plus three temporary digits. Stop the
+four digits from right to left, then spin each temporary digit to blank
+from right to left while the zero stays put. Land the sign on blank,
+keep the neutral color and play the same three dings as a gain. Preserve
+reduced motion, muted playback and the distinct unavailable state.
+Use the same two-pass reveal and sign-last timing for other amounts.
 
 ## Reel experience
 

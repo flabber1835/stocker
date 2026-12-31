@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { runInNewContext } from "node:vm"
 import { readFileSync } from "node:fs"
-import { renderFace, renderMissing } from "./face.mjs"
+import { presentation, renderFace, renderMissing } from "./face.mjs"
 import { effects, reelPlan } from "./reels.mjs"
 import { validPortrait } from "./portrait.mjs"
 
@@ -40,10 +40,15 @@ test("neutral, inaccessible, overflow and reduced-motion cases", () => {
   assert.equal(reelPlan(-50).amount, -1)
   assert.equal(reelPlan(50).amount, 1)
   for (const v of [0, -49, 49]) {
-    const zero = reelPlan(v, false, assert.fail)
+    const digits = [7, 4, 3]
+    const zero = reelPlan(v, false, () => digits.shift())
     assert.equal(zero.amount, 0)
-    assert.equal(zero.faces, "0")
-    assert.deepEqual(zero.steps, [])
+    assert.equal(zero.faces, "0743")
+    assert.deepEqual(zero.steps, ["074", "07", "0"])
+    assert.equal(digits.length, 0)
+    const still = reelPlan(v, true, assert.fail)
+    assert.equal(still.faces, "0")
+    assert.deepEqual(still.steps, [])
   }
   const quiet = reelPlan(1200, true, assert.fail)
   assert.equal(quiet.faces, "12")
@@ -76,7 +81,10 @@ test("mechanical spin, five stops, and no sign-specific sound until the final st
   }
   for (const delay of [0.135, 0.347, 0.559]) assert.ok(peak(win, last + delay) > 0.15)
   assert.ok(peak(loss, last + 0.87) > 0.2)
-  assert.equal(peak(flat, last + 0.3), 0)
+  assert.deepEqual(flat, win)
+  const zero = reelPlan(0).stops
+  const sound = effects(context, zero, 0).getChannelData(0)
+  for (const delay of [0.135, 0.347, 0.559]) assert.ok(peak(sound, zero.at(-1) + delay) > 0.15)
 })
 
 test("sub-dollar moves and exact zero are described distinctly", () => {
@@ -84,9 +92,18 @@ test("sub-dollar moves and exact zero are described distinctly", () => {
     assert.equal(spin(cents).within(".rx-read").textContent, expected + "0 US dollars")
 })
 
-function spin(cents, check = () => {}) {
+function reelFixture(cents, audible = false, reduced = false) {
   let clock = 0
-  const timers = [], nodes = new Map(), digits = [.74, .42]
+  const timers = [], nodes = new Map(), digits = [.74, .42, .35]
+  const state = { session: { cents, kind: "close", date: "2026-12-31" }, fresh: true, starts: 0, stops: 0 }
+  class AudioContext {
+    state = "running"
+    sampleRate = 8000
+    createBuffer(_channels, size) { return { getChannelData: () => new Float32Array(size) } }
+    createBufferSource() {
+      return { connect() {}, start() { state.starts++ }, stop() { state.stops++ } }
+    }
+  }
   const node = () => ({
     children: [], dataset: {}, style: {}, attributes: new Set(),
     addEventListener(k, cb) { this[k] = cb },
@@ -98,27 +115,35 @@ function spin(cents, check = () => {}) {
     return nodes.get(selector)
   }
   const js = readFileSync(new URL("./reels.mjs", import.meta.url), "utf8").replace(/^export /gm, "")
-  runInNewContext(js + "\nwireReels(within, {}, () => ({cents,kind:'close',date:'2026-12-31'}), () => true, () => false)", {
-    within, cents, Math: Object.assign(Object.create(Math), { random: () => digits.shift() }),
-    document: { hidden: false, createElementNS: node, createElement: node },
+  const document = { hidden: false, createElementNS: node, createElement: node }
+  const api = runInNewContext(js + "\nwireReels(within, {matches: reduced}, () => state.session, () => state.fresh, () => audible)", {
+    within, state, reduced, audible, document, window: { AudioContext },
+    Math: Object.assign(Object.create(Math), { random: () => digits.shift() }),
     performance: { now: () => clock }, requestAnimationFrame: () => 1,
     cancelAnimationFrame() {}, clearTimeout() {},
     setTimeout(fn, delay) { timers.push({ fn, delay }) }
   })
-  within(".rx-door").click()
-  timers.sort((a,b) => a.delay - b.delay)
-  for (const [ms, expected] of [[3100,"*1274"],[3500,"*127*"],[4020,"*127 "],[4300,"*12* "],
-    [4950,"*12  "],[5410,"+12  "]]) {
+  function tick(ms) {
     clock = ms
+    timers.sort((a,b) => a.delay - b.delay)
     while (timers.length && timers[0].delay <= ms) timers.shift().fn()
-    const state = within(".rx-strips").children.map(reel => {
+    return within(".rx-strips").children.map(reel => {
       if (reel.attributes.has("data-moving")) return "*"
       const drum = reel.children[0]
       if (drum.style.visibility === "hidden") return " "
       const face = drum.children.find(x => !x.hidden && x.style.transform.startsWith("translateY(0"))
       return face.children[0].children[0].textContent
-    })
-    check(state.join(""), expected, ms, within)
+    }).join("")
+  }
+  return { within, api, tick, state, door: within(".rx-door"), document, digits }
+}
+
+function spin(cents, check = () => {}) {
+  const { within, door, tick } = reelFixture(cents)
+  door.click()
+  for (const [ms, expected] of [[3100,"*1274"],[3500,"*127*"],[4020,"*127 "],[4300,"*12* "],
+    [4950,"*12  "],[5410,"+12  "],[6200,"+12  "]]) {
+    check(tick(ms), expected, ms, within)
   }
   return { within }
 }
@@ -126,9 +151,83 @@ function spin(cents, check = () => {}) {
 test("only one extra reel respins at once and the significant reels stay left", () => {
   const { within } = spin(1200, (state, expected, ms, lookup) => {
     assert.equal(state, expected)
+    assert.equal(lookup(".rx-timing").textContent, ms < 5310 ? "" : "Close 12/31 · USD")
     assert.equal(lookup(".rx-read").textContent, ms < 5310 ? "Reels spinning" : "Profit of 12 US dollars")
   })
   assert.equal(within(".rx-timing").textContent, "Close 12/31 · USD")
+})
+
+test("a verified zero keeps the leading zero, strips three random digits and lands a blank sign", () => {
+  const { within, door, tick, state } = reelFixture(0)
+  door.click()
+  for (const [at, expected] of [[3100,"*0743"], [3500,"*074*"], [4020,"*074 "], [4300,"*07* "],
+    [4900,"*07  "], [5120,"*0*  "], [5660,"*0   "], [6200," 0   "]]) {
+    assert.equal(tick(at), expected)
+    assert.equal(door.dataset.view, at < 6100 ? "rolling" : "flat")
+    assert.equal(within(".rx-timing").textContent, at < 6100 ? "" : "Close 12/31 · USD")
+    assert.equal(within(".rx-read").textContent, at < 6100 ? "Reels spinning" : "No change, 0 US dollars")
+  }
+  assert.equal(state.starts, 0)
+  const quiet = reelFixture(0, false, true)
+  quiet.door.click()
+  assert.equal(quiet.tick(3800), " 0   ")
+  assert.equal(quiet.digits.length, 3)
+})
+
+test("poll keeps an unchanged roll, replaces changed evidence in place, and never starts sound", () => {
+  const { within, door, tick, state, api } = reelFixture(1200, true)
+  api.sync()
+  api.suspend()
+  assert.equal(within(".rx-strips").children.length, 0)
+  door.click()
+  assert.equal(tick(3100), "*1274")
+  state.session.timestamp = 101
+  api.sync()
+  assert.equal(door.dataset.view, "rolling")
+  assert.equal(state.stops, 0)
+  state.session.cents = -7300
+  api.sync()
+  assert.equal(state.stops, 1)
+  assert.equal(door.dataset.view, "loss")
+  assert.equal(tick(6200), "−73  ")
+  assert.equal(within(".rx-read").textContent, "Loss of 73 US dollars")
+  state.session = { kind: "intraday", date: "2027-01-04", cents: 0 }
+  api.sync()
+  assert.equal(tick(6300), " 0   ")
+  assert.equal(within(".rx-timing").textContent, "Intraday 01/04 · USD")
+  assert.equal(state.starts, 1)
+  door.click()
+  assert.equal(door.dataset.view, "door")
+})
+
+test("suspension and loss of evidence clear a previous result without returning to the logo", () => {
+  for (const reason of ["suspend", "missing", "overflow", "expired", "hidden"]) {
+    const { within, door, tick, state, api, document } = reelFixture(0, true)
+    door.click()
+    tick(3300)
+    if (reason === "suspend") api.suspend()
+    if (reason === "missing") state.session = null
+    if (reason === "overflow") state.session.cents = 999950
+    if (reason === "expired") state.fresh = false
+    if (reason === "hidden") document.hidden = true
+    if (reason !== "suspend" && reason !== "expired") api.sync()
+    assert.equal(tick(6200), "     ")
+    assert.equal(door.dataset.view, "unavailable")
+    assert.equal(door.attributes.has("aria-busy"), false)
+    assert.equal(within(".rx-machine").hidden, true)
+    assert.equal(within(".rx-timing").textContent, "")
+    assert.equal(state.stops, 1)
+    document.hidden = false
+    state.fresh = true
+    state.session = { kind: "close", date: "2026-12-31", cents: 34000 }
+    api.sync()
+    assert.equal(tick(6300), "+340 ")
+    assert.equal(door.dataset.view, "profit")
+    assert.equal(within(".rx-unavailable").hidden, true)
+    assert.equal(state.starts, 1)
+    api()
+    assert.equal(door.dataset.view, "door")
+  }
 })
 
 const now = Date.UTC(2026, 11, 30, 22)
@@ -166,35 +265,93 @@ test("model requires a fresh held current generation and complete, narrow eviden
   }
 })
 
-test("only rolling defers refresh, with one reload on a visible return", () => {
-  const html = renderFace({ ...input, expires: now + 140000 })
-  const script = html.match(/<script nonce="test">([\s\S]*)<\/script>/)[1]
+function refreshFixture() {
+  const payload = presentation({ ...input, portrait: { days, slots }, expires: now + 140000 })
+  const page = renderFace({ ...input, portrait: { days, slots }, expires: now + 140000 })
+  const callbacks = {}, timeouts = [], nodes = new Map()
+  const element = () => ({
+    dataset: {}, addEventListener() {}, setAttribute() {}, removeAttribute() {}, append() {},
+    replaceChildren(...children) { this.children = children }
+  })
+  const query = name => {
+    if (!nodes.has(name)) nodes.set(name, element())
+    return nodes.get(name)
+  }
+  const register = (name, fn) => { callbacks[name] = fn }
+  const document = { hidden: false, querySelector: query, createElement: element, addEventListener: register }
+  const state = { elapsed: 0, updates: 0, pauses: 0, syncs: 0, calls: 0, payload }
+  const api = { sync() { state.syncs++ }, suspend() { state.pauses++ } }
+  const art = {
+    lightSampler() {}, createCorona() { return () => {} },
+    createHoldings() { return { paint() {}, update() { state.updates++ } } }
+  }
+  const script = page.match(/<script nonce="test">([\s\S]*)<\/script>/)[1]
+  assert.doesNotMatch(script, /location\.reload|Counting/)
+  runInNewContext(script.replace("}, art, wire)", "}, fakeArt, fakeWire)"), {
+    fakeArt: art, fakeWire: () => api, AbortController,
+    document, addEventListener: register, performance: { now: () => state.elapsed },
+    matchMedia: () => ({ matches: true }), cancelAnimationFrame() {}, clearTimeout() {},
+    setTimeout(fn, ms) { timeouts.push({ fn, ms }) },
+    async fetch(url, options) {
+      state.calls++
+      state.request = [url, options.headers.Accept, options.cache, options.mode, options.redirect]
+      if (state.offline) throw Error("Offline")
+      return { ok: !state.error, headers: { get: () => "application/json" },
+        json: () => state.wait || state.payload }
+    }
+  })
+  const poll = () => timeouts.findLast(t => t.fn.name === "refresh").fn()
+  assert.equal(timeouts.find(t => t.fn.name === "refresh").ms, 20000)
+  return { query, callbacks, document, state, poll }
+}
+
+test("periodic snapshots preserve the door, rolling or settled view, holdings and details", async () => {
+  const { query, state, poll } = refreshFixture()
+  query(".rx-details").open = true
   for (const view of ["profit", "loss", "flat", "rolling", "door"]) {
-    const callbacks = {}, timeouts = [], nodes = new Map()
-    const querySelector = sel => {
-      if (!nodes.has(sel)) nodes.set(sel, { dataset:{}, addEventListener(){}, setAttribute(){}, removeAttribute(){} })
-      return nodes.get(sel)
+    query(".rx-door").dataset.view = view
+    await poll()
+    assert.deepEqual(state.request, ["/", "application/json", "no-store", "same-origin", "error"])
+    assert.equal(query(".rx-door").dataset.view, view)
+    assert.equal(query(".rx-details").open, true)
+    assert.equal(query("main").hidden, false)
+    assert.equal(state.updates, 1)
+    assert.equal(state.pauses, 0)
+  }
+  assert.equal(state.syncs, 6)
+  state.payload = { ...state.payload, model: null, overdue: true }
+  await poll()
+  assert.equal(query(".cp-grid").hidden, true)
+  assert.equal(query(".cp-screen").dataset.state, "stale")
+  assert.equal(state.updates, 2)
+})
+
+test("hide on invalid, failed or expired refresh and discard a late response after backgrounding", async () => {
+  for (const problem of ["error", "offline", "version", "ttl", "late"]) {
+    const { callbacks, query, document, state, poll } = refreshFixture()
+    if (problem === "late") {
+      let finish
+      state.wait = new Promise(resolve => { finish = resolve })
+      const reading = poll()
+      await Promise.resolve()
+      document.hidden = true
+      callbacks.visibilitychange()
+      finish(state.payload)
+      await reading
+    } else {
+      if (problem === "error" || problem === "offline") state[problem] = true
+      else state.payload = { ...state.payload, [problem]: 0 }
+      await poll()
     }
-    const register = (key, fn) => { callbacks[key] = fn }
-    let reloads = 0
-    runInNewContext(script, {
-      document: { hidden:false, querySelector, addEventListener:register },
-      addEventListener:register, performance:{now:()=>0}, matchMedia:()=>({matches:true}),
-      location: {reload(){ reloads++ }}, cancelAnimationFrame(){}, clearTimeout(){},
-      setTimeout(fn, ms){ timeouts.push({ fn, ms }) }
-    })
-    querySelector(".rx-door").dataset.view = view
-    timeouts.find(x => x.ms === 30000).fn()
-    if (view === "rolling") {
-      assert.equal(reloads, 0)
-      querySelector(".rx-door").dataset.view = "profit"
-      timeouts.at(-1).fn()
-    }
-    assert.equal(reloads, 1)
-    callbacks.pageshow({persisted:true})
-    callbacks.visibilitychange()
-    assert.equal(reloads, 1)
-    assert.equal(querySelector("main").hidden, true)
+    assert.equal(query("main").hidden, true)
+    assert.equal(state.syncs, 1)
+    assert.equal(state.pauses, 1)
+    state.wait = null
+    state.error = state.offline = document.hidden = false
+    state.payload = { ...state.payload, version: 515, ttl: 50000 }
+    await callbacks.visibilitychange()
+    assert.equal(query("main").hidden, false)
+    assert.equal(state.syncs, 2)
   }
 })
 

@@ -26,8 +26,8 @@ def _following():
     day = closing_calendar(plan.opening).next_session(plan.opening).date()
     now += day - plan.opening
     plan = plan.model_copy(update=dict(close=plan.opening, opening=day))
-    quotes = tuple(q.model_copy(update={"observed": now}) for q in evidence.quotes)
-    evidence = evidence.model_copy(update=dict(observed=now, plan_hash=fingerprint(plan), quotes=quotes))
+    inventory = tuple(q.model_copy(update={"observed": now}) for q in evidence.inventory)
+    evidence = evidence.model_copy(update=dict(observed=now, plan_hash=fingerprint(plan), inventory=inventory))
     assert evaluate(plan, evidence, now).stage == "buy"
     return plan, evidence, now
 
@@ -42,12 +42,11 @@ def _posted():
 def _held_next(cash=D("2.10"), quantity=D(10), symbol="AAA"):
     plan, e, now = _following()
     names = [symbol, "BIL"]
-    lines = tuple(line.model_copy(update=dict(start=quantity, buy=D(0), symbol=name))
-                  for line, name in zip(plan.lines, names))
+    lines = tuple(line.model_copy(update=dict(start=quantity, buy=D(0), symbol=name, raw_close=price))
+                  for line, name, price in zip(plan.lines, names, (D(110), D(90))))
     plan = plan.model_copy(update=dict(lines=lines, cash=cash, settled=cash, power=cash))
-    quotes = tuple(q.model_copy(update=dict(position=quantity, symbol=name, price=price))
-                   for q, name, price in zip(e.quotes, names, (D(110), D(90))))
-    e = e.model_copy(update=dict(quotes=quotes, plan_hash=fingerprint(plan), cash=cash, power=cash, settled=cash))
+    inventory = tuple(q.model_copy(update=dict(position=quantity, symbol=name)) for q, name in zip(e.inventory, names))
+    e = e.model_copy(update=dict(inventory=inventory, plan_hash=fingerprint(plan), cash=cash, power=cash, settled=cash))
     assert evaluate(plan, e, now).stage == "idle"
     return plan, e, now
 
@@ -236,7 +235,7 @@ def test_late_execution_reconciles_but_cannot_reopen_expired_window(db):
 def test_completed_sale_only_carries_net_cash_and_no_positions(db):
     plan, e, now = sample("sale")
     plan = plan.model_copy(update={"lines": (plan.lines[-1],)})
-    e = e.model_copy(update=dict(plan_hash=fingerprint(plan), quotes=(e.quotes[-1],)))
+    e = e.model_copy(update=dict(plan_hash=fingerprint(plan), inventory=(e.inventory[-1],)))
     sale, = j.claim(db, plan, e, now)
     _, fill = _posted()
     j.reconcile(db, sale, "filled", **fill)
@@ -373,8 +372,8 @@ def test_broker_clock_correlation_and_exact_decimal_normalization(db, disposable
     with psycopg.connect(disposable_database, autocommit=True) as fresh:
         assert j.reconcile(fresh, sale, "filled", **event) == "filled"
         before = later - timedelta(microseconds=1)
-        early = e.model_copy(update=dict(observed=before, quotes=tuple(
-            q.model_copy(update={"observed": before}) for q in e.quotes)))
+        early = e.model_copy(update=dict(observed=before, inventory=tuple(
+            q.model_copy(update={"observed": before}) for q in e.inventory)))
         assert evaluate(plan, early, later).stage == "buy"
         with pytest.raises(ValueError):
             j.claim(fresh, plan, early, later)
@@ -445,8 +444,8 @@ def test_missed_monday_dividend_split_fee_and_repeated_activity(db):
         lines = (monday.lines[0].model_copy(update=dict(start=D(20))), monday.lines[1])
         day = monday.model_copy(update=dict(lines=lines, close=at.date()-timedelta(days=1), opening=at.date(),
                                             cash=cash, settled=cash, power=cash))
-        quotes = tuple(q.model_copy(update=dict(position=leg.start, observed=at)) for q, leg in zip(e.quotes, lines))
-        snapshot = e.model_copy(update=dict(plan_hash=fingerprint(day), observed=at, quotes=quotes,
+        inventory = tuple(q.model_copy(update=dict(position=leg.start, observed=at)) for q, leg in zip(e.inventory, lines))
+        snapshot = e.model_copy(update=dict(plan_hash=fingerprint(day), observed=at, inventory=inventory,
                                             cash=cash, settled=cash, power=cash))
         return day, snapshot, at
 

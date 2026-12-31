@@ -55,7 +55,7 @@ def bound(db, binding: execution.Binding, model: dict, inventory: Inventory) -> 
 
 
 def _allocate(model, inventory, *, account, cap, reuse_posted):
-    """Close marks establish the plan. Fresh quotes and posted funds are a separate gate."""
+    """Pin the accepted close to every line. Recheck inventory and posted funds separately."""
     with localcontext() as ctx:
         ctx.prec = 64
         inv = Inventory.model_validate(inventory)
@@ -95,7 +95,7 @@ def _allocate(model, inventory, *, account, cap, reuse_posted):
             buy = allocation.budgets.get(sid, ZERO)
             require(0 <= retain <= start and (not buy or buy >= 2 and retain == start))
             lines.append(guard.Line(asset=marks[sid].asset_id, symbol=marks[sid].symbol,
-                                    start=start, sell=start - retain, buy=buy))
+                                    raw_close=prices[sid], start=start, sell=start - retain, buy=buy))
         required = equities | ({BILL} if exposure < 1 else set())
         require(required and {line.asset for line in lines if line.start > line.sell or line.buy}
                 == {marks[s].asset_id for s in required})

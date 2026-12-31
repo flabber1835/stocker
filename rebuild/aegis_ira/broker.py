@@ -148,7 +148,6 @@ class _Fixture:
     transport: Transport
     fees: dict
     timestamps: dict
-    slippage_bps: int
     clock: Callable[[], datetime] | None
 
     def _call(self, method, path, body=None):
@@ -177,9 +176,7 @@ class _Fixture:
         _require(self._call("DELETE", "/v2/orders/" + str(identifier)) == (204, b""))
 
 
-def synthetic(account: UUID, transport: Transport, *, fees=None, timestamps=None,
-              slippage_bps=100, clock=None):
+def synthetic(account: UUID, transport: Transport, *, fees=None, timestamps=None, clock=None):
     _require(type(account) is UUID and account.int and callable(transport)
-             and type(slippage_bps) is int and 0 <= slippage_bps <= 100
              and (clock is None or callable(clock)))
-    return _Fixture(account, transport, dict(fees or {}), dict(timestamps or {}), slippage_bps, clock)
+    return _Fixture(account, transport, dict(fees or {}), dict(timestamps or {}), clock)

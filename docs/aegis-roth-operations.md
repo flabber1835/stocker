@@ -1,5 +1,35 @@
 # Held Roth operations on Windows, releases 5.11 through 5.14
 
+## Upgrade to 5.15
+
+The [5.15 pricing contract](aegis-roth-paper-pricing.md) supersedes the
+initial installation instructions below for a previously enrolled host.
+Use the reviewed 5.15 upgrade entry point only with the exact existing
+5.11 Session definition. The earlier owner installer remains in the
+archived 5.11 release. Stage both flat operations packages separately.
+Build the 5.11 manifest from the prior reviewed leaves and the original
+dependency pins. The new manifest also binds that release digest and its
+latest confirmed NAS receipt hash. Read the prior archive pointer again
+after draining the old job. Reject a changed checkpoint. The first
+5.15 publication requires authenticated readback of that prior receipt
+before adding a fresh held receipt. A previous opening witness or cached
+model never represents a 5.15 check.
+
+Retain the existing 5.11 administrator lock and stop as common controls.
+Require all three holds, in the 5.9, 5.11 and 5.15 program directories.
+Honor either operations stop. Persist an explicit stop at the 5.11
+root so it also applies on rollback. Keep 5.15 cache, completion and
+alerts separate in the AegisSvc AegisMaxRoth515 directory. Only the usual
+rolling 5.9 Session, 5.5 Session and operations display frames advance.
+Wait for the natural timer and the new release's committed evidence,
+successful fresh drill and confirmed NAS publication. On failure drain
+only the known replacement and restore the validated 5.11 Session action.
+Keep both packages and any incomplete evidence. The one-use Retry
+requirements below apply to a freshly reverified 5.11 timer and an
+unused 5.15 workspace. No repeated drill or timer-driven retry.
+In the new observation frame use marks for the verified prior-close
+count. Quote-era fields, caches and witnesses cannot satisfy this check.
+
 ## Boundary
 
 The [Roth reader](aegis-roth-reader.md) remains enrolled for read-only
@@ -118,7 +148,7 @@ Use the prior content-addressed receipt as a checkpoint on the NAS.
 Only a successful independent remote readback advances the private
 acknowledgement. Avoid repeated uploads of the full history. Require
 fresh verification of the previous checkpoint before adding another.
-For an actual account snapshot the distinct AEGIS-ROTH/1 envelope also
+For an actual account snapshot the distinct AEGIS-ROTH/2 envelope also
 requires a separately authorized digest. This installation supplies
 no such authority. Reject every account archive while unbound.
 

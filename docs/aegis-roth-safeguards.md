@@ -1,5 +1,8 @@
 # Release 5.7 — held Roth execution safeguards
 
+See [the 5.15 update](aegis-roth-paper-pricing.md) for the price basis and
+inventory refresh that supersede the original simulation assumptions.
+
 This is the execution policy rehearsal after the [account observation](aegis-roth-observation.md).
 Use synthetic, independently supplied inputs only. The owner requested the assumption
 that proceeds of completed sales can be used on the same day. That assumption
@@ -40,7 +43,7 @@ per-buy headroom and rounding reserve. Reject clipped, omitted or partially
 funded groups. Respect retained marked exposure as well as new gross purchases,
 both by Wealth Core versus BIL and across the whole portfolio. The ceiling is
 the smaller of approved simulated capital and unlevered account value.
-Before a sale, use fresh marks for the original holdings to check the
+Before a sale, apply the accepted raw closes to fresh original holdings to check the
 proposed exposure. These marks confer no spending power. After all fills,
 repeat the check on retained holdings and observed cash net of fees.
 Cap checks apply to purchase plans. An exit-only plan cannot increase risk.
@@ -56,7 +59,7 @@ own permanent-ID and entry-slot priority. Before beginning a rotation
 require enough settled resources for the entire group and reserve under
 settled-only policy. In the posted exercise, use the floor of gross sale
 marks solely as an optimistic feasibility bound. Never issue buy intents
-against this estimate. Require a completely refreshed set of marks after
+against this estimate. Require a completely refreshed inventory after
 the latest fill and reconfirm actual net posting and capacity separately.
 
 Use a disposable PostgreSQL journal exclusively for simulated openings.

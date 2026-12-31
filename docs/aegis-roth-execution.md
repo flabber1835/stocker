@@ -1,4 +1,4 @@
-# Release 5.12 held Roth execution
+# Held Roth execution, Releases 5.12 and 5.15
 
 This release tests the order and recovery contract. It has **no LIVE
 transport**. The only wire fixture takes a function and a synthetic account
@@ -52,12 +52,12 @@ targets only a previously observed open UUID,
 once. Even an accepted cancellation needs a subsequent order lookup under
 the [order lifecycle](https://docs.alpaca.markets/us/docs/orders-at-alpaca).
 
-Recheck the policy using fixture time before each send. Persist the
-reference quote and tolerable adverse movement with the command. The
-simulation defaults to 100 basis points, adjustable only downwards. A fill
-beyond that reference is still a real input to the exercise. Record it,
-halt, and suppress subsequent sends. This example does not select a LIVE
-threshold. The fixture clock is fixed unless the caller supplies a clock.
+Recheck the policy using fixture time before each send. The fixture clock
+is fixed unless the caller supplies a clock. [Release 5.15](aegis-roth-paper-pricing.md)
+pins prior raw closes in the plan for allocation. Actual fills determine
+the shares bought and net dollars sold. An overnight move alone has no
+effect on delivery status. Continue to reject changed order terms and
+incomplete postings. A shortfall after sales keeps the purchase group held.
 
 On conflicting evidence commit the incident and stop together. Keep the
 existing accepted economics and record the prior observation plus the
@@ -85,6 +85,23 @@ Snapshots can be compared with the independently retained source by digest.
    backup cannot establish absence of later orders. Independent comparison
    with the broker and latest archive remains mandatory before any future
    change of authority.
+
+## Interrupted simulation
+
+Only a stopped disposable fixture may retire the entire untouched suffix of
+the latest opening. Require the original plan and an explicit empty open-order
+set. Serialize retirement against outstanding preflight lookups. Reject any
+possible submission without a complete terminal receipt, conflicting evidence,
+or a partially executed cancellation. An attempted prefix must follow the
+original send sequence. A missing lookup never clears a delivery marker.
+
+In one locked transaction, compare actual cash and positions against the
+terminal prefix and persist the exact retired request IDs with the inventory
+proof. Delivery reports these rows as retired. Their original journal outcome
+remains UNKNOWN without a synthetic broker receipt. There is no next opening,
+resumption, or release. The held-roth-execution/2 image and AEGIS-ROTH/2
+envelope verify the suffix and proof again on restore. Keep older synthetic
+images with their original recovery software. Never import them as version 2.
 
 Exercise the adapter and journal using only synthetic fixtures, including
 loss before and after submission, malformed and duplicate observations,

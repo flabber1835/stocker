@@ -120,7 +120,7 @@ jobs:
       - name: Verify held IRA isolation and generation checks
         run: node --test aegis_ira/runner.test.mjs
       - name: Verify Roth dashboard, session clock, reels and offline model evidence
-        run: node --test aegis_corona/bells.test.mjs aegis_corona/project.test.mjs aegis_corona/serve.test.mjs aegis_corona/face.test.mjs
+        run: node --test aegis_corona/bells.test.mjs aegis_corona/project.test.mjs aegis_corona/serve.test.mjs aegis_corona/face.test.mjs aegis_corona/enroll.test.mjs aegis_corona/welcome.test.mjs
       - name: Verify held session and opening transports
         run: node --test aegis_reader/reader.test.mjs aegis_ops/ops.test.mjs
       - name: Verify slot evidence and monitor behavior offline

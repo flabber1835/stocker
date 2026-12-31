@@ -5,12 +5,11 @@ from datetime import date
 from decimal import Decimal, localcontext
 from hashlib import sha256
 import re
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
 from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
-from pydantic import Field
 
 from stocker_batch.postgres import canonical_json
 
@@ -30,16 +29,15 @@ class Binding(Record):
 class _Delivery(Record):
     request: Digest
     client: str
-    quote: Decimal
-    slippage_bps: Annotated[int, Field(ge=0, le=100)]
     attempted: bool
+    retired: bool
     cancel: bool
     seen: broker.Observation | None
 
 
 class Incident(Record):
     request: Digest
-    reason: Literal["invalid_order", "conflict", "invalid_fill", "unexpected_order", "slippage"]
+    reason: Literal["invalid_order", "conflict", "invalid_fill", "unexpected_order"]
     previous: broker.Observation | None
     incoming: broker.Observation | None
     raw_sha256: Digest | None
@@ -55,8 +53,19 @@ class _Ledger:
         return self.db.execute(sql.replace("roth_sim", "roth_execution"), args)
 
 
+def _gate(db, binding, *, probe=False):
+    if probe:
+        # Serialize lookup with retirement, while allowing a manual halt during the GET.
+        _require(db.execute("SELECT pg_try_advisory_xact_lock(515,1)").fetchone() == (True,))
+        gate = db.execute("SELECT binding::text, armed, halt FROM roth_execution.gate").fetchall()
+    else:
+        gate = db.execute("SELECT binding::text, armed, halt FROM roth_execution.gate FOR UPDATE").fetchall()
+    _require(len(gate) == 1 and Binding.model_validate_json(gate[0][0]) == binding and gate[0][1] is False)
+    return gate[0][2]
+
+
 @contextmanager
-def _locked(db, binding, *, fresh=False, fixture=False, sending=False, readonly=False):
+def _locked(db, binding, *, fresh=False, fixture=False, sending=False, readonly=False, probe=False):
     binding = Binding.model_validate(binding)
     _require(binding.account.int and int(binding.mandate, 16) and binding.capital > 0)
     test = re.fullmatch("stocker_offline_test_[a-f0-9]{32}", db.info.dbname)
@@ -69,12 +78,11 @@ def _locked(db, binding, *, fresh=False, fixture=False, sending=False, readonly=
         db.execute("SET LOCAL TIME ZONE 'UTC'")
         db.execute("SET LOCAL search_path = pg_catalog")
         if not fresh:
-            gate = db.execute("SELECT binding::text, armed, halt FROM roth_execution.gate FOR UPDATE").fetchall()
-            _require(len(gate) == 1 and Binding.model_validate_json(gate[0][0]) == binding and gate[0][1] is False)
+            halt = _gate(db, binding, probe=probe)
             if not readonly:
                 _require(not db.execute("SELECT 1 FROM roth_execution.fence").fetchone())
             if sending:
-                _require(gate[0][2] is None)
+                _require(halt is None)
         yield _Ledger(db)
 
 
@@ -92,9 +100,9 @@ def initialize(db, binding: Binding):
         db.execute("""
             CREATE TABLE roth_execution.delivery (
                 request text PRIMARY KEY REFERENCES roth_execution.intents,
-                client text UNIQUE NOT NULL, quote numeric NOT NULL CHECK (quote>0),
-                slippage_bps int NOT NULL CHECK (slippage_bps BETWEEN 0 AND 100),
-                attempted boolean NOT NULL DEFAULT false, cancel boolean NOT NULL DEFAULT false,
+                client text UNIQUE NOT NULL, attempted boolean NOT NULL DEFAULT false,
+                retired boolean NOT NULL DEFAULT false CHECK (NOT (retired AND attempted)),
+                cancel boolean NOT NULL DEFAULT false,
                 broker uuid UNIQUE, seen jsonb,
                 CHECK ((broker IS NULL) = (seen IS NULL)),
                 CHECK (attempted OR seen IS NULL), CHECK (NOT cancel OR seen IS NOT NULL)
@@ -130,7 +138,7 @@ def _incident(db, delivery, reason, *, incoming=None, raw=None):
 
 def halt(db, binding, reason="manual"):
     """A restart cannot lift this stop. In-flight orders still require reconciliation."""
-    _require(reason not in ("invalid_order", "conflict", "invalid_fill", "unexpected_order", "slippage"))
+    _require(reason not in ("invalid_order", "conflict", "invalid_fill", "unexpected_order"))
     with _locked(db, binding):
         _stop(db, reason)
 
@@ -185,28 +193,28 @@ def previous(db, binding):
 
 def _delivery(db, intent):
     row = db.execute("""
-        SELECT client,quote,slippage_bps,attempted,cancel,broker,seen::text
+        SELECT client,attempted,retired,cancel,broker,seen::text
         FROM roth_execution.delivery WHERE request=%s
     """, (intent.request,)).fetchone()
     _require(row and row[0] == broker.client_id(intent))
-    seen = broker.Observation.model_validate_json(row[6]) if row[6] is not None else None
-    _require(row[5] == (seen.broker if seen else None))
-    return _Delivery(request=intent.request, client=row[0], quote=row[1], slippage_bps=row[2],
-                     attempted=row[3], cancel=row[4], seen=seen)
+    seen = broker.Observation.model_validate_json(row[5]) if row[5] is not None else None
+    _require(row[4] == (seen.broker if seen else None))
+    return _Delivery(request=intent.request, client=row[0], attempted=row[1], retired=row[2],
+                     cancel=row[3], seen=seen)
 
 
 def status(db, binding, intent):
     with _locked(db, binding, readonly=True) as ledger:
         previous, _ = journal._original(ledger, intent)
-        return previous[0] if _delivery(ledger, intent).attempted else "ready"
+        row = _delivery(ledger, intent)
+        return previous[0] if row.attempted else "retired" if row.retired else "ready"
 
 
 def _check_adapter(binding, adapter):
-    _require(type(adapter) is broker._Fixture and adapter.account == binding.account
-             and type(adapter.slippage_bps) is int and 0 <= adapter.slippage_bps <= 100)
+    _require(type(adapter) is broker._Fixture and adapter.account == binding.account)
 
 
-def _claim(db, binding, plan, evidence, now, recovery, limit):
+def _claim(db, binding, plan, evidence, now, recovery):
     _bound(binding, plan)
     prior = db.execute("""
         SELECT opening,stage FROM roth_execution.openings ORDER BY opening DESC LIMIT 1
@@ -216,11 +224,10 @@ def _claim(db, binding, plan, evidence, now, recovery, limit):
     elif prior[0] != plan.opening:
         _previous(db, binding)
     group = journal._claim(db, plan, evidence, now, recovery)
-    quotes = {q.asset: q.price for q in evidence.quotes}
     for command in group:
         db.execute("""
-            INSERT INTO roth_execution.delivery (request,client,quote,slippage_bps) VALUES (%s,%s,%s,%s)
-        """, (command.request, broker.client_id(command), quotes[command.asset], limit))
+            INSERT INTO roth_execution.delivery (request,client) VALUES (%s,%s)
+        """, (command.request, broker.client_id(command)))
     return group
 
 
@@ -238,13 +245,6 @@ def _consistent(old, new):
         return False
     return ((not old.fee or new.fee is None or new.fee >= old.fee)
             and (not old.filled or new.filled is None or new.filled >= old.filled))
-
-
-def _slipped(command, delivery, observation):
-    if not observation.quantity:
-        return False
-    direction = 1 if command.side == "buy" else -1
-    return direction * (observation.price - delivery.quote) * 10000 > delivery.quote * delivery.slippage_bps
 
 
 def _record(db, command, observation):
@@ -270,10 +270,6 @@ def _record(db, command, observation):
     """, (observation.broker, Jsonb(observation.model_dump(mode="json")), command.request))
     if receipt and old != event:
         journal._save(db, command, event, None)
-    if _slipped(command, delivery, observation):
-        if delivery.seen != observation:
-            _incident(db, delivery, "slippage", incoming=observation)
-        return "slippage"
     return receipt.outcome if receipt else "unknown"
 
 
@@ -299,25 +295,27 @@ def run(db, binding, plan: Plan, evidence: Evidence, now, adapter, *, recovery=N
     """Return committed identities, never a claim that the stage filled. No resumed submissions."""
     _check_adapter(binding, adapter)
     with _locked(db, binding, fixture=True, sending=True) as ledger:
-        group = _claim(ledger, binding, plan, evidence, now, recovery, adapter.slippage_bps)
+        group = _claim(ledger, binding, plan, evidence, now, recovery)
     for command in group:
-        try:
-            existing = adapter._read(command, "GET")
-        except broker.Malformed as exc:
-            with _locked(db, binding, fixture=True) as ledger:
+        with _locked(db, binding, fixture=True, sending=True, probe=True) as ledger:
+            try:
+                existing = adapter._read(command, "GET")
+            except broker.Malformed as exc:
+                _gate(db, binding)
                 _incident(ledger, _delivery(ledger, command), "invalid_order", raw=exc.digest)
-            break
-        except ValueError:
-            break
-        with _locked(db, binding, fixture=True, sending=True) as ledger:
+                break
+            except ValueError:
+                break
+            halt = _gate(db, binding)
             if existing is not None:
                 _incident(ledger, _delivery(ledger, command), "unexpected_order", incoming=existing)
                 break
+            _require(halt is None)
             if not _ready(plan, evidence, now, command, adapter):
                 break
             _require(_delivery(ledger, command).attempted is False)
             _require(ledger.execute("""
-                UPDATE roth_execution.delivery SET attempted=true WHERE request=%s AND NOT attempted
+                UPDATE roth_execution.delivery SET attempted=true WHERE request=%s AND NOT attempted AND NOT retired
             """, (command.request,)).rowcount == 1)
         # The possible-delivery marker is now durable, including across a lost commit response.
         with _locked(db, binding, fixture=True, sending=True) as ledger:
@@ -336,8 +334,9 @@ def recover(db, binding, intent, adapter):
     _check_adapter(binding, adapter)
     with _locked(db, binding, fixture=True) as ledger:
         journal._original(ledger, intent)
-        if not _delivery(ledger, intent).attempted:
-            return "ready"
+        row = _delivery(ledger, intent)
+        if not row.attempted:
+            return "retired" if row.retired else "ready"
         return _result(ledger, intent, adapter, "GET")
 
 
@@ -373,31 +372,90 @@ def cancel(db, binding, intent, adapter):
     return "unknown"
 
 
-def _proof(plan, stage, cash, holdings):
+def _proof(plan, stage, cash, holdings, retired=()):
     data = dict(plan=fingerprint(plan), stage=stage, cash=str(fixed(cash, 2)),
+                retired=[c.request for c in retired],
                 positions=sorted((str(asset), symbol, str(fixed(qty, 9)))
                                  for (asset, symbol), qty in holdings.items()))
     return sha256(canonical_json(data)).hexdigest()
 
 
+def _suffix(db, plan, commands, receipts, *, recorded):
+    """Recheck the original ordered group. No broker outcome is inferred for a skipped command."""
+    _require(db.execute("""
+        SELECT max(opening) FROM roth_execution.openings
+    """).fetchone() == (plan.opening,))
+    _require(db.execute("SELECT halt IS NOT NULL FROM roth_execution.gate").fetchone() == (True,))
+    untouched = []
+    can_send = True
+    for command in commands:
+        row = _delivery(db, command)
+        result = receipts[command]
+        if not row.attempted:
+            _require(row.retired == recorded and not row.cancel and row.seen is None
+                     and result == ("unknown", None, None, None, None, None))
+            untouched.append(command)
+            continue
+        _require(can_send and not untouched and not row.retired and row.seen and row.seen.terminal)
+        receipt = row.seen.receipt(command)
+        _require(receipt and (receipt.outcome == "filled" or receipt.quantity is None))
+        _, issued = journal._original(db, command)
+        _require(result == journal._receipt(command, issued, receipt.outcome, receipt.broker,
+                                            receipt.quantity, receipt.gross, receipt.fee, receipt.filled, None))
+        can_send = receipt.outcome == "filled"
+    _require(untouched)
+    return tuple(untouched)
+
+
+def _matches(plan, receipts, issued, cash, holdings, open_orders, retired):
+    actual = {c: result for c, result in receipts.items() if c not in retired}
+    expected, balances, _, _ = journal._inventory(plan, actual, issued)
+    _require(type(holdings) is dict and type(open_orders) is tuple)
+    return (not open_orders and balances.keys() == holdings.keys() and expected == fixed(cash, 2)
+            and all(fixed(holdings[key], 9) == value for key, value in balances.items()))
+
+
+def _confirm(db, plan, stage, cash, holdings, retired):
+    proof = _proof(plan, stage, cash, holdings, retired)
+    db.execute("""
+        INSERT INTO roth_execution.confirmed VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING
+    """, (plan.account, plan.opening, stage, proof))
+    _require(db.execute("""
+        SELECT proof FROM roth_execution.confirmed WHERE account=%s AND opening=%s AND stage=%s
+    """, (plan.account, plan.opening, stage)).fetchone() == (proof,))
+
+
+def retire_unsent(db, binding, plan, *, cash: Decimal, holdings: dict, open_orders: tuple) -> tuple[Intent, ...]:
+    """Close an untouched suffix on a stopped fixture only. Preserve UNKNOWN and the stop."""
+    with _locked(db, binding, fixture=True) as ledger:
+        _require(db.execute("SELECT pg_try_advisory_xact_lock(515,1)").fetchone() == (True,))
+        _require(not db.execute("SELECT 1 FROM roth_execution.incidents LIMIT 1").fetchone())
+        stage, commands, receipts, issued = _opening(ledger, binding, plan)
+        retired = _suffix(ledger, plan, commands, receipts, recorded=False)
+        _require(_matches(plan, receipts, issued, cash, holdings, open_orders, retired))
+        _require(db.execute("""
+            UPDATE roth_execution.delivery SET retired=true
+            WHERE request=ANY(%s) AND NOT attempted AND NOT retired AND seen IS NULL AND NOT cancel
+        """, ([c.request for c in retired],)).rowcount == len(retired))
+        _confirm(ledger, plan, stage, cash, holdings, retired)
+        return retired
+
+
 def confirm(db, binding, plan, *, cash: Decimal, holdings: dict, open_orders: tuple = ()):
     with _locked(db, binding, fixture=True) as ledger:
         stage, commands, receipts, issued = _opening(ledger, binding, plan)
-        if any(r[0] in ("unknown", "partial") for r in receipts.values()):
+        retired = ()
+        if db.execute("""
+            SELECT 1 FROM roth_execution.delivery JOIN roth_execution.intents USING (request)
+            WHERE opening=%s AND retired LIMIT 1
+        """, (plan.opening,)).fetchone():
+            retired = _suffix(ledger, plan, commands, receipts, recorded=True)
+        elif any(r[0] in ("unknown", "partial") for r in receipts.values()):
             return False
-        expected, balances, _, _ = journal._inventory(plan, receipts, issued)
-        _require(type(holdings) is dict and type(open_orders) is tuple)
-        if (open_orders or balances.keys() != holdings.keys() or expected != fixed(cash, 2)
-                or any(fixed(holdings[key], 9) != value for key, value in balances.items())):
+        if not _matches(plan, receipts, issued, cash, holdings, open_orders, retired):
             _stop(db, "inventory")
             return False
-        proof = _proof(plan, stage, cash, holdings)
-        ledger.execute("""
-            INSERT INTO roth_execution.confirmed VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING
-        """, (binding.account, plan.opening, stage, proof))
-        _require(ledger.execute("""
-            SELECT proof FROM roth_execution.confirmed WHERE account=%s AND opening=%s AND stage=%s
-        """, (binding.account, plan.opening, stage)).fetchone() == (proof,))
+        _confirm(ledger, plan, stage, cash, holdings, retired)
         return True
 
 

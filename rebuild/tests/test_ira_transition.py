@@ -103,3 +103,11 @@ def test_no_implicit_cap_liquidation_or_stale_shared():
         plan(inventory(), cap="100.001")
     with pytest.raises(ValueError):
         t.prepare(dict(model(), blocked=True), inventory(), account=ACCOUNT, cap=D(1000))
+
+
+def test_all_lines_pin_exact_raw_close_by_asset_including_exits_and_bill():
+    p = plan(inventory(".375", OWNED + [BILL], 9000))
+    by_id = {UUID(v["asset_id"]): (v["symbol"], D(v["raw_close"])) for v in model()["marks"].values()}
+    assert {line.asset: (line.symbol, line.raw_close) for line in p.lines} == by_id
+    first = plan(inventory())
+    assert all(line.raw_close == by_id[line.asset][1] for line in first.lines)

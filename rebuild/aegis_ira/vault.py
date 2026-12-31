@@ -14,7 +14,7 @@ from .guard import Digest, Record
 from .guard_journal import Stage
 
 
-MAGIC = b"AEGIS-ROTH/1\n"
+MAGIC = b"AEGIS-ROTH/2\n"
 LIMIT = 32 << 20
 
 
@@ -69,8 +69,8 @@ def _continues(image, old):
     deliveries = {item.request: item for item in image.delivery}
     for row in old.delivery:
         current = deliveries.get(row.request)
-        require(current and (current.client, current.quote, current.slippage_bps) ==
-                (row.client, row.quote, row.slippage_bps)
+        require(current and current.client == row.client
+                and (not row.retired or current == row)
                 and (not row.attempted or current.attempted)
                 and (not row.cancel or current.cancel)
                 and (row.seen is None or current.seen is not None and execution._consistent(row.seen, current.seen)))

@@ -23,22 +23,22 @@ def formation(model):
     plan = transition.prepare(model, inv, account=account, cap=D("1000000"))
     start, _ = guard.opening_window(plan.close, plan.opening)
     observed = start + timedelta(minutes=1)
-    prices = {mark["symbol"]: D(mark["raw_close"]) for mark in model["marks"].values()}
-    quotes = tuple(guard.Quote(asset=line.asset, symbol=line.symbol, observed=observed, position=D(0),
-                               price=prices[line.symbol], eligible_fractional_us_equity=True) for line in plan.lines)
+    inventory = tuple(guard.Holding(asset=line.asset, symbol=line.symbol, observed=observed, position=D(0),
+                                    eligible_fractional_us_equity=True) for line in plan.lines)
     evidence = guard.Evidence(account=account, plan_hash=guard.fingerprint(plan), approved_cap=plan.capital,
                               lineage=plan.lineage, restored_lineage=plan.lineage, observed=observed,
                               market_open=True, held=True, trading=False, incident=False, independent_close=True,
                               roth_active_unrestricted_usd=True, fractional=True, multiplier=1, max_multiplier=1,
                               exclusive=True, reconciled=True, open_orders=0, pending_transfer=False,
-                              commitments=D(0), cash=cash, power=cash, settled=cash, quotes=quotes, sales=())
+                              commitments=D(0), cash=cash, power=cash, settled=cash, inventory=inventory, sales=())
     mandate = execution.Binding(account=account, first=plan.opening, capital=plan.capital, mandate="d" * 64)
     market = vault.Market(close=plan.close, lineage=plan.lineage, shared_sha256=model["shared_sha256"])
     return plan, evidence, mandate, market
 
 
 class _Peer:
-    def __init__(self, evidence, interrupt):
+    def __init__(self, plan, evidence, interrupt):
+        self.lines = {line.symbol: line for line in plan.lines}
         self.reading = evidence
         self.interrupt = interrupt
         self.posted = {}
@@ -55,16 +55,19 @@ class _Peer:
         raw = json.loads(body)
         key = raw["client_order_id"]
         require(raw["side"] == "buy" and key not in self.posted)
-        quote, = (q for q in self.reading.quotes if q.symbol == raw["symbol"])
+        line = self.lines[raw["symbol"]]
+        # Force unequal opening and closing prices without accessing a feed.
+        price = line.raw_close * (D("1.05") if self.posts % 2 else D(".95"))
         principal = D(raw["notional"])
-        quantity = (principal / quote.price).quantize(D(".000000001"))
-        require(quantity > 0 and (quantity * quote.price).quantize(D(".01")) == principal)
-        self.positions[quote.asset, quote.symbol] = quantity
+        require("qty" not in raw and principal == line.buy - D("1.00"))
+        quantity = (principal / price).quantize(D(".000000001"))
+        require(quantity > 0 and (quantity * price).quantize(D(".01")) == principal)
+        self.positions[line.asset, line.symbol] = quantity
         self.cash -= principal
         require(self.cash >= 0)
-        row = dict(raw, id=str(UUID(int=10001 + self.posts)), asset_id=str(quote.asset),
+        row = dict(raw, id=str(UUID(int=10001 + self.posts)), asset_id=str(line.asset),
                    asset_class="us_equity", order_class="simple", status="filled",
-                   filled_qty=format(quantity, "f"), filled_avg_price=format(quote.price, "f"),
+                   filled_qty=format(quantity, "f"), filled_avg_price=format(price, "f"),
                    filled_at=self.reading.observed.isoformat())
         self.posted[key] = 200, canonical_json(row)
         if self.interrupt:
@@ -93,7 +96,7 @@ def exercise(model, writer, target, interrupted, replay):
     require(guard.evaluate(plan, e, now + timedelta(seconds=3)).stage == "hold")
     for db in (writer, target, interrupted, replay):
         execution.initialize(db, binding)
-    peer = _Peer(e, False)
+    peer = _Peer(plan, e, False)
     adapter = broker.synthetic(binding.account, peer.transport)
     group = execution.run(writer, binding, plan, e, now, adapter)
     require(group and len(group) == peer.posts == len(plan.lines)
@@ -112,7 +115,7 @@ def exercise(model, writer, target, interrupted, replay):
     _refuses(lambda: execution.halt(target, binding))
     # Lose the acknowledgement after the first effect. Preserve UNKNOWN on
     # restore, and resolve it under the original writer's stop by GET alone.
-    lost = _Peer(e, True)
+    lost = _Peer(plan, e, True)
     wire = broker.synthetic(binding.account, lost.transport)
     commands = execution.run(interrupted, binding, plan, e, now, wire)
     require(commands == group and lost.posts == 1 and execution.status(interrupted, binding, group[0]) == "unknown")
@@ -121,10 +124,20 @@ def exercise(model, writer, target, interrupted, replay):
     pending = vault.seal(interrupted, binding, market)
     vault.recover(replay, binding, market, *pending)
     require(execution.status(replay, binding, group[0]) == "unknown")
+    def retire():
+        return execution.retire_unsent(interrupted, binding, plan, cash=lost.cash,
+                                       holdings=lost.positions, open_orders=())
+
+    _refuses(retire)
     require(execution.recover(interrupted, binding, group[0], wire) == "filled" and lost.posts == 1)
+    if len(group) > 1:
+        require(retire() == group[1:])
+        require(all(execution.status(interrupted, binding, x) == "retired" for x in group[1:]))
+    else:
+        _refuses(retire)
     _refuses(lambda: execution.run(interrupted, binding, plan, e, now, wire))
     require(lost.posts == 1)
-    return dict(held=True, trading=False, scenarios=len(failures) + 12)
+    return dict(held=True, trading=False, scenarios=len(failures) + 14)
 
 
 def drill(model, root, binaries):

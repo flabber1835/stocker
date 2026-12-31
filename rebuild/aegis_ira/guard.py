@@ -47,6 +47,8 @@ class Asset(Record):
 
 
 class Line(Asset):
+    raw_close: Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9, allow_inf_nan=False),
+                         AfterValidator(lambda value: fixed(value, 9))]
     start: Shares
     sell: Shares
     buy: Money  # Gross, including headroom. No sell and repurchase of one asset.
@@ -72,9 +74,10 @@ class Plan(Record):
         return tuple(sorted(lines, key=lambda line: (line.symbol == BILL, line.symbol, line.asset)))
 
 
-class Quote(Asset):
+class Holding(Asset):
+    """Fresh account snapshot. All valuation comes from the pinned plan."""
+
     observed: datetime
-    price: Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9, allow_inf_nan=False)]
     position: Shares
     eligible_fractional_us_equity: bool
 
@@ -112,7 +115,7 @@ class Evidence(Record):
     cash: Money
     power: Money
     settled: Money | None
-    quotes: Annotated[tuple[Quote, ...], Field(min_length=1, max_length=41)]
+    inventory: Annotated[tuple[Holding, ...], Field(min_length=1, max_length=41)]
     sales: Annotated[tuple[Sale, ...], Field(max_length=21)]
 
 
@@ -134,7 +137,7 @@ def _require(condition, reason):
 
 def fingerprint(plan: Plan) -> str:
     data = canonical_json(Plan.model_validate(plan).model_dump(mode="json"))
-    return sha256(b"held-roth-5.7\0" + data).hexdigest()
+    return sha256(b"held-roth-5.15-prior-close-v1\0" + data).hexdigest()
 
 
 def _utc(stamp):
@@ -151,7 +154,7 @@ def opening_window(close, session):
 def _window(plan, evidence, now):
     begin, end = opening_window(plan.close, plan.opening)
     _require(evidence.market_open and _utc(now) and begin <= now < end, "window")
-    for stamp in (evidence.observed, *(q.observed for q in evidence.quotes)):
+    for stamp in (evidence.observed, *(q.observed for q in evidence.inventory)):
         _require(_utc(stamp) and begin <= stamp <= now and now - stamp <= timedelta(seconds=2), "stale")
     return begin
 
@@ -169,9 +172,9 @@ def _preflight(plan, e):
 
 
 def _inventory(plan, e, begin):
-    quotes = {q.asset: q for q in e.quotes}
+    inventory = {q.asset: q for q in e.inventory}
     _require(len(set(line.asset for line in plan.lines)) == len({line.symbol for line in plan.lines})
-             == len(plan.lines) == len(quotes) == len(e.quotes), "asset")
+             == len(plan.lines) == len(inventory) == len(e.inventory), "asset")
     completed = {s.asset: s for s in e.sales}
     wanted = {line.asset for line in plan.lines if line.sell}
     _require(len({s.broker for s in e.sales}) == len(completed) == len(e.sales)
@@ -182,11 +185,11 @@ def _inventory(plan, e, begin):
         net += s.gross - s.fee
     if completed:
         last = max(s.filled for s in e.sales)
-        _require(all(q.observed >= last for q in e.quotes), "sales")
+        _require(all(q.observed >= last for q in e.inventory), "sales")
     marked = {True: ZERO, False: ZERO}
     prior = remaining = 0
     for line in plan.lines:
-        q = quotes.get(line.asset)
+        q = inventory.get(line.asset)
         _require(q and q.asset.int and q.eligible_fractional_us_equity and valid_paper_symbol(line.symbol)
                  and q.symbol == line.symbol, "asset")
         _require(q.observed <= e.observed, "stale")
@@ -198,7 +201,7 @@ def _inventory(plan, e, begin):
         core = line.symbol != BILL
         prior += int(core and line.start > 0)
         remaining += int(core and (left > 0 or line.buy > 0))
-        marked[core] += left * q.price
+        marked[core] += left * line.raw_close
     _require(prior <= 20 and remaining <= 20, "slots")
     return marked, net, bool(wanted and not completed)
 
@@ -232,17 +235,17 @@ def _group(plan, e, marked, net, selling):
     buys = {line.symbol: line.buy for line in plan.lines if line.buy}
     if not buys:
         return "sell" if selling else "idle"
-    # Pre-sale marks affect the exposure check only. They never fund a purchase.
-    value = sum(q.position * q.price for q in e.quotes) + e.cash - e.commitments
+    # Retained marks are the same on both sides of a sale. Replace only the
+    # exited quantity with actual net cash once the sale has posted.
+    exits = sum((line.sell * line.raw_close for line in plan.lines), ZERO) if selling else ZERO
+    value = sum(marked.values()) + exits + e.cash - e.commitments
     check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
     if selling:
         # This is an optimistic feasibility veto, never purchasing power.
         # For settled-only plans the entire basket must fit without any sale.
         upper = min(e.cash, e.power, e.settled) - e.commitments
         if plan.reuse_posted:
-            marks = {q.asset: q.price for q in e.quotes}
-            upper += sum(line.sell * marks[line.asset] for line in plan.lines).quantize(
-                Decimal("0.01"), rounding=ROUND_FLOOR)
+            upper += exits.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
         _require(sum(buys.values()) + rc1_posted.rounding_buffer(buys, upper) <= upper, "funding")
         return "sell"
     available = e.settled + (net if plan.reuse_posted else ZERO)
