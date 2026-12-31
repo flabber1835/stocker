@@ -66,6 +66,8 @@ class Plan(Record):
     power: Money
     settled: Money
     reuse_posted: bool
+    # Historical fixed-cap archives have no pinned commitments field.
+    commitments: Money | None = Field(default=None, exclude_if=lambda value: value is None)
     lines: Annotated[tuple[Line, ...], Field(min_length=1, max_length=41)]
 
     @field_validator("lines")
@@ -168,6 +170,7 @@ def _preflight(plan, e):
              "restriction")
     _require(e.exclusive and e.reconciled and not e.open_orders, "reconcile")
     _require(not e.pending_transfer and e.commitments is not None and e.settled is not None
+             and (plan.commitments is None or plan.commitments == e.commitments)
              and plan.settled <= plan.cash and abs(plan.cash - plan.power) <= 1, "funds")
 
 

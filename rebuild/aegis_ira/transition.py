@@ -50,11 +50,16 @@ def bound(db, binding: execution.Binding, model: dict, inventory: Inventory) -> 
         require(inventory.previous_exposure is None and str(binding.first) == model["next"])
     else:
         require(previous.opening == inventory.as_of and previous.exposure == inventory.previous_exposure)
-    return _allocate(model, inventory, account=binding.account, cap=binding.capital,
-                     reuse_posted=binding.reuse_posted)
+    plan = _allocate(model, inventory, account=binding.account, cap=binding.capital,
+                     reuse_posted=binding.reuse_posted, compound=binding.compound)
+    if binding.compound:
+        from . import capital
+
+        capital.verify(binding, plan)
+    return plan
 
 
-def _allocate(model, inventory, *, account, cap, reuse_posted):
+def _allocate(model, inventory, *, account, cap, reuse_posted, compound=False):
     """Pin the accepted close to every line. Recheck inventory and posted funds separately."""
     with localcontext() as ctx:
         ctx.prec = 64
@@ -64,7 +69,7 @@ def _allocate(model, inventory, *, account, cap, reuse_posted):
         require(account == inv.account and account.int and inv.reconciled and cap > 0
                 and inv.as_of == book.session and inv.settled <= inv.cash
                 and inv.commitments <= min(inv.settled, inv.power)
-                and abs(inv.cash - inv.power) <= 1 and type(reuse_posted) is bool)
+                and abs(inv.cash - inv.power) <= 1 and type(reuse_posted) is bool and type(compound) is bool)
         marks = {sid: Mark.model_validate_json(canonical_json(m))
                  for sid, m in model["marks"].items()}
         balances = {}
@@ -82,9 +87,18 @@ def _allocate(model, inventory, *, account, cap, reuse_posted):
             require(balances.keys() == owned | ({BILL} if prior < 1 else set()))
 
         value = sum((q * prices[s] for s, q in balances.items()), ZERO)
-        # Cap unallocated funds first. Never turn an out-of-scope withdrawal
-        # or an over-cap existing portfolio into a discretionary sale.
-        available = min(cap - value, inv.cash - inv.commitments)
+        available = inv.cash - inv.commitments
+        if compound:
+            if prior is None:
+                require(cap == inv.cash == inv.power == inv.settled and not inv.commitments)
+            else:
+                from . import capital
+
+                # A sub-cent mark may round the stored ceiling up. Never spend that difference.
+                cap = capital.ceiling(value, inv.cash, inv.commitments)
+        else:
+            # A fixed cap cannot force the sale of an appreciated holding.
+            available = min(cap - value, available)
         require(available >= 0)
         allocation = sizing._allocate(book, nav, exposure, cash=available, balances=balances,
                                       quotes=prices, resize=prior != exposure, carry={}, max_episodes=True)
@@ -102,4 +116,5 @@ def _allocate(model, inventory, *, account, cap, reuse_posted):
         return guard.Plan(account=account, close=book.session, opening=date.fromisoformat(model["next"]),
                           lineage=model["lineage"], capital=cap, exposure=exposure,
                           cash=inv.cash, power=inv.power, settled=inv.settled,
+                          commitments=inv.commitments if compound else None,
                           reuse_posted=reuse_posted, lines=tuple(lines))

@@ -42,6 +42,11 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history",
     "tests.test_aegis_archive_days::test_day[True]",
     "tests.test_aegis_preserve_epoch::test_preserve",
+    "tests.test_ira_capital::test_preserve",
+    "tests.test_ira_dispatch::test_preserve",
+    "tests.test_ira_checkpoint::test_preserve",
+    "tests.test_ira_inventory::test_preserve",
+    "tests.test_ira_mandate::test_preserve",
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
@@ -91,6 +96,8 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
                    "aegis_ops/ops_entry.py", "aegis_ira/evidence.py", "aegis_ira/broker.py", "aegis_ira/execution.py",
                    "aegis_ira/execution_recovery.py", "aegis_ira/vault.py", "aegis_ira/transition.py",
                    "aegis_ira/qualification.py",
+                   "aegis_ira/dispatch.py", "aegis_ira/capital.py", "aegis_ira/inventory.py",
+                   "aegis_ira/checkpoint.py",
                    "aegis_backup/archive.py", "aegis_backup/portable.py", "aegis_backup/publish.py",
                    "tools/aegis_preserve_epoch.py"):
         for broken in ({}, {source: dict(executed_lines=[])}):

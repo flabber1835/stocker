@@ -22,7 +22,7 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
 
 function head(key) {
   return `<!doctype html>
-<html lang="en" data-corona="58" data-reels="515"><head><meta charset="utf-8">
+<html lang="en" data-corona="58" data-reels="519"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#020309">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -77,10 +77,11 @@ function details({lines, pending, result}) {
 </details>`
 }
 
-const door = `<button type="button" class="rx-door" aria-label="Click to enter, reveal the session result" data-view="door">
+const door = `<button type="button" class="rx-door" aria-label="Click to enter the slot machine" data-view="door">
   <span class="rx-entry"><span class="cp-logo">${logo}</span><span class="rx-hint">Click to enter</span></span>
   <span class="rx-machine" hidden>
     <span class="rx-case" aria-hidden="true"><span class="rx-strips"></span></span>
+    <span class="rx-start rx-hint" hidden>Click to start</span>
     <span class="rx-result-info"><span class="rx-timing"></span>
       <span class="rx-return" hidden>Click to return</span></span>
   </span>
@@ -106,7 +107,7 @@ function mount(data, artTools, wire) {
   const initial = stamp()
   initial.wall -= initial.tick
   initial.tick = 0
-  let since = initial, valid = false, active = null
+  let since = initial, valid = false, active = null, away = false, pageHidden = false
   let poll, expiry, timer, frame, holdings, paint, previous = -100, portrait = ""
   const fresh = () => valid && !document.hidden && age(since) < data.ttl
   const reels = wire(within, motion, () => fresh() && data.result && { ...data.result, date: data.sessionDate }, fresh)
@@ -121,9 +122,16 @@ function mount(data, artTools, wire) {
     reels.suspend()
   }
   function leave() {
+    if (away) return
+    away = true
     clearTimeout(poll)
     active?.abort()
     active = null
+    // Clear the view before a cached page or app switcher can retain a result.
+    reels()
+    holdings?.update([])
+    portrait = ""
+    within(".rx-details").open = false
     hide()
   }
   function tick() {
@@ -168,7 +176,7 @@ function mount(data, artTools, wire) {
     screen.dataset.model = data.model ? "ready" : "missing"
     within(".cp-screen .rx-signal").setAttribute("aria-label", data.overdue ? "Status stale" : "Automatic trading suspended")
     within(".rx-phase").textContent = data.bell === null ? "Market clock unavailable" :
-      data.open ? "Market closes in" : "Market opens in"
+      data.open ? "Casino closes in" : "Casino opens in"
     within(".rx-note").textContent = data.overdue ? "Market data overdue" : "Model holdings unavailable"
   }
   function apply(next, start) {
@@ -221,7 +229,7 @@ function mount(data, artTools, wire) {
     }
   }
   async function refresh() {
-    if (active || document.hidden) return
+    if (active || document.hidden || away) return
     const request = new AbortController()
     active = request
     const start = stamp()
@@ -243,9 +251,20 @@ function mount(data, artTools, wire) {
       }
     }
   }
-  addEventListener("pagehide", leave)
-  addEventListener("pageshow", event => { if (event.persisted) refresh() })
-  document.addEventListener("visibilitychange", () => document.hidden ? leave() : refresh())
+  function wake() {
+    if (document.hidden || (!away && valid)) return
+    if (away) globalThis.scrollTo?.(0, 0)
+    away = false
+    return refresh()
+  }
+  addEventListener("pagehide", () => { pageHidden = true; leave() })
+  addEventListener("pageshow", event => {
+    // Visibility can return before pageshow. Also handle a standalone cache restoration.
+    if (event.persisted && !pageHidden) leave()
+    pageHidden = false
+    if (event.persisted) return wake()
+  })
+  document.addEventListener("visibilitychange", () => document.hidden ? leave() : wake())
   motion.addEventListener?.("change", () => {
     cancelAnimationFrame(frame)
     if (paint && fresh()) draw(performance.now())
@@ -276,7 +295,7 @@ export function renderFace(input) {
   return head(key) + `<main hidden>
 <section class="cp-screen" data-state="${overdue ? "stale" : "suspended"}" data-model="${model ? "ready" : "missing"}">
 <div class="rx-signal" role="img" aria-label="${overdue ? "Status stale" : "Automatic trading suspended"}"></div>
-<div class="rx-clock"><span class="rx-phase">${bell ? (bell.open ? "Market closes in" : "Market opens in") : "Market clock unavailable"}</span>
+<div class="rx-clock"><span class="rx-phase">${bell ? (bell.open ? "Casino closes in" : "Casino opens in") : "Market clock unavailable"}</span>
 <time role="timer" aria-live="off" class="rx-remaining"></time></div>
 <canvas class="cp-sky" width="540" height="1170" aria-hidden="true"></canvas>
 ${door}

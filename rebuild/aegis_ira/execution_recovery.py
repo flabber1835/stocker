@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 from stocker_batch.postgres import canonical_json
 
 from . import execution as ex, guard_journal as journal, guard_recovery as replay
-from .guard import Digest, Record
+from .guard import Digest, Record, opening_window
 from .guard_journal import _require
 
 
@@ -66,6 +66,7 @@ def _deliveries(db, binding, image, halted):
     required = set()
     commands_by_request = {}
     last = None
+    observed = None
     for event in (image.history if image else ()):
         if not isinstance(event, journal.Stage):
             continue
@@ -74,16 +75,37 @@ def _deliveries(db, binding, image, halted):
         if last is None:
             _require(plan.opening == binding.first)
         elif last[0] != plan.opening:
+            if binding.compound:
+                _require(last[0] == plan.close and last[1] != "rotation"
+                         and all(r[0] == "filled" for r in stages[last[0]][3].values()))
             required.add(last)
+        elif binding.compound:
+            _require(last[1] == "buy" and event.evidence.sales)
+            required.add((plan.opening, "rotation"))
         stage, commands, receipts, issued = ex._opening(db, binding, plan)
         last = plan.opening, stage
         stages[plan.opening] = plan, stage, commands, receipts, issued
         group = [c for c in commands if c.request in event.requests]
         _require(tuple(c.request for c in group) == event.requests)
         can_send = True
+        ex._after_observation(observed, event.evidence, event.issued)
+        earliest = event.issued
+        _, end = opening_window(plan.close, plan.opening)
         for command in group:
             delivery = ex._delivery(db, command)
             _require(command.request not in seen and (not delivery.attempted or can_send))
+            _require(not binding.compound or not delivery.attempted or delivery.attempted_at is not None)
+            if delivery.attempted_at is not None:
+                _require(delivery.attempted and earliest <= delivery.attempted_at < end
+                         and (delivery.seen_at is None) == (delivery.seen is None))
+                if delivery.seen:
+                    _require(delivery.seen_at >= delivery.attempted_at)
+                    if delivery.seen.filled:
+                        _require(delivery.attempted_at <= delivery.seen.filled <= delivery.seen_at)
+                    earliest = delivery.seen_at
+                    observed = delivery.seen_at
+            else:
+                _require(delivery.seen_at is None)
             _observation(command, delivery, receipts[command], event.issued)
             can_send = receipts[command][0] == "filled"
             seen[command.request] = delivery
@@ -181,10 +203,11 @@ def restore(db, binding, data, digest):
             _require(not row.retired or not row.attempted and not row.cancel and row.seen is None)
             ledger.execute("""
                 INSERT INTO roth_execution.delivery
-                (request,client,attempted,retired,cancel,broker,seen)
-                VALUES (%s,%s,%s,%s,%s,%s,%s)
+                (request,client,attempted,retired,cancel,broker,seen,attempted_at,seen_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
             """, (row.request, row.client, row.attempted, row.retired, row.cancel,
-                  row.seen.broker if row.seen else None, Jsonb(row.seen.model_dump(mode="json")) if row.seen else None))
+                           row.seen.broker if row.seen else None, Jsonb(row.seen.model_dump(mode="json")) if row.seen else None,
+                           row.attempted_at, row.seen_at))
         for row in image.confirmed:
             ledger.execute("INSERT INTO roth_execution.confirmed VALUES (%s,%s,%s,%s)",
                            (binding.account, row.opening, row.stage, row.proof))
