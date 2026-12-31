@@ -24,7 +24,7 @@ class _Confirmation(Record):
 
 
 class _Archive(Record):
-    version: Literal["held-roth-execution/1"] = "held-roth-execution/1"
+    version: Literal["held-roth-execution/2"] = "held-roth-execution/2"
     binding: ex.Binding
     history: replay._Image | None
     halt: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")] | None
@@ -47,11 +47,11 @@ def inspect(data: bytes, digest: str) -> ex.Binding:
     return _parse(data, digest).binding
 
 
-def _observation(command, delivery, previous, issued, halted):
+def _observation(command, delivery, previous, issued):
     if delivery.seen is None:
         _require(not delivery.cancel and previous[0] == "unknown")
         return
-    _require(delivery.attempted and (halted or not ex._slipped(command, delivery, delivery.seen)))
+    _require(delivery.attempted and not delivery.retired)
     receipt = delivery.seen.receipt(command)
     if receipt:
         _require(replay._match(command, issued, receipt) == previous)
@@ -77,16 +77,14 @@ def _deliveries(db, binding, image, halted):
             required.add(last)
         stage, commands, receipts, issued = ex._opening(db, binding, plan)
         last = plan.opening, stage
-        stages[plan.opening] = plan, stage, receipts, issued
-        reference = {q.asset: q.price for q in event.evidence.quotes}
+        stages[plan.opening] = plan, stage, commands, receipts, issued
         group = [c for c in commands if c.request in event.requests]
         _require(tuple(c.request for c in group) == event.requests)
         can_send = True
         for command in group:
             delivery = ex._delivery(db, command)
-            _require(command.request not in seen and delivery.quote == reference[command.asset]
-                     and (not delivery.attempted or can_send))
-            _observation(command, delivery, receipts[command], event.issued, halted)
+            _require(command.request not in seen and (not delivery.attempted or can_send))
+            _observation(command, delivery, receipts[command], event.issued)
             can_send = receipts[command][0] == "filled"
             seen[command.request] = delivery
             commands_by_request[command.request] = command
@@ -95,19 +93,28 @@ def _deliveries(db, binding, image, halted):
                (SELECT count(*) FROM roth_execution.delivery),
                (SELECT count(*) FROM roth_execution.openings)
     """).fetchone() == (len(seen), len(seen), len(stages)))
+    retired = ()
+    skipped = {request for request, row in seen.items() if row.retired}
+    if skipped:
+        plan, _, commands, receipts, _ = stages[last[0]]
+        retired = ex._suffix(db, plan, commands, receipts, recorded=True)
+        _require(skipped == {c.request for c in retired})
+        required.add(last)
     proofs = []
     for day, phase, proof in db.execute("""
         SELECT opening,stage,proof FROM roth_execution.confirmed ORDER BY opening,stage
     """).fetchall():
         _require(day in stages)
-        plan, stage, receipts, issued = stages[day]
+        plan, stage, _, receipts, issued = stages[day]
         if phase == "rotation" and stage == "buy":
             receipts = {c: r for c, r in receipts.items() if c.side == "sell"}
             _require(receipts)
         else:
             _require(phase == stage)
-        cash, positions, _, _ = journal._inventory(plan, receipts, issued)
-        _require(proof == ex._proof(plan, phase, cash, positions))
+        suffix = retired if (day, phase) == last else ()
+        actual = {c: result for c, result in receipts.items() if c not in suffix}
+        cash, positions, _, _ = journal._inventory(plan, actual, issued)
+        _require(proof == ex._proof(plan, phase, cash, positions, suffix))
         proofs.append(_Confirmation(opening=day, stage=phase, proof=proof))
         required.discard((day, phase))
     _require(not required)
@@ -116,7 +123,7 @@ def _deliveries(db, binding, image, halted):
         SELECT request,body::text FROM roth_execution.incidents ORDER BY sequence LIMIT %s
     """, (replay._MAX_EVENTS + 1,)).fetchall():
         event = ex.Incident.model_validate_json(body)
-        _require(halted and event.request == request and request in seen)
+        _require(halted and event.request == request and request in seen and request not in skipped)
         delivery = seen[request]
         if event.previous:
             _require(delivery.seen and ex._consistent(event.previous, delivery.seen))
@@ -126,15 +133,13 @@ def _deliveries(db, binding, image, halted):
         else:
             _require(event.incoming is not None and event.raw_sha256 is None)
             event.incoming.receipt(commands_by_request[request])
-            if event.reason == "slippage":
-                _require(ex._slipped(commands_by_request[request], delivery, event.incoming))
-            elif event.reason == "unexpected_order":
+            if event.reason == "unexpected_order":
                 _require(not delivery.attempted and event.previous is None)
             else:
                 _require(delivery.attempted)
         incidents.append(event)
     by_reason = {i.reason for i in incidents}
-    if halted in ("invalid_order", "conflict", "invalid_fill", "unexpected_order", "slippage"):
+    if halted in ("invalid_order", "conflict", "invalid_fill", "unexpected_order"):
         _require(halted in by_reason)
     return tuple(seen[k] for k in sorted(seen)), tuple(proofs), tuple(incidents)
 
@@ -173,11 +178,12 @@ def restore(db, binding, data, digest):
         else:
             ledger.execute("INSERT INTO roth_execution.fence VALUES (%s,%s)", (binding.account, digest))
         for row in image.delivery:
+            _require(not row.retired or not row.attempted and not row.cancel and row.seen is None)
             ledger.execute("""
                 INSERT INTO roth_execution.delivery
-                (request,client,quote,slippage_bps,attempted,cancel,broker,seen)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-            """, (row.request, row.client, row.quote, row.slippage_bps, row.attempted, row.cancel,
+                (request,client,attempted,retired,cancel,broker,seen)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)
+            """, (row.request, row.client, row.attempted, row.retired, row.cancel,
                   row.seen.broker if row.seen else None, Jsonb(row.seen.model_dump(mode="json")) if row.seen else None))
         for row in image.confirmed:
             ledger.execute("INSERT INTO roth_execution.confirmed VALUES (%s,%s,%s,%s)",

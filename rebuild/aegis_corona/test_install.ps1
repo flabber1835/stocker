@@ -57,6 +57,12 @@ function Test-CoronaIdentity {
     function Invoke-CimMethod($InputObject,$MethodName) { return @{Sid=$InputObject.owner} }
     $ctx.previous=$true
     Reject-Corona { Assert-CoronaListener $ctx $true $child $true }
+    $ctx.pricing=$true
+    Assert-CoronaListener $ctx $true $child $true
+    $ctx.previous=$false
+    Assert-CoronaListener $ctx $true $child $true
+    $ctx.pricing=$false
+    $ctx.previous=$true
     $listener.CommandLine='"'+$node+'" '+(Get-CoronaArguments $boot58 $false $true)
     Assert-CoronaListener $ctx $true $child $true
     $ctx.previous=$false
@@ -95,6 +101,7 @@ function Test-CoronaHealth {
     $body='{"version":1,"observed":'+$row.observed+',"nonce":"'+$row.nonce+'"}'
     function Read-RothRetirementRecord { return $row }
     function Read-CoronaResponse($Origin,$Leaf,$Type) {
+        if ($Leaf -ceq '/' -and $Type -ceq 'application/json') { return $viewTest }
         if ($Leaf -ceq '/') { return $html58 }
         return $body
     }
@@ -112,6 +119,31 @@ function Test-CoronaHealth {
     $row.trading=$null
     Reject-Corona { Confirm-CoronaPage $ctx $true }
     $row.trading=$false
+    $ctx.pricing=$true
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $ctx.previous=$true
+    Confirm-CoronaPage $ctx $true
+    $links515='<link href="/palace-180.png"><link href="/palace-32.png"><link href="/palace.webmanifest">'
+    $html58='<html data-corona="58" data-reels="515">'+$links515
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $ctx.previous=$false
+    $refresh='{"version":515,"ttl":100000,"overdue":false,"pending":true}'
+    $viewTest=$refresh
+    Confirm-CoronaPage $ctx $true
+    $full515=$html58
+    foreach ($link in '/palace-180.png','/palace-32.png','/palace.webmanifest') {
+        $html58=$full515.Replace($link,'')
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+    }
+    $html58=$full515
+    foreach ($viewTest in @($refresh.Replace('515','59'),$refresh.Replace('100000','0'),
+        $refresh.Replace('100000','150001'),$refresh.Replace('false','true'),'<html>')) {
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+    }
+    $viewTest=$refresh
+    $html58='<html data-corona="58" data-reels="515" data-reels="59">'+$links515
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $html58=$full515
     $body+=' '
     Reject-Corona { Confirm-CoronaPage $ctx $true }
 }
@@ -179,8 +211,85 @@ function Test-CoronaSources($Ctx) {
     Confirm-CoronaHost $Ctx $false
 }
 
+function Test-CoronaWelcome {
+    # All input is synthetic. No key generation, DPAPI, real identity or process.
+    $welcome=@{fail='';created=0;reads=0;valid=$false}
+    $projectionArgs=$project.Arguments
+    $dir515="$base58\AegisWelcome"
+    $file515="$dir515\vapid.dpapi"
+    $fake=[byte[]](0..31)
+    $sealed=[byte[]](128..195)
+    function Get-AegisProbeIdentity { return @{Local=$base58;LocalSid=$sid58} }
+    function Assert-AegisProbeIdentity($Identity,$Sid) {
+        Assert-AegisTransport ($Identity.Local -ceq $base58 -and $Sid -ceq $sid58 -and $welcome.fail -ne 'identity')
+    }
+    function New-AegisPrivateDirectory($Path) {
+        Assert-AegisTransport ($Path -ceq $dir515)
+        $null=[IO.Directory]::CreateDirectory($Path)
+    }
+    function Assert-AegisRegular($Path,$Directory) {
+        Assert-AegisTransport ($Path -cin 'C:\Users',$dir515,$file515 -and $Directory -eq ($Path -cne $file515) -and
+            $welcome.fail -cne "link-$Path")
+    }
+    function Assert-AegisPrivate($Path) {
+        Assert-AegisTransport ($Path -cin $dir515,$file515 -and $welcome.fail -cne "acl-$Path")
+    }
+    function New-CoronaWelcomeSeal {
+        if ($welcome.fail -ceq 'create') { throw 'Synthetic key creation failure' }
+        $welcome.created++
+        return ,$sealed
+    }
+    function Unprotect-CoronaWelcomeSeal($Seal) {
+        $welcome.reads++
+        Assert-AegisTransport (($Seal -join ',') -ceq ($sealed -join ',') -and $welcome.fail -cne 'protection')
+        $welcome.buffer=$fake.Clone()
+        if ($welcome.fail -ceq 'size') { $welcome.buffer=[byte[]](0..32) }
+        if ($welcome.fail -ceq 'zero') { $welcome.buffer=[byte[]]::new(32) }
+        return ,$welcome.buffer
+    }
+    function New-CoronaProcess($Info) {
+        $welcome.process=$Info
+        $isWeb=$Info.Arguments -ceq $web.Arguments
+        Expect-Corona ($isWeb -or $Info.Arguments -ceq $projectionArgs)
+        $expected=$isWeb -and $welcome.valid
+        Expect-Corona ($Info.EnvironmentVariables.ContainsKey('AEGIS_WELCOME_KEY') -eq $expected)
+        if ($expected) {
+            Expect-Corona ($Info.EnvironmentVariables['AEGIS_WELCOME_KEY'] -ceq [Convert]::ToBase64String($fake))
+        }
+        if ($welcome.fail -ceq 'start') { throw 'Synthetic launch failure' }
+        return 'started'
+    }
+    foreach ($welcomeFailure in 'identity','create') {
+        $welcome.fail=$welcomeFailure
+        Expect-Corona ((Start-CoronaChild $boot58 $false) -ceq 'started')
+        Expect-Corona (!(Test-Path -LiteralPath $dir515))
+    }
+    $welcome.fail=''
+    $welcome.valid=$true
+    foreach ($pass in 1,2) {
+        Expect-Corona ((Start-CoronaChild $boot58 $false) -ceq 'started')
+        Expect-Corona (!$welcome.process.EnvironmentVariables.ContainsKey('AEGIS_WELCOME_KEY') -and
+            !($welcome.buffer -ne 0) -and $welcome.created -eq 1 -and $welcome.reads -eq $pass)
+        Expect-Corona ((Start-CoronaChild $boot58 $true) -ceq 'started' -and $welcome.reads -eq $pass)
+    }
+    $welcome.fail='start'
+    Reject-Corona { Start-CoronaChild $boot58 $false }
+    Expect-Corona (!$welcome.process.EnvironmentVariables.ContainsKey('AEGIS_WELCOME_KEY'))
+    $welcome.valid=$false
+    foreach ($welcomeFailure in "link-$dir515","link-$file515","acl-$dir515","acl-$file515",'protection','size','zero') {
+        $welcome.fail=$welcomeFailure
+        Expect-Corona ((Start-CoronaChild $boot58 $false) -ceq 'started')
+    }
+    $welcome.fail=''
+    [IO.File]::WriteAllBytes($file515,[byte[]]::new(4097))
+    Expect-Corona ((Start-CoronaChild $boot58 $false) -ceq 'started')
+    [IO.File]::Delete($file515)
+    Expect-Corona ((Start-CoronaChild $boot58 $false) -ceq 'started' -and $welcome.created -eq 1)
+}
+
 $null=New-Item -ItemType Directory -Path $base58
 try {
+    Test-CoronaWelcome
     foreach ($dir in $root58,"$base58\original","$base58\rebuild\aegis_corona","$base58\rebuild\aegis_roth") {
         $null=New-Item -ItemType Directory -Path $dir
     }
@@ -249,7 +358,7 @@ try {
     $ctx58.previous=$true
     $older=[ordered]@{}
     foreach ($key in $pkg58.assets.Keys) { $older[$key]=$pkg58.assets[$key] }
-    $pkg58.assets['revision.txt']=[Text.Encoding]::ASCII.GetBytes('d'*40)
+    $pkg58.assets['revision.txt']=[Text.Encoding]::ASCII.GetBytes('fdfcbaec8467c2f06a731486dbcfddaccf8ec13a')
     $pkg58.assets['run.ps1']=[Text.Encoding]::ASCII.GetBytes('new version')
     Publish-CoronaDirectory $root58 corona-59 $pkg58.assets $sid58
     $state58.fault='health'
@@ -341,10 +450,74 @@ try {
     Invoke-CoronaTransition $ctx58 $null Recover
     Assert-CoronaDispatch $ctx58 $pkg58.new
     Expect-Corona ($state58.running -and !(Test-Path -LiteralPath $journal))
+    # Upgrade only the 19-file 5.9 bundle. Keep both rollback directories
+    # and the two dispatch files intact through failure, recovery and backout.
+    $server515="$base58\rebuild\aegis_corona\server.mjs"
+    [IO.File]::WriteAllText($server515,'new-private-server')
+    $hashes58['rebuild/aegis_corona/server.mjs']=(Get-FileHash -LiteralPath $server515).Hash
+    $extras515=@('palace-32.png','palace-180.png','palace-192.png','palace-512.png',
+        'welcome.mjs','welcome-worker.js','enroll.mjs')
+    foreach ($extra515 in $extras515) {
+        $relative="rebuild/aegis_corona/$extra515"
+        $fixture=Join-Path $base58 $relative
+        [IO.File]::WriteAllBytes($fixture,([byte[]](137,80,78,71,0,255)+[Text.Encoding]::ASCII.GetBytes($extra515)))
+        $hashes58[$relative]=(Get-FileHash -LiteralPath $fixture).Hash
+    }
+    $pins515=$hashes58|ConvertTo-Json|ConvertFrom-Json
+    Reject-Corona { Get-CoronaPayload $base58 $pins515 ('e'*40) }
+    $pkg515=Get-CoronaPayload $base58 $pins515 ('e'*40) -Pricing
+    Expect-Corona ($pkg515.assets.Count -eq 28 -and $pkg515.assets.Contains('server.mjs'))
+    foreach ($extra515 in $extras515) {
+        Expect-Corona ($pkg515.assets.Contains($extra515) -and !$pkg58.assets.Contains($extra515))
+        $fixture=Join-Path $base58 "rebuild/aegis_corona/$extra515"
+        [IO.File]::WriteAllBytes($fixture,[byte[]](137,80,78,71))
+        Reject-Corona { Get-CoronaPayload $base58 $pins515 ('e'*40) -Pricing }
+        [IO.File]::Delete($fixture)
+        Reject-Corona { Get-CoronaPayload $base58 $pins515 ('e'*40) -Pricing }
+        [IO.File]::WriteAllBytes($fixture,$pkg515.assets[$extra515])
+    }
+    [IO.File]::AppendAllText($server515,'mismatch')
+    Reject-Corona { Get-CoronaPayload $base58 $pins515 ('e'*40) -Pricing }
+    $ctx515=$ctx58.Clone()
+    $ctx515.package=$pkg515
+    $ctx515.previous=$true
+    $ctx515.pricing=$true
+    $layout515=Get-CoronaLayout $ctx515
+    Expect-Corona ($layout515.prior -ceq [Text.Encoding]::ASCII.GetString($pkg58.assets['revision.txt']) -and
+        $layout515.stage -ceq 'corona-515' -and $layout515.save -ceq 'corona-59')
+    Reject-Corona { Get-CoronaRecord $ctx515 Rollback prepared }
+    Publish-CoronaDirectory $root58 corona-515 $pkg515.assets $sid58
+    $stops515=$state58.stops
+    [IO.File]::WriteAllBytes("$root58\corona-515\palace-512.png",$pkg515.assets['palace-32.png'])
+    Reject-Corona { Switch-CoronaVersion $ctx515 $pkg58.assets $true }
+    Expect-Corona ($state58.running -and $state58.stops -eq $stops515)
+    [IO.File]::WriteAllBytes("$root58\corona-515\palace-512.png",$pkg515.assets['palace-512.png'])
+    $state58.fault='health'
+    Reject-Corona { Invoke-CoronaTransition $ctx515 $pkg58.assets Upgrade }
+    Expect-Corona ($state58.running -and $ctx515.previous -and !(Test-Path -LiteralPath $journal))
+    Assert-CoronaDirectory "$root58\corona" $pkg58.assets $sid58
+    $state58.fault=''
+    $ctx515.transition='Upgrade'
+    Set-CoronaPhase $ctx515 prepared
+    Stop-CoronaDisplay $ctx515 $true
+    [IO.Directory]::Move("$root58\corona","$root58\corona-59")
+    $ctx515.Remove('transition')
+    Reject-Corona { Invoke-CoronaTransition $ctx58 $older Recover }
+    Invoke-CoronaTransition $ctx515 $pkg58.assets Recover
+    Assert-CoronaDirectory "$root58\corona" $pkg58.assets $sid58
+    Invoke-CoronaTransition $ctx515 $pkg58.assets Upgrade
+    Assert-CoronaDirectory "$root58\corona" $pkg515.assets $sid58
+    Assert-CoronaDirectory "$root58\corona-59" $pkg58.assets $sid58
+    Invoke-CoronaTransition $ctx515 $pkg58.assets Backout
+    Assert-CoronaDirectory "$root58\corona" $pkg58.assets $sid58
+    Assert-CoronaDirectory "$root58\corona-515" $pkg515.assets $sid58
+    Assert-CoronaDirectory "$root58\corona-58" $older $sid58
+    Assert-CoronaDirectory "$root58\corona-rollback" $pkg58.old $sid58
+    Assert-CoronaDispatch $ctx515 $pkg58.new
 } finally {
     $absolute=[IO.Path]::GetFullPath((Resolve-Path -LiteralPath $base58).ProviderPath)
     Expect-Corona ($absolute -ceq $base58 -and [IO.Path]::GetFileName($absolute) -cmatch '\Acorona-[a-f0-9]{32}\z')
     Assert-AegisRegular $absolute $true
     Remove-Item -LiteralPath $absolute -Recurse -Force
 }
-Write-Output 'PASS held display permission boundary, identity, command falsifier, health, staging, interruption and rollback'
+Write-Output 'PASS held display permission boundary, isolated welcome, identity, command falsifier, health, staging, interruption and rollback'

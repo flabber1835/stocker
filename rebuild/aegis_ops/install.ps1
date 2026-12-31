@@ -6,7 +6,10 @@ function Get-RothOpsManifest($Check) {
     foreach ($area in $imports.Keys) {
         foreach ($leaf in $imports[$area]) {
             $source=Join-Path $Check.bases[$area] $leaf
-            if ($area -ceq 'ops') { $source=Join-Path $PSScriptRoot $leaf }
+            if ($area -ceq 'ops') {
+                $stage=if ($Check.ContainsKey('priorStage')) { $Check.priorStage } else { $PSScriptRoot }
+                $source=Join-Path $stage $leaf
+            }
             Assert-AegisRegular $source $false
             Assert-AegisTransport ([IO.FileInfo]::new($source).Length -gt 0)
             $hash=(Get-FileHash -LiteralPath $source).Hash
@@ -18,6 +21,11 @@ function Get-RothOpsManifest($Check) {
     }
     $record=[ordered]@{version=1;build=$Check.build511;sid=$Check.sid;run=$Check.run;reader=$Check.build
         support=$Check.support;engine=$Check.engine;files=$pins}
+    if ($Check.ContainsKey('previous')) {
+        $record.version=2
+        $record.previous=$Check.previous.pin
+        $record.checkpoint=$Check.checkpoint
+    }
     $raw=[Text.Encoding]::ASCII.GetBytes(($record|ConvertTo-Json -Depth 4 -Compress))
     $stream=[IO.MemoryStream]::new($raw)
     try { $pin=Get-AegisHash $stream } finally { $stream.Dispose() }
@@ -34,7 +42,7 @@ function Confirm-RothOpsPackage($Check,$Root) {
 }
 
 function Publish-RothOpsPackage($Check,$Raw) {
-    $qualificationRoot=Join-Path $Check.parent ('AegisMaxRoth511.stage-'+[guid]::NewGuid().ToString('N'))
+    $qualificationRoot=Join-Path $Check.parent ('AegisMaxRoth515.stage-'+[guid]::NewGuid().ToString('N'))
     $root=$Check.bases.ops
     Assert-AegisTransport ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($root)) -ceq $Check.parent -and
         !(Test-Path -LiteralPath $root -ErrorAction Stop))
@@ -70,6 +78,14 @@ function Confirm-RothOpsHost($Check) {
     $Check.run=$reader.run
     Assert-RothReaderPrivate $Check.private $true $Check.sid
     Assert-AegisTransport (!(Test-Path -LiteralPath "$($Check.private)\identity.hold" -ErrorAction Stop))
+    if ($Check.ContainsKey('previous')) {
+        $old=$Check.previous
+        $old.run=$Check.run
+        $old.boot=$Check.boot
+        $null=Get-RothOpsManifest $old
+        Confirm-RothOpsPackage $old $old.bases.ops
+        $Check.checkpoint=Get-RothOpsCheckpoint $old
+    }
     return ,(Get-RothOpsManifest $Check)
 }
 
@@ -104,7 +120,7 @@ function Read-RothOpsStatus($Check,[datetime]$Stamp) {
     $status=Read-RothOpsPrivate $path $Check.sid
     Assert-AegisSplitKeys $status @('version','held','trading','bound','boot','next','generation','observed','stop','session','evidence','drill','archive')
     Assert-RothOpsFlags $status
-    Assert-AegisTransport ($status.stop -is [bool] -and $status.stop -eq (Get-RothOpsStop $Check.bases.ops $Check.sid) -and
+    Assert-AegisTransport ($status.stop -is [bool] -and $status.stop -eq (Get-RothOpsStop $Check.bases.ops $Check.sid $Check.bases.prior) -and
         $status.archive -is [string] -and $status.archive -cin 'missing','verified' -and
         $status.boot -is [long] -and $status.boot -eq $receipt.boot -and
         $status.session -is [string] -and $status.session -ceq $receipt.session -and
@@ -140,8 +156,8 @@ function Confirm-RothOpsTimer($Folder,$Check,$Stamp=$null) {
     Assert-AegisTransport ($job.Enabled -and $job.State -eq 3 -and !$job.GetInstances(0).Count -and
         (!$Stamp -or $Stamp -eq $job.LastRunTime))
     if ($job.LastTaskResult -ne 0) {
-        if ($job.LastTaskResult -is [int] -and ($job.LastTaskResult -eq 511 -or
-            ($job.LastTaskResult -gt 511000 -and $job.LastTaskResult -lt 513000))) { $Check.failure=$job.LastTaskResult }
+        if ($job.LastTaskResult -is [int] -and ($job.LastTaskResult -eq 515 -or
+            ($job.LastTaskResult -gt 515000 -and $job.LastTaskResult -lt 517000))) { $Check.failure=$job.LastTaskResult }
         throw 'Failed task'
     }
     $status=Read-RothOpsStatus $Check $job.LastRunTime
@@ -176,7 +192,7 @@ function Assert-RothOpsRetry($Folder,$Check) {
     Assert-AegisTransport ($original.Enabled -and $original.State -eq 3 -and !$original.GetInstances(0).Count -and
         $original.LastTaskResult -eq 0 -and
         [datetimeoffset]::new($original.LastRunTime.ToUniversalTime()).ToUnixTimeMilliseconds() -gt $marker.restored)
-    $null=Read-RothReaderReceipt $Check session $original.LastRunTime
+    Confirm-RothOpsPrior $Folder $Check
     if (Test-Path -LiteralPath $Check.private511 -ErrorAction Stop) {
         Assert-RothReaderPrivate $Check.private511 $true $Check.sid
         foreach ($entry in Get-ChildItem -LiteralPath $Check.private511 -Force) {
@@ -205,6 +221,9 @@ function Install-RothOpsTask($Scheduler,$Folder,$Check,$Credential) {
     Assert-AegisTransport $old.Enabled
     try {
         Suspend-RothOpsJob $Folder $Check $false
+        $Check.phase='drained checkpoint'
+        $null=Confirm-RothOpsHost $Check
+        Confirm-RothOpsPackage $Check $Check.bases.ops
         $Check.phase='update Session'
         Set-RothOpsJob $Scheduler $Folder $Check $Credential $true
         $Check.phase='enable Session'
@@ -223,77 +242,11 @@ function Install-RothOpsTask($Scheduler,$Folder,$Check,$Credential) {
     } catch {
         $failedPhase=$Check.phase
         $Check.phase="rollback after $failedPhase (review required)"
+        Confirm-RothOpsPackage $Check.previous $Check.previous.bases.ops
+        Sync-RothOpsStop $Check
         Restore-RothOpsJob $Scheduler $Folder $Check $Credential
         $Check.phase="$failedPhase (original Session restored)"
         Write-RothOpsRollback $Check
         throw
-    }
-}
-
-function Invoke-RothOpsInstall($Step511,$Build511,$Build59,$Build55,$Proof54) {
-    Set-StrictMode -Version Latest
-    $ErrorActionPreference='Stop'
-    $check511=@{phase='preflight';failure=0;run='';pin='';boot=0;market='';build=$Build59;support=$Build55;engine=$Proof54
-        build511=$Build511;parent='C:\ProgramData';private='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth59'
-        private511='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth511';service='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55'}
-    try {
-        . "$PSScriptRoot\..\aegis_roth\install.ps1"
-        . "$PSScriptRoot\..\aegis_reader\install.ps1"
-        . "$PSScriptRoot\..\aegis_reader\task.ps1"
-        . "$PSScriptRoot\..\aegis_reader\worker.ps1"
-        . "$PSScriptRoot\task.ps1"
-        . "$PSScriptRoot\worker.ps1"
-        . "$PSScriptRoot\alerts.ps1"
-        Assert-AegisTransport ($Step511 -is [string] -and $Step511 -cin 'Check','Install','Verify','Recover','Stop','Retry' -and
-            $Build511 -is [string] -and $Build511 -cmatch '\A[a-f0-9]{40}\z' -and $Build511 -cnotin $Build59,$Build55)
-        Assert-RothReaderPins $Build59 $Build55 $Proof54 Verify
-        $check511.bases=Get-RothOpsBases
-        $check511.root=$check511.bases.reader
-        $check511.sid=(Get-LocalUser -Name AegisSvc).SID.Value
-        Assert-AegisRegular $check511.parent $true
-        if ($Step511 -ceq 'Stop') { return Set-RothOpsStop $check511.bases.ops $check511.sid }
-        $scheduler511=Get-AegisRecoveryScheduler
-        $folder511=$scheduler511.GetFolder('\')
-        $check511.files=Get-RothReaderSources
-        $raw511=Confirm-RothOpsHost $check511
-        $root511=$check511.bases.ops
-        if ($Step511 -cin 'Check','Install') {
-            $check511.phase='original Session'
-            $old511=Get-RothOpsJob $folder511 $check511 $false
-            Assert-AegisTransport ($old511.Enabled -and !(Test-Path -LiteralPath $root511 -ErrorAction Stop) -and
-                !(Test-Path -LiteralPath $check511.private511 -ErrorAction Stop))
-            if ($Step511 -ceq 'Check') { return [ordered]@{ready=$true;held=$true;trading=$false} }
-        } else {
-            $check511.phase='installed package'
-            Confirm-RothOpsPackage $check511 $root511
-            if ($Step511 -ceq 'Verify') { return Confirm-RothOpsTimer $folder511 $check511 }
-            if ($Step511 -ceq 'Retry') { Assert-RothOpsRetry $folder511 $check511 }
-        }
-        $check511.phase='local service prompt'
-        $account511="$env:COMPUTERNAME\AegisSvc"
-        $cred511=Get-Credential -UserName $account511 -Message 'Existing AegisSvc password for the held read-only Session task. No trading.'
-        try {
-            Assert-AegisTransport ($cred511 -and $cred511.UserName -ieq $account511 -and $cred511.Password.Length -gt 0)
-            $check511.phase='post-prompt verification'
-            $null=Confirm-RothOpsHost $check511
-            if ($Step511 -ceq 'Install') {
-                Assert-AegisTransport (!(Test-Path -LiteralPath $check511.private511 -ErrorAction Stop))
-                Publish-RothOpsPackage $check511 $raw511
-            }
-            $lock511=[IO.File]::Open("$root511\install.lock",'Open','ReadWrite','Read')
-            try {
-                Confirm-RothOpsPackage $check511 $root511
-                if ($Step511 -ceq 'Recover') {
-                    $check511.phase='restore original Session'
-                    Restore-RothOpsJob $scheduler511 $folder511 $check511 $cred511
-                    return [ordered]@{held=$true;trading=$false;original=$true}
-                }
-                if ($Step511 -ceq 'Retry') { New-RothOpsRetry $folder511 $check511 }
-                return Install-RothOpsTask $scheduler511 $folder511 $check511 $cred511
-            } finally { $lock511.Dispose() }
-        } finally { if ($cred511) { $cred511.Password.Dispose() } }
-    } catch {
-        $suffix=if ($check511.failure) { " worker $($check511.failure)" } else { '' }
-        throw "Held operations blocked during $($check511.phase)$suffix"
     }
 }

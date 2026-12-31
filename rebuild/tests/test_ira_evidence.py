@@ -20,11 +20,14 @@ def _ms(text):
 
 class Fixture:
     def __init__(self):
-        self.model = dict(assets=deepcopy(TARGETS), close="2026-12-30", next="2026-12-31",
+        marks = [dict(asset_id=a["id"], symbol=a["symbol"], session="2026-12-30", raw_close="19.240123459")
+                 for a in TARGETS]
+        self.model = dict(assets=deepcopy(TARGETS), close="2026-12-30", next="2026-12-31", marks=marks,
+                          basis="prior-close-v1", lineage="a" * 64, shared_sha256="b" * 64, receipt="c" * 64,
                           deadline=_ms("2026-12-31T21:45:00Z"))
         self.now = _ms("2026-12-31T14:33:00Z")
-        self.trading, self.sip = Wire(), Wire()
-        self.hosts = {"api.alpaca.markets": self.trading, "data.alpaca.markets": self.sip}
+        self.trading = Wire()
+        self.hosts = {"api.alpaca.markets": self.trading}
         self.clock = dict(timestamp="2026-12-31T09:32:59.999999999-05:00", is_open=True,
                           next_open="2027-01-04T09:30:00-05:00", next_close="2026-12-31T16:00:00-05:00")
         self.activities = []
@@ -33,9 +36,6 @@ class Fixture:
         self.first, self.last = self.trading.rows[0], self.trading.rows[7]
         for row in self.first, self.last:
             row.update(account_type="ira", ira_type="roth", pending_reg_taf_fees="0", intraday_adjustments="0")
-        self.quotes = {a["symbol"]: {"bp": 19.24, "ap": 19.25, "bs": 6, "as": 5, "t": "2026-12-31T14:32:59Z"}
-                       for a in TARGETS}
-        self.sip.rows = [{"quotes": self.quotes}]
 
     def connect(self, host, **kwargs):
         if host not in self.hosts:
@@ -61,6 +61,7 @@ def data(monkeypatch, capsys):
         assert wire.opened == wire.closed <= 1
         for method, path, headers in wire.paths:
             assert method == "GET"
+            assert "quotes" not in path and "stocks" not in path
             assert headers == {"APCA-API-KEY-ID": DUMMY["key"], "APCA-API-SECRET-KEY": DUMMY["secret"]}
             assert not any(s in path for s in [ID, NUMBER, *DUMMY.values()])
         for origin, timeout, check, verify in wire.options:
@@ -72,15 +73,17 @@ def test_exact_routes_redaction_typed_private_only_and_no_authority(data):
     report, private = data.inspect()
     assert report == dict(version=1, held=True, trading=False, bound=False, identity=True, roth="broker",
                           assets=2, positions=0, orders=0, activities=0, obligations="clear", funding="observed",
-                          clock="opening", quotes=2, missing=0, issue="none")
+                          clock="opening", marks=2, missing=0, issue="none")
     assert private.account == UUID(ID) and private.power == Decimal("753.199999999999")
     assert private.cash == private.equity == Decimal("753.218")
     assert private.approved_cap is private.settled is None and not private.trading
     assert private.multiplier == private.max_multiplier == 1
     assert private.positions == private.activities == private.orders == ()
-    assert private.quotes[0].bid == Decimal("19.24") and private.quotes[1].asset == UUID(BILL)
+    assert private.marks[0].raw_close == Decimal("19.240123459") and private.marks[1].asset == UUID(BILL)
+    assert private.marks[0].session == private.close != private.opening
+    assert private.lineage == "a" * 64 and private.shared_sha256 == "b" * 64 and private.receipt == "c" * 64
     assert private.is_open and private.broker.utcoffset().total_seconds() == 0
-    for token in (ID, NUMBER, "753.21", EQUITY, BILL, "ABCDEFG", *DUMMY.values()):
+    for token in (ID, NUMBER, "753.21", EQUITY, BILL, "ABCDEFG", "19.240", "b" * 64, *DUMMY.values()):
         assert token not in repr(private) + json.dumps(report)
     paths = [p for _, p, _ in data.trading.paths]
     assert paths[:6] == SNAPSHOT + ["/v2/assets/" + a["id"] for a in TARGETS]
@@ -88,10 +91,6 @@ def test_exact_routes_redaction_typed_private_only_and_no_authority(data):
     activity = urlsplit(paths[6])
     assert activity.path == "/v2/account/activities"
     assert parse_qs(activity.query) == {"page_size": ["100"], "after": ["2026-12-30T20:59:59Z"]}
-    (_, path, _), = data.sip.paths
-    url = urlsplit(path)
-    assert url.path == "/v2/stocks/quotes/latest"
-    assert parse_qs(url.query) == dict(symbols=["ABCDEFG,BIL"], feed=["sip"], currency=["USD"])
 
 
 @pytest.mark.parametrize("change", [
@@ -104,7 +103,7 @@ def test_invalid_input_never_opens_a_socket(data, change):
     data.model.update(change)
     report = data.report()
     assert report["issue"] in ("input", "stale") and report["missing"] == -1
-    assert not data.trading.opened and not data.sip.opened
+    assert not data.trading.opened
 
 
 @pytest.mark.parametrize("index,fields,issue", [
@@ -122,43 +121,42 @@ def test_invalid_before_or_changed_between_snapshots_cannot_confirm_identity(dat
     data.trading.rows[index].update(fields)
     report, proof = data.inspect()
     assert proof is None and report["issue"] == issue and not report["identity"]
-    assert len(data.trading.paths) == index + 1 and not data.sip.opened
+    assert len(data.trading.paths) == index + 1
 
 
 @pytest.mark.parametrize("index", [9, 10])
 def test_changed_position_or_open_order_disqualifies(data, index):
     data.trading.rows[index] = [{"id": EQUITY}]
     report = data.report()
-    assert report["issue"] == "changed" and not report["identity"] and not data.sip.opened
+    assert report["issue"] == "changed" and not report["identity"]
 
 
-@pytest.mark.parametrize("asset", ["BIL", "ABCDEFG"])
+@pytest.mark.parametrize("index", [0, 1])
 @pytest.mark.parametrize("change", [
-    {"ap": 19.24}, {"bp": 20}, {"bp": 0}, {"bp": True}, {"bp": "19.24"}, {"bs": 0}, {"as": -1},
-    {"as": True}, {"t": "2026-12-31T14:32:57.999999Z"}, {"t": "2026-12-31T14:33:00.000001Z"},
-    {"t": "2026-12-31T14:33:00"}, {"t": "bad"},
+    {"asset_id": ID}, {"symbol": "OTHER"}, {"session": "2026-12-29"}, {"session": "2026-12-31"},
+    {"raw_close": "0.00"}, {"raw_close": "-1"}, {"raw_close": True}, {"raw_close": 2.25},
+    {"raw_close": "0.0000000001"}, {"raw_close": "100000000000"}, {"raw_close": "NaN"}, {"ask": "1"},
 ])
-def test_both_sides_and_every_symbol_required_at_the_open(data, asset, change):
-    data.quotes[asset].update(change)
+def test_exact_prior_close_required_before_account_access(data, index, change):
+    data.model["marks"][index].update(change)
     report, sample = data.inspect()
-    assert report["quotes"] == 0 and report["issue"] == "quotes" and sample is None
+    assert report["marks"] == 0 and report["issue"] == "marks" and sample is None
+    assert not data.trading.opened
 
 
-@pytest.mark.parametrize("kind", ["missing", "extra", "pagination", "denied", "redirect", "duplicate"])
-def test_no_sip_substitute_paging_or_partial_quotes(data, kind):
+@pytest.mark.parametrize("kind", ["missing", "extra", "basis", "lineage", "receipt", "shared_sha256", "duplicate"])
+def test_incomplete_or_legacy_inputs_never_fall_back(data, kind):
+    marks = data.model["marks"]
     if kind == "missing":
-        del data.quotes["BIL"]
+        marks.pop()
     elif kind == "extra":
-        data.quotes["EXTRA"] = data.quotes["BIL"]
-    elif kind == "pagination":
-        data.sip.rows[0]["next_page_token"] = "more"
+        marks.append(marks[0])
     elif kind == "duplicate":
-        data.sip.bytes = b'{"quotes":{},"quotes":{}}'
+        marks[1] = marks[0]
     else:
-        data.sip.status = 403 if kind == "denied" else 302
+        data.model[kind] = "0" * 64
     report, sample = data.inspect()
-    assert sample is None and len(data.sip.paths) == 1
-    assert report["issue"] in ("quotes", "response", "transport")
+    assert sample is None and not data.trading.paths and report["issue"] == "marks"
 
 
 @pytest.mark.parametrize("change", [
@@ -166,10 +164,9 @@ def test_no_sip_substitute_paging_or_partial_quotes(data, kind):
     {"next_close": "2026-12-31T18:00:00Z"}, {"timestamp": "2026-12-31T14:32:57.999999Z"},
     {"timestamp": "2026-12-31T14:33:03Z"}, {"timestamp": "2026-12-31T14:33:00"},
 ])
-def test_broker_clock_conflicts_block_before_quote_request(data, change):
+def test_broker_clock_conflicts_block_opening(data, change):
     data.clock.update(change)
     assert data.report()["issue"] == "clock"
-    assert not data.sip.opened
 
 
 @pytest.mark.parametrize("at,window", [
@@ -182,37 +179,38 @@ def test_opening_is_only_a_timing_observation(data, at, window):
     data.clock["timestamp"] = stamp
     if window == "closed":
         data.clock.update(is_open=False, next_close="2027-01-04T21:00:00Z")
-    for q in data.quotes.values():
-        q["t"] = stamp
     report = data.report()
     assert report["issue"] == ("none" if window == "opening" else "window")
     assert report["clock"] == window and report["held"] and not report["trading"]
 
 
-def test_preopen_can_check_feed_but_no_opening_evidence(data):
+def test_preopen_can_check_prior_close_but_no_opening_evidence(data):
     stamp = "2026-12-31T13:00:00Z"
     data.now = _ms(stamp)
     data.clock.update(timestamp=stamp, is_open=False, next_open="2026-12-31T14:30:00Z")
-    for q in data.quotes.values():
-        q["t"] = "2026-12-30T21:00:00Z"
     report = data.report()
-    assert report["issue"] == "window" and report["clock"] == "closed" and report["quotes"] == 2
+    assert report["issue"] == "window" and report["clock"] == "closed" and report["marks"] == 2
 
 
-def test_time_used_by_last_request_invalidates_the_group(data):
-    data.sip.after_read = lambda: setattr(data, "now", data.now + 2001)
+def test_time_used_by_final_inventory_invalidates_the_group(data):
+    def delay():
+        if len(data.trading.paths) == 10:
+            data.now += 2001
+            data.clock["timestamp"] = "2026-12-31T14:33:02.001Z"
+
+    data.trading.after_read = delay
     assert data.report()["issue"] == "stale"
 
 
 @pytest.mark.parametrize("changed", [True, False])
-def test_paired_identity_pin_is_independent_of_quote_freshness(data, changed):
+def test_paired_identity_pin_is_independent_of_clock_freshness(data, changed):
     if changed:
         data.last["id"] = BILL
-    data.quotes["BIL"]["t"] = "2026-12-31T14:32:00Z"
+    data.clock["timestamp"] = "2026-12-31T14:32:00Z"
     verified = []
     report, sample = evidence.inspect(DUMMY, NUMBER, data.model, on_identity=verified.append)
     assert verified == ([] if changed else [UUID(ID)])
-    assert sample is None and report["issue"] == ("identity" if changed else "quotes")
+    assert sample is None and report["issue"] == ("identity" if changed else "clock")
 
 
 @pytest.mark.parametrize("name", observer._OBLIGATIONS)
@@ -273,4 +271,4 @@ def test_repeated_or_truncated_activities_never_prove_funding(data, count):
     # A full page must fail independently of duplicate ID detection.
     data.activities.extend(dict(id=f"1::{i if count == 100 else 2}", activity_type="FEE", net_amount="-0.01")
                            for i in range(count))
-    assert data.report()["issue"] == "activities" and not data.sip.opened
+    assert data.report()["issue"] == "activities" and len(data.trading.paths) == 7

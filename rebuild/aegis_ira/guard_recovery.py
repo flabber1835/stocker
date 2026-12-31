@@ -27,7 +27,7 @@ class _Conflict(Record):
 
 
 class _Image(Record):
-    version: Literal["held-roth-simulation/2"]
+    version: Literal["held-roth-simulation/3"]
     account: UUID
     history: Annotated[tuple[_Event, ...], Field(min_length=1, max_length=_MAX_EVENTS)]
     conflicts: Annotated[tuple[_Conflict, ...], Field(max_length=_MAX_EVENTS)]
@@ -69,7 +69,7 @@ def _capture(db, account):
         receipt = Receipt.model_validate_json(raw)
         _require(receipt.request == request and not (external and other))
         conflicts.append(_Conflict(id=identifier, receipt=receipt, duplicate_of=other, external=external, review=review))
-    image = _Image(version="held-roth-simulation/2", account=account,
+    image = _Image(version="held-roth-simulation/3", account=account,
                    history=tuple(_EVENT.validate_json(raw) for raw, in history),
                    conflicts=tuple(conflicts), state=_state(db, account))
     _require(all(event.plan.account == account for event in image.history if isinstance(event, Stage)))

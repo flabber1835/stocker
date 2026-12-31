@@ -1,5 +1,9 @@
 # Roth operating qualification, releases 5.11 through 5.14
 
+[Release 5.15](aegis-roth-paper-pricing.md) supersedes the latest-quote
+requirements and versions the synthetic recovery format. The stored
+historical packages remain unchanged.
+
 This is a held installation. The only account network operations are the reviewed
 GETs. Keep the 5.5 HOLD, the existing one-use opening claim and the immutable
 5.9 files. Never run the opening again. No change to portfolio selection, model
@@ -13,7 +17,8 @@ and review. A diagnostic pass confers no authority.
 it. Keep the original release pinned and recheck its bindings every run.
 Reject a change in boot, source, selection or hold and revoke stale P&L.
 Project the sealed Shared generation in a network namespace with loopback only.
-Pass the account reader only the identifiers and dates it needs for evidence.
+Pass the account reader only the identifiers, dates and exact raw closes
+it needs for evidence.
 It sees neither journal modules nor an order interface. The diagnostic receipt
 contains allowlisted categories and counts. Missing evidence of spendable funds
 always blocks execution. The session display has an independent evidence rule.
@@ -27,7 +32,7 @@ equity. Refuse unrecognized holdings, unsupported band trims, missed admissions,
 dust entrants, incomplete funding and ambiguous corporate actions. Fractional
 flooring, per-order headroom and posted funding follow the held safeguards.
 Do not sell for the sole purpose of extracting cash above the approved cap.
-Mark risk again at the opening and after sales. Never spend expected proceeds.
+Recheck inventory at the opening and after sales using the same close. Never spend expected proceeds.
 No inference of settlement, limited margin or real allocation authority.
 Use a separate PostgreSQL journal per binding. Recover by original identity
 only. The wire adapter in this release is isolated from the credentialed reader.

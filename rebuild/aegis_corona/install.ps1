@@ -1,10 +1,15 @@
 #requires -Version 5.1
 # Dot-source from a protected, hash-verified release. The outer launcher pins the
 # entire reviewed tree, including these helpers, before executing any of it.
-function Get-CoronaAssets {
-    return 'run.ps1','serve.mjs','portrait.mjs','project.mjs','projection.py','entry.py','field.py',
+function Get-CoronaAssets([switch]$Pricing) {
+    $assets='run.ps1','serve.mjs','portrait.mjs','project.mjs','projection.py','entry.py','field.py',
         'bells.mjs','calendar.json','face.css','face.mjs','reels.mjs','reels.css','motion.mjs',
         'corona.mjs','calendar.mjs','forum.svg','holdings.mjs','core.css'
+    if ($Pricing) {
+        $assets+='server.mjs','palace-32.png','palace-180.png','palace-192.png','palace-512.png',
+            'welcome.mjs','welcome-worker.js','enroll.mjs'
+    }
+    return $assets
 }
 
 function Read-CoronaBytes($Reviewed,$Manifest,$Relative) {
@@ -20,10 +25,15 @@ function Read-CoronaBytes($Reviewed,$Manifest,$Relative) {
     return ,$bytes
 }
 
-function Get-CoronaPayload($Reviewed,$Manifest,$Build58) {
+function Get-CoronaPayload($Reviewed,$Manifest,$Build58,[switch]$Pricing) {
     $bundle=@{assets=[ordered]@{};old=[ordered]@{};new=[ordered]@{}}
-    foreach ($leaf in Get-CoronaAssets) {
+    foreach ($leaf in Get-CoronaAssets -Pricing:$Pricing) {
         $bundle.assets[$leaf]=Read-CoronaBytes $Reviewed $Manifest "rebuild/aegis_corona/$leaf"
+    }
+    if ($Pricing) {
+        Assert-AegisTransport ($Manifest.'rebuild/aegis_corona/server.mjs' -ine $Manifest.'rebuild/aegis_roth/display.mjs')
+    } else {
+        Assert-AegisTransport (!$Manifest.PSObject.Properties['rebuild/aegis_corona/server.mjs'])
     }
     $bundle.assets['revision.txt']=[Text.Encoding]::ASCII.GetBytes($Build58)
     foreach ($leaf in 'display.mjs','worker.ps1') {
@@ -73,7 +83,7 @@ function Assert-CoronaDirectory($Path,$Payload,$Sid,$Gate=$null) {
 }
 
 function Publish-CoronaDirectory($Root,$Name,$Payload,$Sid) {
-    Assert-AegisTransport ($Name -cin 'corona','corona-rollback','corona-59')
+    Assert-AegisTransport ($Name -cin 'corona','corona-rollback','corona-59','corona-515')
     $destination=Join-Path $Root $Name
     if (!(Test-Path -LiteralPath $destination)) {
         # Shared writers require a dynamically scoped destination.
@@ -131,7 +141,10 @@ function Get-CoronaListenerId {
 }
 
 function Get-CoronaListenerArgs($C,[bool]$New) {
-    if ($New) { return Get-CoronaArguments $C.boot $false ([bool]$C['previous']) }
+    if ($New) {
+        # Both 5.9 and 5.15 use the same session/monitor read permissions.
+        return Get-CoronaArguments $C.boot $false ($C['previous'] -and !$C['pricing'])
+    }
     $args55=@('--no-warnings','--permission','--allow-fs-read=C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55\status.json')
     foreach ($leaf in 'service.mjs','store.mjs','pipe.mjs','display.mjs','settings.json') {
         $args55+="--allow-fs-read=$($C.root)\$leaf"
@@ -201,17 +214,20 @@ function Stop-CoronaDisplay($C,$New) {
 function Read-CoronaResponse($Origin,$Leaf,$Type) {
     Assert-AegisTransport ($Origin -cmatch '\Ahttps://[a-z0-9.-]+\.ts\.net:8444\z' -and $Leaf -cin '/','/health.json')
     $request=[Net.HttpWebRequest]::CreateHttp($Origin+$Leaf)
+    $refresh=$Leaf -ceq '/' -and $Type -ceq 'application/json'
+    if ($refresh) { $request.Accept='application/json' }
     $request.Proxy=$null
     $request.AllowAutoRedirect=$false
     $request.Timeout=7000
     $request.ReadWriteTimeout=7000
     $response=$request.GetResponse()
     try {
+        if ($refresh) { Assert-AegisTransport ($response.Headers['Vary'] -match '(?:^|,)\s*Accept\s*(?:,|$)') }
         Assert-AegisTransport ([int]$response.StatusCode -eq 200 -and $response.Headers['Cache-Control'] -ceq 'no-store' -and
             $response.ContentType -ceq $Type -and $response.ContentLength -le 4MB)
         $reader=[IO.StreamReader]::new($response.GetResponseStream(),[Text.UTF8Encoding]::new($false,$true),$false)
         try {
-            $limit=if ($Leaf -ceq '/') { 4MB } else { 256 }
+            $limit=if ($refresh) { 256KB } elseif ($Leaf -ceq '/') { 4MB } else { 256 }
             $buffer=[char[]]::new($limit+1)
             $count=$reader.ReadBlock($buffer,0,$buffer.Length)
             Assert-AegisTransport ($count -gt 0 -and $count -lt $buffer.Length)
@@ -224,7 +240,21 @@ function Confirm-CoronaPage($C,[bool]$New) {
     $page=Read-CoronaResponse $C.origin '/' 'text/html; charset=utf-8'
     Assert-AegisTransport ($page.Contains('data-corona="58"') -eq $New -and
         ($New -or ($page.Contains('Target exposure') -and $page.Contains('Trading disabled'))))
-    if ($New -and $C.ContainsKey('previous')) {
+    if ($C['pricing']) {
+        Assert-AegisTransport ($New -and $page.Contains('data-reels="59"') -eq $C.previous -and
+            $page.Contains('data-reels="515"') -ne $C.previous)
+        if (!$C.previous) {
+            foreach ($link in '/palace-180.png','/palace-32.png','/palace.webmanifest') {
+                Assert-AegisTransport ($page.Contains($link))
+            }
+            try {
+                $view=Read-CoronaResponse $C.origin '/' 'application/json' | ConvertFrom-Json
+                Assert-AegisTransport ($view.version -is [int] -and $view.version -eq 515 -and
+                    $view.ttl -is [int] -and $view.ttl -gt 0 -and $view.ttl -le 150000 -and
+                    $view.overdue -is [bool] -and !$view.overdue -and $view.pending -is [bool])
+            } catch { throw 'Invalid held display refresh' }
+        }
+    } elseif ($New -and $C.ContainsKey('previous')) {
         Assert-AegisTransport ($page.Contains('data-reels="59"') -ne $C.previous)
     }
     $status=Read-RothRetirementRecord 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55\status.json'
@@ -287,10 +317,18 @@ function Suspend-CoronaRetry($C,$New) {
     Assert-AegisTransport (!$job.Enabled -and !$job.GetInstances(0).Count -and !(Get-CoronaListenerId))
 }
 
+function Get-CoronaLayout($C) {
+    if ($C['pricing']) {
+        return @{prior='fdfcbaec8467c2f06a731486dbcfddaccf8ec13a';save='corona-59';stage='corona-515'}
+    }
+    return @{prior='38d59ca450b835c3c955af478616ab59737796b8';save='corona-58';stage='corona-59'}
+}
+
 function Get-CoronaRecord($C,$Action,$Phase) {
     Assert-AegisTransport ($Action -is [string] -and $Action -cin 'Upgrade','Backout','Install','Rollback' -and
         $Phase -is [string] -and $Phase -cin 'prepared','drained','saved','promoted','started','verified')
-    $prior=if ($Action -cin 'Upgrade','Backout') { '38d59ca450b835c3c955af478616ab59737796b8' } else { $C.build }
+    Assert-AegisTransport (!$C['pricing'] -or $Action -cin 'Upgrade','Backout')
+    $prior=if ($Action -cin 'Upgrade','Backout') { (Get-CoronaLayout $C).prior } else { $C.build }
     $next=[Text.Encoding]::ASCII.GetString($C.package.assets['revision.txt'])
     Assert-AegisTransport ($next -cmatch '\A[a-f0-9]{40}\z' -and $prior -cne $next)
     return ([ordered]@{version=1;task='Aegis 5.5 Roth Display';enabled=$true;sid=$C.sid;support=$C.build
@@ -347,7 +385,8 @@ function Restore-CoronaTransition($C,$Older) {
         Assert-CoronaDispatch $C $C.package.new
         $forward=$action -ceq 'Upgrade'
         $from,$to=$Older,$C.package.assets
-        $save,$stage="$($C.root)\corona-58","$($C.root)\corona-59"
+        $layout=Get-CoronaLayout $C
+        $save,$stage=(Join-Path $C.root $layout.save),(Join-Path $C.root $layout.stage)
         if (!$forward) { $from,$to=$to,$from; $save,$stage=$stage,$save }
         $saved=Test-Path -LiteralPath $save
         $staged=Test-Path -LiteralPath $stage
@@ -482,8 +521,9 @@ function Switch-CoronaVersion($C,$Older,[bool]$Forward) {
     $active="$($C.root)\corona"
     $from=$Older
     $to=$C.package.assets
-    $save="$($C.root)\corona-58"
-    $stage="$($C.root)\corona-59"
+    $layout=Get-CoronaLayout $C
+    $save=Join-Path $C.root $layout.save
+    $stage=Join-Path $C.root $layout.stage
     if (!$Forward) {
         $from,$to=$to,$from
         $stage,$save=$save,$stage
@@ -526,7 +566,7 @@ function Switch-CoronaVersion($C,$Older,[bool]$Forward) {
     }
 }
 
-function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58) {
+function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58,[switch]$Pricing) {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
     . "$PSScriptRoot\..\aegis_roth\install.ps1"
@@ -538,7 +578,8 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58) 
         $Proof54 -is [string] -and $Proof54 -cmatch '\A[a-f0-9]{64}\z' -and
         $Step58 -is [string] -and $Step58 -cin 'Check','Install','Verify','Rollback','Upgrade','Backout','CheckPrevious','Recover')
     $reviewed=[IO.Path]::GetFullPath("$PSScriptRoot\..\..")
-    $pkg=Get-CoronaPayload $reviewed $Manifest $Build58
+    Assert-AegisTransport (!$Pricing -or $Step58 -cin 'Upgrade','Backout','Verify','CheckPrevious','Recover')
+    $pkg=Get-CoronaPayload $reviewed $Manifest $Build58 -Pricing:$Pricing
     $scheduler=Get-AegisRecoveryScheduler
     $folder=$scheduler.GetFolder('\')
     $pin='C:\ProgramData\AegisMaxRoth54\proof.json'
@@ -553,7 +594,9 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58) 
     Assert-CoronaAccess "$root\settings.json" $false $proof.sid
     $config=[IO.File]::ReadAllText("$root\settings.json") | ConvertFrom-Json
     $context=@{reviewed=$reviewed;package=$pkg;root=$root;sid=$proof.sid;boot=$boot;origin=$config.origin
-        folder=$folder;others=@{};build=$Build55;proof=$Proof54}
+        folder=$folder;others=@{};build=$Build55;proof=$Proof54;pricing=[bool]$Pricing}
+    $layout=Get-CoronaLayout $context
+    Assert-AegisTransport (!$Pricing -or $layout.prior -cne $Build58)
     foreach ($roleName in 'Market','Observe','Backup','Drill') {
         $job=Get-RothSupportJob $folder $roleName $proof.sid $Build55 ($roleName -cne 'Drill')
         $context.others[$roleName]=$job.Xml
@@ -568,13 +611,17 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58) 
     $context.previous=$Step58 -cin 'Upgrade','CheckPrevious'
     $active=$pkg.assets
     $older=$null
-    if ($changing) {
+    if ($changing -or $Pricing) {
         $older=[ordered]@{}
         foreach ($leaf in Get-CoronaAssets) {
             $older[$leaf]=Read-CoronaBytes $reviewed $Manifest "previous/$leaf"
         }
-        $older['revision.txt']=[Text.Encoding]::ASCII.GetBytes('38d59ca450b835c3c955af478616ab59737796b8')
+        $older['revision.txt']=[Text.Encoding]::ASCII.GetBytes($layout.prior)
         if ($context.previous) { $active=$older }
+        if ($Pricing -and $Step58 -ceq 'Verify') {
+            Assert-CoronaDirectory (Join-Path $root $layout.save) $older $proof.sid
+            Assert-AegisTransport (!$journal -and !(Test-Path -LiteralPath (Join-Path $root $layout.stage)))
+        }
     }
     if ($Step58 -ceq 'Recover') { Invoke-CoronaTransition $context $older $Step58; return }
     if ($new) { Assert-CoronaDispatch $context $pkg.new }
@@ -588,7 +635,7 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58) 
     Wait-CoronaHealthy $context $new
     if ($Step58 -cin 'Check','Verify','CheckPrevious') { return }
     if ($changing) {
-        if ($context.previous) { Publish-CoronaDirectory $root corona-59 $pkg.assets $proof.sid }
+        if ($context.previous) { Publish-CoronaDirectory $root $layout.stage $pkg.assets $proof.sid }
         Invoke-CoronaTransition $context $older $Step58
         return
     }

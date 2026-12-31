@@ -28,6 +28,71 @@ function Get-CoronaStartInfo([long]$Boot,[bool]$Project) {
     return $info
 }
 
+function Get-CoronaWelcomeDirectory {
+    $who=Get-AegisProbeIdentity
+    Assert-AegisProbeIdentity $who $who.LocalSid
+    Assert-AegisRegular 'C:\Users' $true
+    return Join-Path $who.Local 'AegisWelcome'
+}
+
+function New-CoronaWelcomeSeal {
+    # Ephemeral Windows P-256 key. Persist only its user-protected scalar.
+    $signer=[Security.Cryptography.ECDsaCng]::new([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    $scalar=$null
+    try {
+        $scalar=$signer.ExportParameters($true).D
+        Assert-AegisTransport ($scalar.Length -eq 32)
+        return ,([Security.Cryptography.ProtectedData]::Protect($scalar,
+            [Text.Encoding]::ASCII.GetBytes('AegisWelcome/v1'),[Security.Cryptography.DataProtectionScope]::CurrentUser))
+    } finally {
+        if ($null -ne $scalar) { [array]::Clear($scalar,0,$scalar.Length) }
+        $signer.Dispose()
+    }
+}
+
+function Unprotect-CoronaWelcomeSeal([byte[]]$Seal) {
+    return ,([Security.Cryptography.ProtectedData]::Unprotect($Seal,
+        [Text.Encoding]::ASCII.GetBytes('AegisWelcome/v1'),[Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+
+function Get-CoronaWelcomeKey {
+    $folder=Get-CoronaWelcomeDirectory
+    $path=Join-Path $folder 'vapid.dpapi'
+    Add-Type -AssemblyName System.Security
+    # Never rotate a missing or unreadable key in an existing installation.
+    if (!(Test-Path -LiteralPath $folder -ErrorAction Stop)) {
+        $sealedBytes=New-CoronaWelcomeSeal
+        Assert-AegisTransport ($sealedBytes.Length -gt 32 -and $sealedBytes.Length -le 4096)
+        New-AegisPrivateDirectory $folder
+        $stream=[IO.File]::Open($path,'CreateNew','Write','None')
+        try { $stream.Write($sealedBytes,0,$sealedBytes.Length); $stream.Flush($true) }
+        finally { $stream.Dispose() }
+    }
+    Assert-AegisRegular $folder $true
+    Assert-AegisPrivate $folder
+    Assert-AegisRegular $path $false
+    Assert-AegisPrivate $path
+    $size=[IO.FileInfo]::new($path).Length
+    Assert-AegisTransport ($size -gt 32 -and $size -le 4096)
+    $scalar=Unprotect-CoronaWelcomeSeal ([IO.File]::ReadAllBytes($path))
+    try {
+        Assert-AegisTransport ($scalar -is [byte[]] -and $scalar.Length -eq 32 -and ($scalar -ne 0))
+        return [Convert]::ToBase64String($scalar)
+    } finally { if ($null -ne $scalar) { [array]::Clear($scalar,0,$scalar.Length) } }
+}
+
+function New-CoronaProcess($Info) { return [Diagnostics.Process]::Start($Info) }
+
+function Start-CoronaChild([long]$Boot,[bool]$Project) {
+    $info=Get-CoronaStartInfo $Boot $Project
+    if ($Project) { return New-CoronaProcess $info }
+    try {
+        try { $info.EnvironmentVariables['AEGIS_WELCOME_KEY']=Get-CoronaWelcomeKey }
+        catch { $info.EnvironmentVariables.Remove('AEGIS_WELCOME_KEY') }
+        return New-CoronaProcess $info
+    } finally { $info.EnvironmentVariables.Remove('AEGIS_WELCOME_KEY') }
+}
+
 function Close-CoronaChild($Child) {
     try {
         if (!$Child.HasExited) {
@@ -43,7 +108,7 @@ function Start-CoronaDisplay([long]$Boot) {
     $gate=$null
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $next=0
-    $server=[Diagnostics.Process]::Start((Get-CoronaStartInfo $Boot $false))
+    $server=Start-CoronaChild $Boot $false
     try {
         while (!$server.HasExited) {
             if ($projection) {
@@ -62,7 +127,7 @@ function Start-CoronaDisplay([long]$Boot) {
                 catch [IO.IOException] { $gate=$null }
                 if ($gate) {
                     try {
-                        $projection=[Diagnostics.Process]::Start((Get-CoronaStartInfo $Boot $true))
+                        $projection=Start-CoronaChild $Boot $true
                         $deadline=$clock.Elapsed.TotalSeconds+1100
                     } catch {
                         $gate.Dispose()

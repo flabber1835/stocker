@@ -9,7 +9,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from aegis_ira import broker, execution as ex, execution_recovery as restore, guard_journal as journal
+from aegis_ira import broker, execution as ex, execution_recovery as restore, guard_journal as journal, vault
 from aegis_ira.guard import fingerprint
 from aegis_ira.guard_exercise import sample
 from stocker_batch.planning import closing_calendar
@@ -185,12 +185,47 @@ def test_partial_cancel_late_fill_no_replacement(db, disposable_databases):
     replay(db, disposable_databases)
 
 
-def test_slippage_persists_fill_but_halts_siblings(db, disposable_databases):
-    f = Fixture(failure=lambda order: order.update(filled_qty="50", filled_avg_price="109.98"))
+@pytest.mark.parametrize("qty,price", [("50", "109.98"), ("75", "73.32")])
+def test_gap_changes_shares_only_on_dollar_buy(db, disposable_databases, qty, price):
+    def gap(order):
+        if order["symbol"] == "AAA":
+            order.update(filled_qty=qty, filled_avg_price=price)
+
+    f = Fixture(failure=gap)
     one, two = ex.run(db, BINDING, PLAN, EVIDENCE, NOW, f.adapter)
-    assert ex.status(db, BINDING, one) == "filled"
-    assert ex.status(db, BINDING, two) == "ready"
-    assert ex.halted(db, BINDING) == "slippage"
+    assert f.first["notional"] == "5499.00" and f.calls == ["GET", "POST"] * 2
+    assert ex.status(db, BINDING, one) == ex.status(db, BINDING, two) == "filled"
+    assert ex.halted(db, BINDING) is None
+    positions = {**POSITIONS, (one.asset, one.symbol): D(qty)}
+    assert ex.confirm(db, BINDING, PLAN, cash=D("2.10"), holdings=positions)
+    replay(db, disposable_databases, lambda raw: raw.update(version="held-roth-execution/1"))
+
+
+@pytest.mark.parametrize("price", ["89.25", "99.90", "111.11"])
+def test_gap_on_sale_requires_real_net_proceeds(db, disposable_databases, price):
+    def gap(order):
+        if order["side"] == "sell":
+            order.update(filled_avg_price=price)
+
+    fixture = Fixture(failure=gap)
+    sell, = ex.run(db, BINDING, *sample("sale"), fixture.adapter)
+    assert fixture.first["qty"] == "100.000000000" and ex.status(db, BINDING, sell) == "filled"
+    plan, evidence, now = sample("posted")
+    gross = D(price) * 100
+    net = gross - D(".20")
+    assert ex.confirm(db, BINDING, plan, cash=net, holdings={})
+    with pytest.raises(ValueError):
+        ex.run(db, BINDING, plan, evidence, now, fixture.adapter)
+    sale = evidence.sales[0].model_copy(update={"gross": gross})
+    posted = evidence.model_copy(update=dict(cash=net, power=net, sales=(sale,)))
+    if net < D(10000):
+        with pytest.raises(ValueError):
+            ex.run(db, BINDING, plan, posted, now, fixture.adapter)
+        assert fixture.calls == ["GET", "POST"]
+    else:
+        assert len(ex.run(db, BINDING, plan, posted, now, fixture.adapter)) == 2
+        assert fixture.calls == ["GET", "POST"] * 3
+    assert ex.halted(db, BINDING) is None
     replay(db, disposable_databases)
 
 
@@ -214,7 +249,108 @@ def test_pre_send_clock_expires_after_marker(db, disposable_databases):
     assert ex.status(db, BINDING, commands[0]) == "unknown"
     assert ex.recover(db, BINDING, commands[0], f.adapter) == "unknown"
     assert f.calls == ["GET", "GET"]
+    ex.halt(db, BINDING)
+    with pytest.raises(ValueError):
+        ex.retire_unsent(db, BINDING, PLAN, cash=PLAN.cash, holdings={}, open_orders=())
     replay(db, disposable_databases)
+
+
+def test_retire_stopped_suffix_requires_matching_terminal_inventory_and_proof(db, disposable_databases):
+    def crash(_):
+        raise TimeoutError()
+
+    f = Fixture(failure=crash)
+    one, two = ex.run(db, BINDING, PLAN, EVIDENCE, NOW, f.adapter)
+    market = vault.Market(close=PLAN.close, lineage=PLAN.lineage, shared_sha256="c" * 64)
+    cash = PLAN.cash - one.size
+    holdings = {(one.asset, one.symbol): D("54.99")}
+
+    def retire(plan=PLAN, funds=cash, shares=holdings, pending=()):
+        return ex.retire_unsent(db, BINDING, plan, cash=funds, holdings=shares, open_orders=pending)
+
+    ex.halt(db, BINDING, "exercise")
+    with pytest.raises(ValueError):
+        retire()
+    assert ex.recover(db, BINDING, one, f.adapter) == "filled"
+    previous = vault.seal(db, BINDING, market)
+    for change in [dict(funds=cash + D(".01")), dict(shares={}), dict(pending=("open",)),
+                   dict(plan=PLAN.model_copy(update=dict(lineage="e" * 64)))]:
+        with pytest.raises(ValueError):
+            retire(**change)
+        assert ex.status(db, BINDING, two) == "ready"
+    assert retire() == (two,)
+    assert ex.status(db, BINDING, two) == ex.recover(db, BINDING, two, f.adapter) == "retired"
+    assert f.calls == ["GET", "POST", "GET"]
+    assert db.execute("SELECT outcome,broker FROM roth_execution.intents WHERE request=%s",
+                      (two.request,)).fetchone() == ("unknown", None)
+    assert ex.confirm(db, BINDING, PLAN, cash=cash, holdings=holdings)
+    with pytest.raises(ValueError):
+        retire()
+    with pytest.raises(ValueError):
+        ex.previous(db, BINDING)
+    with pytest.raises(ValueError):
+        ex.run(db, BINDING, PLAN, EVIDENCE, NOW, f.adapter)
+    anchor, data = vault.seal(db, BINDING, market, previous=previous)
+    assert anchor.tip.events == previous[0].tip.events and anchor.tip.prior == previous[0].digest
+    assert data.startswith(b"AEGIS-ROTH/2\n")
+    image, _ = vault._open(BINDING, anchor, data)
+    altered = tuple(row.model_copy(update={"retired": False}) for row in image.delivery)
+    with pytest.raises(ValueError):
+        vault._continues(image.model_copy(update={"delivery": altered}), image)
+    with psycopg.connect(disposable_databases(), autocommit=True) as fresh:
+        ex.initialize(fresh, BINDING)
+        vault.recover(fresh, BINDING, market, anchor, data)
+        assert ex.status(fresh, BINDING, one) == "filled" and ex.status(fresh, BINDING, two) == "retired"
+        assert ex.halted(fresh, BINDING) == "exercise"
+    replay(db, disposable_databases, lambda raw: raw.update(confirmed=[]))
+    replay(db, disposable_databases, lambda raw: raw.update(halt=None))
+
+
+def test_all_unsent_require_halt_and_atomic_suffix(db, disposable_databases):
+    f = Fixture()
+    stale = broker.synthetic(PLAN.account, f, clock=lambda: NOW + timedelta(seconds=3))
+    commands = ex.run(db, BINDING, PLAN, EVIDENCE, NOW, stale)
+    assert f.calls == ["GET"]
+    with pytest.raises(ValueError):
+        ex.retire_unsent(db, BINDING, PLAN, cash=PLAN.cash, holdings={}, open_orders=())
+    ex.halt(db, BINDING)
+    assert ex.retire_unsent(db, BINDING, PLAN, cash=PLAN.cash, holdings={}, open_orders=()) == commands
+    assert all(ex.status(db, BINDING, c) == "retired" for c in commands)
+    replay(db, disposable_databases, lambda raw: raw["delivery"][0].update(retired=False))
+    replay(db, disposable_databases, lambda raw: raw["delivery"][0].update(attempted=True))
+
+
+def test_retirement_serializes_unexpected_lookup_under_concurrent_halt(db, disposable_database, disposable_databases):
+    attempts = []
+
+    def lookup(method, path, body):
+        assert method == "GET"
+        with psycopg.connect(disposable_database, autocommit=True) as other:
+            ex.halt(other, BINDING)
+            with pytest.raises(ValueError):
+                ex.retire_unsent(other, BINDING, PLAN, cash=PLAN.cash, holdings={}, open_orders=())
+            attempts.append(True)
+        return 200, b"malformed"
+
+    commands = ex.run(db, BINDING, PLAN, EVIDENCE, NOW, broker.synthetic(PLAN.account, lookup))
+    assert attempts and ex.halted(db, BINDING) == "manual"
+    with pytest.raises(ValueError):
+        ex.retire_unsent(db, BINDING, PLAN, cash=PLAN.cash, holdings={}, open_orders=())
+    assert all(ex.status(db, BINDING, c) == "ready" for c in commands)
+    replay(db, disposable_databases)
+
+
+def test_partial_or_canceled_partial_is_not_clean_retirement(db):
+    f = Fixture(status="partially_filled")
+    first, _ = ex.run(db, BINDING, PLAN, EVIDENCE, NOW, f.adapter)
+    ex.halt(db, BINDING)
+    holdings = {(first.asset, first.symbol): D(1)}
+    for status in ("partial", "canceled"):
+        if status == "canceled":
+            f.first.update(status="canceled")
+            assert ex.recover(db, BINDING, first, f.adapter) == status
+        with pytest.raises(ValueError):
+            ex.retire_unsent(db, BINDING, PLAN, cash=PLAN.cash - 100, holdings=holdings, open_orders=())
 
 
 def test_rejected_and_contradiction_after_restart(db, disposable_databases):
@@ -291,9 +427,10 @@ def test_missed_session_dividend_and_verified_split(db, disposable_databases):
     units = (D("109.98"), D("44.99"))
     lines = tuple(l.model_copy(update=dict(start=q, buy=D(0))) for l, q in zip(PLAN.lines, units))
     plan = PLAN.model_copy(update=dict(close=close, opening=day, lines=lines, **capital))
-    quotes = tuple(q.model_copy(update=dict(position=quantity, observed=stamp))
-                   for q, quantity in zip(EVIDENCE.quotes, units))
-    evidence = EVIDENCE.model_copy(update=dict(plan_hash=fingerprint(plan), observed=stamp, quotes=quotes, **capital))
+    inventory = tuple(q.model_copy(update=dict(position=quantity, observed=stamp))
+                      for q, quantity in zip(EVIDENCE.inventory, units))
+    evidence = EVIDENCE.model_copy(update=dict(plan_hash=fingerprint(plan), observed=stamp,
+                                               inventory=inventory, **capital))
     events = (journal.Activity(identity=UUID(int=999), effective=stamp, kind="dividend", amount=D(1)),
               journal.Activity(identity=UUID(int=998), effective=stamp, kind="split", amount=D(0),
                                asset=lines[0].asset, numerator=2))

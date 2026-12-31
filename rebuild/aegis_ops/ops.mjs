@@ -3,12 +3,14 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const program = "C:\\ProgramData\\AegisMaxRoth511"
+const program = "C:\\ProgramData\\AegisMaxRoth515"
+const previous = "C:\\ProgramData\\AegisMaxRoth511"
 const original = "C:\\ProgramData\\AegisMaxRoth59"
 const support = "C:\\ProgramData\\AegisMaxRoth55"
 const base = "C:\\Users\\AegisSvc\\AppData\\Local"
 const root = join(base, "AegisMaxRoth55")
-const staging = join(base, "AegisMaxRoth511")
+const staging = join(base, "AegisMaxRoth515")
+const basis = "prior-close-v1"
 const installed = fileURLToPath(import.meta.url) === join(program, "ops.mjs")
 function location(folder, name, prior = true) {
   return new URL(installed ? (prior ? "../AegisMaxRoth59/" : "./") + name :
@@ -79,19 +81,19 @@ class IdentityConflict extends Error {}
 export const exitCode = error => error instanceof IdentityConflict ? 61 : 64
 
 export function verify(e, size) {
-  check(fields(e, "activities assets bound clock funding held identity issue missing obligations orders positions quotes roth trading version") &&
+  check(fields(e, "activities assets bound clock funding held identity issue marks missing obligations orders positions roth trading version") &&
     e.version === 1 && e.held === true && e.trading === false && e.bound === false &&
     typeof e.identity === "boolean" && ["unknown", "broker", "owner"].includes(e.roth) &&
     e.identity === (e.roth !== "unknown") &&
-    count(e.missing, -1, 31) && count(e.assets, 0, size) && count(e.quotes, 0, e.assets) && count(e.activities, -1, 99) &&
+    count(e.missing, -1, 31) && count(e.assets, 0, size) && count(e.marks, 0, e.assets) && count(e.activities, -1, 99) &&
     count(e.orders, -1, 499) && count(e.positions, -1, 100000) &&
     ["unknown", "present", "clear"].includes(e.obligations) &&
     ["unknown", "discrepancy", "empty", "observed"].includes(e.funding) &&
     ["unknown", "closed", "outside", "opening"].includes(e.clock) &&
     ["input", "response", "changed", "restriction", "configuration", "asset", "positions", "orders",
-      "activities", "obligations", "funding", "clock", "window", "quotes", "stale", "transport", "none"].includes(e.issue))
+      "activities", "obligations", "funding", "clock", "window", "marks", "stale", "transport", "none"].includes(e.issue))
   if (e.issue === "none" || e.funding === "observed") {
-    check(e.identity && e.assets === size && e.quotes === size &&
+    check(e.identity && e.assets === size && e.marks === size &&
       e.obligations === "clear" && e.missing === 0 && !e.positions && !e.orders && !e.activities &&
       e.funding === "observed" && (e.clock === "opening" ? e.issue === "none" :
         e.clock !== "unknown" && e.issue === "window"))
@@ -104,16 +106,51 @@ function windowAt(market, now) {
   return now >= opening.at + 120000 && now < opening.at + 900000
 }
 
+function checkReferences(model, market) {
+  check(fields(model, "assets basis close deadline lineage marks next receipt shared_sha256") &&
+    model.basis === basis && model.close === market.close && model.next === market.next &&
+    model.deadline === market.deadline && model.lineage === market.lineage &&
+    model.shared_sha256 === market.shared_sha256 && [model.receipt, model.lineage, model.shared_sha256]
+      .every(id => typeof id === "string" && /^[0-9a-f]{64}$/.test(id) && id !== "0".repeat(64)) &&
+    Array.isArray(model.assets) && count(model.assets.length, 1, 21) &&
+    Array.isArray(model.marks) && model.marks.length === model.assets.length &&
+    new Set(model.assets.map(a => a.id)).size === model.assets.length &&
+    new Set(model.assets.map(a => a.symbol)).size === model.assets.length &&
+    model.assets.some(a => a.symbol === "BIL") && bytes(model).length <= 8192)
+  for (const [i, mark] of model.marks.entries()) {
+    const asset = model.assets[i]
+    check(fields(asset, "id symbol") && fields(mark, "asset_id raw_close session symbol") &&
+      typeof asset.id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(asset.id) &&
+      /[1-9a-f]/.test(asset.id) && typeof asset.symbol === "string" && /^[A-Z][A-Z0-9.]{0,14}$/.test(asset.symbol) &&
+      mark.asset_id === asset.id && mark.symbol === asset.symbol && mark.session === model.close &&
+      typeof mark.raw_close === "string" && /^[0-9]{1,11}(?:\.[0-9]{1,9})?$/.test(mark.raw_close) &&
+      /[1-9]/.test(mark.raw_close))
+  }
+}
+
+function references(projection, market) {
+  const { assets, close, next, deadline, shared_sha256, lineage, receipt } = projection
+  check(projection.marks && typeof projection.marks === "object" && !Array.isArray(projection.marks))
+  const all = Object.values(projection.marks)
+  const marks = assets.map(a => {
+    const matches = all.filter(m => m.asset_id === a.id || m.symbol === a.symbol)
+    check(matches.length === 1)
+    return matches[0]
+  })
+  const model = { assets, basis, close, next, deadline, shared_sha256, lineage, receipt, marks }
+  checkReferences(model, market)
+  return model
+}
+
 function qualify(io, row, boot, now, unchanged) {
   const { result: market } = row
-  const key = hash(bytes([boot, row]))
+  const key = hash(bytes([basis, boot, row]))
   const inWindow = windowAt(market, now)
   const cache = io.cached()
   if (cache && cache.key === key && !inWindow) {
     const { model, drill } = cache
+    checkReferences(model, market)
     check(cache.seal === hash(bytes([key, model, drill])) &&
-      fields(model, "assets close deadline next") && model.close === market.close && model.next === market.next &&
-      model.deadline === market.deadline && count(model.assets.length, 1, 21) &&
       fields(drill, "bound checked held issue scenarios trading version") &&
       same(drill, { ...held, checked: drill.checked, issue: "none", scenarios: drill.scenarios }) &&
       count(drill.checked, boot, now) && count(drill.scenarios, 1, 1000))
@@ -123,13 +160,12 @@ function qualify(io, row, boot, now, unchanged) {
   checkModel(raw, market)
   const projection = JSON.parse(raw)
   check(projection.blocked === false)
-  const { assets, close, next, deadline } = projection
-  const model = { assets, close, next, deadline }
+  const model = references(projection, market)
   unchanged()
   const proof = payload("drill", raw, null, io.transfer)
   unchanged()
   const checked = io.clock()
-  check(checked >= now && checked < deadline && fields(proof, "held scenarios trading") &&
+  check(checked >= now && checked < model.deadline && fields(proof, "held scenarios trading") &&
     proof.held === true && proof.trading === false && count(proof.scenarios, 1, 1000))
   const drill = { ...held, checked, issue: "none", scenarios: proof.scenarios }
   const receipt = bytes({ ...held, kind: "operations", ...pins(market), checked, scenarios: proof.scenarios })
@@ -194,7 +230,7 @@ function main() {
     const { seed, build } = json(join(support, "settings.json"))
     check(request.support === build)
     const checkHeld = () => {
-      for (const dir of [original, program]) check(readFileSync(join(dir, "HOLD")).equals(Buffer.from("HELD")))
+      for (const dir of [original, previous, program]) check(readFileSync(join(dir, "HOLD")).equals(Buffer.from("HELD")))
     }
     const path = join(staging, "projection.json")
     const summary = inspect(request, {

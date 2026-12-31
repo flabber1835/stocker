@@ -49,7 +49,8 @@ def _basket(model, validated, capacity, cash, power):
     for sid, budget in gross.items():
         mark = model["marks"][sid]
         lines[rc1_fractional_sizing._key(sid)] = guard.Line(
-            asset=UUID(mark["asset_id"]), symbol=mark["symbol"], start=guard.ZERO, sell=guard.ZERO, buy=budget)
+            asset=UUID(mark["asset_id"]), symbol=mark["symbol"], raw_close=prices[sid],
+            start=guard.ZERO, sell=guard.ZERO, buy=budget)
     try:
         guard.check_exposure(gross, {True: guard.ZERO, False: guard.ZERO}, capacity, target)
         purchases = guard.funded_group({key: line.buy for key, line in lines.items()}, allocation.entry_slots,

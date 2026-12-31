@@ -41,7 +41,7 @@ $hash='a'*64
 function New-Status([long]$At=$start) {
     $e=[pscustomobject]@{version=1;held=$true;trading=$false;bound=$false;checked=$At
         issue='none';identity=$true;roth='owner';assets=21;positions=0;orders=0;activities=0
-        missing=0;obligations='clear';funding='observed';clock='opening';quotes=21;detail='none'}
+        missing=0;obligations='clear';funding='observed';clock='opening';marks=21;detail='none'}
     $d=[pscustomobject]@{version=1;held=$true;trading=$false;bound=$false;checked=$At;issue='none';scenarios=1}
     return [pscustomobject]@{version=1;held=$true;trading=$false;bound=$false;boot=$boot;observed=$At
         next='2026-12-31';generation='b'*64;session=$hash;stop=$false;evidence=$e;drill=$d;archive='verified'}
@@ -70,9 +70,9 @@ $missed=Alert-For (New-Status ($start+780000))
 Assert-AegisTransport ($missed.opening -ceq 'missed' -and $missed.actions -match 'Do not retry late')
 foreach ($mutate in @(
     { $s.stop=$true }, { $s.drill.issue='blocked' }, { $s.evidence.funding='empty' },
-    { $s.evidence.identity=$false }, { $s.evidence.quotes-- }, { $s.evidence.obligations='unknown' },
+    { $s.evidence.identity=$false }, { $s.evidence.marks-- }, { $s.evidence.obligations='unknown' },
     { $s.evidence.orders++ }, { $s.evidence.positions++ }, { $s.evidence.activities++ },
-    { $s.evidence.issue='quotes' }, { $s.evidence.detail='history_flow' }, { $s.evidence.clock='outside' },
+    { $s.evidence.issue='marks' }, { $s.evidence.detail='history_flow' }, { $s.evidence.clock='outside' },
     { $s.evidence.missing=31 }, { $s.drill.checked=$start-1 }
 )) {
     $s=New-Status
@@ -94,9 +94,61 @@ $s.evidence.issue='private raw message'
 $s.evidence.detail='private raw message'
 Assert-AegisTransport (((Alert-For $s)|ConvertTo-Json -Compress) -cnotmatch 'private raw message|'+$hash)
 
+$s=New-Status
+$s.evidence.obligations='unknown'
+$s.evidence.issue='obligations'
+$s.evidence.funding='unknown'
+foreach ($mask in 0..31) {
+    $s.evidence.missing=$mask
+    $a=Alert-For $s
+    $expected=@(
+        if ($mask -band 1) { 'accrued_fees' }
+        if ($mask -band 2) { 'pending_transfer_in' }
+        if ($mask -band 4) { 'pending_transfer_out' }
+        if ($mask -band 8) { 'pending_reg_taf_fees' }
+        if ($mask -band 16) { 'intraday_adjustments' }
+    )
+    Assert-AegisTransport (($a.missing -join ',') -ceq ($expected -join ',') -and $a.opening -ceq 'due' -and
+        (($mask -eq 0 -and $a.funding -ceq 'unverified') -or ($mask -gt 0 -and $a.funding -ceq 'missing_fields')))
+}
+$s.evidence.missing=6
+$s.evidence.orders=1
+$s.evidence.activities=2
+$s.evidence.positions=3
+$s.evidence.obligations='present'
+$s.evidence.funding='discrepancy'
+$s.archive='missing'
+$s.stop=$true
+$a=Alert-For $s
+Assert-AegisTransport ($a.funding -ceq 'obligations' -and !$a.trading -and !$a.bound -and
+    ($a.missing -join ',') -ceq 'pending_transfer_in,pending_transfer_out')
+foreach ($reason in 'reported_obligations','open_orders','existing_positions','operator_stop','archive_unverified',
+    'unreconciled_activities','cash_buying_power_discrepancy','missing_obligation_fields','funding_unverified') {
+    Assert-AegisTransport ($reason -cin $a.blockers)
+}
+$s.evidence.missing=-1
+$s.evidence.obligations='unknown'
+$s.evidence.funding='unknown'
+$s.evidence.orders=-1
+$a=Alert-For $s
+Assert-AegisTransport ($a.funding -ceq 'unverified' -and !$a.missing.Count -and
+    'orders_unverified' -cin $a.blockers -and 'obligations_unverified' -cin $a.blockers)
+$s.evidence.missing=32
+Reject-Alert { Alert-For $s }
+
 $a=Alert-For (New-Status)
 Assert-AegisTransport ($a.held -and !$a.trading -and !$a.bound -and $a.opening -ceq 'observed' -and !$a.actions.Count)
+Assert-AegisTransport ($a.basis -ceq 'prior-close-v1' -and $a.funding -ceq 'observed_only' -and !$a.missing.Count)
+foreach ($reason in 'read_only_role','live_execution_not_authorized','settlement_unverified',
+    'posted_proceeds_permission_unverified','independent_close_unverified','account_unbound','capital_mandate_absent',
+    'exclusive_control_unverified','live_journal_recovery_unverified','owner_release_required') {
+    Assert-AegisTransport ($reason -cin $a.blockers)
+}
 Write-RothOpsAlert $a $privatePath
+$saved=$fake.text
+$fake.text=$saved.Replace('prior-close-v1','legacy')
+Reject-Alert { Alert-For (New-Status) }
+$fake.text=$saved
 $s=New-Status ($start+780000)
 $s.evidence.clock='outside'
 $s.evidence.issue='window'

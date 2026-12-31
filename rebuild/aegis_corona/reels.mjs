@@ -4,7 +4,7 @@ export function reelPlan(cents, reduced = false, nextDigit = () => Math.floor(Ma
   const amount = Math.floor((Math.abs(cents) + 50) / 100) * Math.sign(cents) || 0
   const digits = String(Math.abs(amount))
   let faces = digits
-  while (!reduced && amount !== 0 && faces.length < 4) {
+  while (!reduced && faces.length < 4) {
     const extra = nextDigit()
     if (!Number.isInteger(extra) || extra < 0 || extra > 9) return null
     faces += String(extra)
@@ -78,7 +78,7 @@ export function effects(context,stops,result){
     }
     tap(at+replaySpan,.12,t=>.158*(sin(T*342*t)+clicks()-.5)*exp(-48*t))
   }
-  if(result>0){
+  if(result>=0){
     for(let n=0;n<3;n++){
       tap(last+.135+n*.212,.76,t=>{
         const bell=.18*sin(T*1180*t)*exp(-6.8*t)+.094*sin(T*2405*t)*exp(-10*t)
@@ -132,7 +132,7 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
   const stageInfo=within(".rx-timing"),back=within(".rx-return"),report=within(".rx-read")
   const slots=within(".rx-strips")
   const unavailable=within(".rx-unavailable")
-  let mode="door", current=0, waiters=[], rolls=[], drums
+  let mode="door", current=0, shown=null, waiters=[], rolls=[], drums
   let speaker=null,activeSound=null
   function arm(){
     if(!sound())return
@@ -235,6 +235,14 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     rolls.forEach(id=>cancelAnimationFrame(id))
     rolls=[]
     hush()
+    current=0
+    shown=null
+    stageInfo.textContent=""
+    for(const {reel,drum} of drums??[]){
+      reel.removeAttribute("data-moving")
+      drum.style.visibility="hidden"
+      for(const face of drum.children)face.hidden=true
+    }
   }
   function resetMachine(){
     disposeReels()
@@ -259,32 +267,47 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     back.hidden=false
   }
   function showUnavailable(){
+    if(mode==="unavailable")return
+    disposeReels()
     mode="unavailable"
     door.dataset.view=mode
     entry.hidden=true
+    machine.hidden=true
+    back.hidden=true
     unavailable.hidden=false
     report.textContent="Session result unavailable"
+    door.removeAttribute("aria-busy")
     door.setAttribute("aria-label","Session result unavailable. Click to return")
   }
 
-  function spin(){
-    if(!fresh())return
-    const session=readSession()
-    const quiet=motionPref.matches
+  function land(drum,digit){
+    drum.style.visibility=digit===null?"hidden":"visible"
+    if(digit!==null)positionReel(drum,digit)
+  }
+  function reveal(session, immediate){
+    const quiet=immediate||motionPref.matches
     const plan=reelPlan(session?.cents,quiet)
     if(!plan || !["intraday","close"].includes(session.kind)){showUnavailable();return}
     const {amount,faces,steps,stops}=plan
     const when=session.kind==="intraday"?"Intraday":"Close"
     const label=when+(session.date?" "+session.date.slice(5).replace("-","/"):"")+" · USD"
-    current=amount
     if(!drums)drums=createDrums()
-    arm()
     disposeReels()
+    const token=shown={cents:session.cents,kind:session.kind,date:session.date}
+    current=amount
     const values=[current<0?1:current>0?0:null,...Array.from(faces,Number),...Array(4-faces.length).fill(null)]
-    mode="rolling"
     entry.hidden=true
     machine.hidden=false
-    stageInfo.textContent="Counting"
+    unavailable.hidden=true
+    if(immediate){
+      drums.forEach(({drum},i)=>land(drum,values[i]))
+      stageInfo.textContent=label
+      settle(token.cents)
+      return
+    }
+    arm()
+    mode="rolling"
+    stageInfo.textContent=""
     back.hidden=true
     door.dataset.view=mode
     door.setAttribute("aria-busy","true")
@@ -294,15 +317,13 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     const epoch=performance.now()
     function after(seconds,fn){
       const timer=setTimeout(()=>{
-        if(mode!=="rolling")return
-        if(document.hidden||!fresh()){resetMachine();return}
+        if(mode!=="rolling"||shown!==token)return
+        // Expiry and a replacement reading supersede even a queued last stop.
+        resetMachine.sync()
+        if(shown!==token)return
         fn()
       },Math.max(0,seconds*1000-(performance.now()-epoch)))
       waiters.push(timer)
-    }
-    function land(drum,digit){
-      drum.style.visibility=digit===null?"hidden":"visible"
-      if(digit!==null)positionReel(drum,digit)
     }
     drums.forEach(({reel,drum},i)=>{
       const stop=stops[4-i]
@@ -313,7 +334,7 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
       positionReel(drum,initial)
       function roll(){
         const seconds=Math.max(0,(performance.now()-epoch)/1000)
-        if(mode!=="rolling"||seconds>=stop)return
+        if(mode!=="rolling"||shown!==token||seconds>=stop)return
         positionReel(drum,initial+(end-initial)*rollDistance(seconds,stop))
         rolls[i]=requestAnimationFrame(roll)
       }
@@ -324,7 +345,7 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
         reel.removeAttribute("data-moving")
         if(i===0){
           stageInfo.textContent=label
-          settle(session.cents)
+          settle(token.cents)
         }
       })
     })
@@ -337,7 +358,7 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
         reel.setAttribute("data-moving","")
         function respin(){
           const t=Math.max(0,(performance.now()-epoch)/1000-at)
-          if(mode!=="rolling"||t>=replaySpan)return
+          if(mode!=="rolling"||shown!==token||t>=replaySpan)return
           const progress=rollDistance(t,replaySpan)
           positionReel(drum,values[col]+10*progress,values[col]+9)
           rolls[col]=requestAnimationFrame(respin)
@@ -351,8 +372,17 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
       })
     })
   }
+  resetMachine.suspend=()=>{
+    if(mode!=="door")showUnavailable()
+  }
+  resetMachine.sync=()=>{
+    if(mode==="door")return
+    const session=!document.hidden&&fresh()?readSession():null
+    if(shown&&session&&shown.cents===session.cents&&shown.kind===session.kind&&shown.date===session.date)return
+    reveal(session,true)
+  }
   door.addEventListener("click",()=>{
-    if(mode==="door"){spin();return}
+    if(mode==="door"){if(!document.hidden&&fresh())reveal(readSession(),false);return}
     if(mode!=="rolling")resetMachine()
   })
   return resetMachine

@@ -19,7 +19,7 @@ _CLOCK = "/v2/clock"
 _FRESH = timedelta(seconds=2)
 _REASONS = frozenset(("input", "response", "identity", "changed", "restriction", "configuration",
                       "asset", "positions", "orders", "activities", "obligations", "funding",
-                      "clock", "window", "quotes", "stale", "transport"))
+                      "clock", "window", "marks", "stale", "transport"))
 
 
 class _Private(BaseModel):
@@ -29,14 +29,11 @@ class _Private(BaseModel):
         return ()
 
 
-class Quote(_Private):
+class CloseMark(_Private):
     asset: UUID
     symbol: str
-    observed: datetime
-    bid: Decimal
-    ask: Decimal
-    bid_size: int
-    ask_size: int
+    session: date
+    raw_close: Decimal
 
 
 class Position(_Private):
@@ -62,7 +59,10 @@ class Observations(_Private):
     is_open: bool
     next_open: datetime
     next_close: datetime
-    quotes: tuple[Quote, ...]
+    lineage: str
+    shared_sha256: str
+    receipt: str
+    marks: tuple[CloseMark, ...]
     positions: tuple[Position, ...]
     orders: tuple[UUID, ...]
     activities: tuple[Activity, ...]
@@ -93,7 +93,8 @@ def _timestamp(text, issue):
 
 class _Schedule:
     def __init__(self, model):
-        _require(model.keys() == {"assets", "close", "next", "deadline"}, "input")
+        _require(model.keys() == {"assets", "close", "next", "deadline", "basis", "marks",
+                                  "lineage", "shared_sha256", "receipt"}, "input")
         try:
             self.day = date.fromisoformat(model["close"])
             cal = closing_calendar(self.day)
@@ -136,30 +137,20 @@ class _AccountReader(observer._Reader):
         return self._get_json(_CLOCK, 4096)
 
 
-class _SipReader(observer._Reader):
-    _host = "data.alpaca.markets"
-
-    def get(self, path):
-        raise _Blocked("input")
-
-    def quotes(self, names):
-        query = urlencode(dict(symbols=",".join(sorted(names)), feed="sip", currency="USD"))
-        return self._get_json("/v2/stocks/quotes/latest?" + query, 128 << 10)
-
-
-def _quotes(data, names):
-    _require(type(data) is dict and data.keys() == {"quotes"} and type(data["quotes"]) is dict
-             and data["quotes"].keys() == names.keys(), "quotes")
+def _marks(model, assets, day):
+    for key in ("lineage", "shared_sha256", "receipt"):
+        digest = model[key]
+        _require(type(digest) is str and re.fullmatch("[0-9a-f]{64}", digest) and int(digest, 16), "marks")
+    rows = model["marks"]
+    _require(model["basis"] == "prior-close-v1" and type(rows) is list and len(rows) == len(assets), "marks")
     out = []
-    for symbol, uid in names.items():
-        item = data["quotes"][symbol]
-        _require(type(item) is dict, "quotes")
-        bid, ask, bs, size = (item.get(k) for k in ("bp", "ap", "bs", "as"))
-        _require(all(type(v) in (Decimal, int) and Decimal(v).is_finite() and Decimal(v).as_tuple().exponent >= -9
-                     for v in (bid, ask)) and 0 < bid < ask < 10**11
-                 and all(type(v) is int and 0 < v < 10**12 for v in (bs, size)), "quotes")
-        out.append(Quote(asset=uid, symbol=symbol, observed=_timestamp(item.get("t"), "quotes"),
-                         bid=Decimal(bid), ask=Decimal(ask), bid_size=bs, ask_size=size))
+    for (uid, symbol), item in zip(assets.items(), rows, strict=True):
+        _require(type(item) is dict and item.keys() == {"asset_id", "symbol", "session", "raw_close"}
+                 and item["asset_id"] == uid and item["symbol"] == symbol and item["session"] == str(day), "marks")
+        value = item["raw_close"]
+        _require(type(value) is str and re.fullmatch(r"[0-9]{1,11}(?:\.[0-9]{1,9})?", value)
+                 and Decimal(value) > 0, "marks")
+        out.append(CloseMark(asset=UUID(uid), symbol=symbol, session=day, raw_close=Decimal(value)))
     return tuple(out)
 
 
@@ -195,6 +186,7 @@ def _inventory(rows, orders, names):
 def _inspect(provider, expected, model, report, on_identity):
     assets = observer._inputs(provider, expected, model)
     times = _Schedule(model)
+    marks = _marks(model, assets, times.day)
     names = {symbol: UUID(uid) for uid, symbol in assets.items()}
     verified = {"obligations": "unknown", "missing": -1}
     with _AccountReader(provider, model["deadline"]) as reader:
@@ -210,6 +202,7 @@ def _inspect(provider, expected, model, report, on_identity):
                      and asset.get("class") == "us_equity" and asset.get("status") == "active"
                      and asset.get("tradable") is True and asset.get("fractionable") is True, "asset")
             report["assets"] += 1
+        report["marks"] = len(marks)
         entries = _activities(reader.activity(times.prior))
         report["activities"] = len(entries)
         observed = _now()
@@ -221,22 +214,17 @@ def _inspect(provider, expected, model, report, on_identity):
         sent = _now()
         clock = times.check(reader.clock(), sent)
         report["clock"] = times.window(clock["broker"])
-        with _SipReader(provider, model["deadline"]) as source:
-            quotes = _quotes(source.quotes(names), names)
         reader.remaining()
         final = _now()
         _require(observed <= final and abs(final - clock["broker"]) <= _FRESH, "stale")
         _require(times.window(final) == report["clock"], "window")
-        _require(all(q.observed <= final for q in quotes), "quotes")
         if report["clock"] == "opening":
             _require(final - observed <= _FRESH and times.window(observed) == "opening", "stale")
-            _require(all(times.window(q.observed) == "opening" and final - q.observed <= _FRESH for q in quotes),
-                     "quotes")
-        report["quotes"] = len(quotes)
     cash, power = _decimal(row["cash"]), _decimal(row["buying_power"])
     evidence = Observations(
         account=UUID(row["id"]), close=times.day, opening=times.opening, observed=observed, received=final, **clock,
-        quotes=quotes, positions=holdings, orders=pending, activities=entries, cash=cash, power=power,
+        marks=marks, lineage=model["lineage"], shared_sha256=model["shared_sha256"], receipt=model["receipt"],
+        positions=holdings, orders=pending, activities=entries, cash=cash, power=power,
         equity=_decimal(row["equity"]), multiplier=_decimal(row["multiplier"]),
         max_multiplier=_decimal(config["max_margin_multiplier"]),
         obligations=tuple((k, _decimal(row[k]) if row.get(k) is not None else None) for k in observer._OBLIGATIONS))
@@ -258,7 +246,7 @@ def inspect(provider: dict, expected: str, model: dict, *,
     """Private, transient interface for the held planner. Never serialize the second result."""
     report = dict(version=1, held=True, trading=False, bound=False, identity=False, roth="unknown", assets=0,
                   positions=-1, orders=-1, activities=-1, missing=-1, obligations="unknown", funding="unknown", clock="unknown",
-                  quotes=0, issue="response")
+                  marks=0, issue="response")
     try:
         return report, _inspect(provider, expected, model, report, on_identity)
     except _Blocked as error:

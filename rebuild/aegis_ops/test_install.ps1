@@ -8,6 +8,7 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot\..\aegis_reader\task.ps1"
 . "$PSScriptRoot\..\aegis_reader\worker.ps1"
 . "$PSScriptRoot\install.ps1"
+. "$PSScriptRoot\upgrade.ps1"
 . "$PSScriptRoot\task.ps1"
 . "$PSScriptRoot\worker.ps1"
 . "$PSScriptRoot\publish.ps1"
@@ -27,9 +28,9 @@ $checkTest=@{sid='S-1-5-21-111-222-333-1004';boot=$now511-600000;engine='a'*64;b
 $info511=Get-RothOpsStartInfo
 Expect-Ops (!$info511.UseShellExecute -and $info511.CreateNoWindow -and $info511.RedirectStandardInput -and
     $info511.RedirectStandardOutput -and $info511.RedirectStandardError -and $info511.EnvironmentVariables.Count -eq 2 -and
-    $info511.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth511' -and
+    $info511.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth515' -and
     $info511.FileName -ceq 'C:\Program Files\nodejs\node.exe' -and
-    $info511.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth511\ops.mjs"')
+    $info511.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth515\ops.mjs"')
 Expect-Ops (((Get-RothOpsFiles) -join ',') -ceq ('worker.ps1,publish.ps1,alerts.ps1,ops.mjs,ops_entry.py,observer.py,'+
     'session.py,evidence.py,guard.py,guard_journal.py,guard_recovery.py,sizing.py,broker.py,execution.py,'+
     'execution_recovery.py,transition.py,vault.py,qualification.py'))
@@ -78,9 +79,12 @@ Test-OpsDefinition
 function Test-OpsSwap($Fault) {
     $check=$checkTest.Clone()
     $check.bases=@{ops='synthetic'}
+    $check.previous=$check.Clone()
+    $check.pin='8'*64
+    $check.build511='f'*40
     $state=@{updates=0;tick=0;pending=0}
     $label=Get-RothReaderName session
-    $item=[pscustomobject]@{Path='\'+$label;Definition=(New-RothReaderDefinition $machineTest $check session)
+    $item=[pscustomobject]@{Path='\'+$label;Definition=(New-RothOpsDefinition $machineTest $check.previous)
         Name=$label;LastRunTime=[datetime]::Now.AddMinutes(-5);LastTaskResult=0}
     $item|Add-Member ScriptProperty Enabled { return $this.Definition.Settings.Enabled } {
         $this.Definition.Settings.Enabled=[bool]$args[0]
@@ -109,13 +113,14 @@ function Test-OpsSwap($Fault) {
     function Assert-AegisServiceUser {}
     function Confirm-RothOpsHost {}
     function Confirm-RothOpsPackage {}
+    function Sync-RothOpsStop {}
     function Write-RothOpsRollback { $state.rolled=$true }
     function Start-Sleep {
         if ($state.pending) { $state.pending=0;return }
         $state.tick++
         Expect-Ops ($state.tick -eq 1)
         $item.LastRunTime=[datetime]::Now
-        if ($Fault -ceq 'worker') { $item.LastTaskResult=511012 }
+        if ($Fault -ceq 'worker') { $item.LastTaskResult=515012 }
     }
     function Read-RothOpsStatus {
         if ($Fault -ceq 'unreadable') { throw 'Damaged receipt' }
@@ -129,14 +134,18 @@ function Test-OpsSwap($Fault) {
     if ($Fault -cin '','drain') {
         $out=Install-RothOpsTask $machineTest $folder $check $credential
         Expect-Ops ($out.held -and $state.updates -eq 1 -and $state.tick -eq 1 -and $item.Enabled)
+        Expect-Ops ($item.Definition.Actions.Entry.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth515' -and
+            $item.Definition.Actions.Entry.Arguments.EndsWith($check.pin))
         Restore-RothOpsJob $machineTest $folder $check $credential
     } else {
         Reject-Ops { Install-RothOpsTask $machineTest $folder $check $credential }
         if ($Fault -cnotin 'opening','collision') { Expect-Ops $state.rolled }
     }
     if ($Fault -cin 'opening','collision') { Expect-Ops ($state.updates -eq 0 -and $item.Enabled);return }
-    if ($Fault -ceq 'worker') { Expect-Ops ($check.failure -eq 511012) }
+    if ($Fault -ceq 'worker') { Expect-Ops ($check.failure -eq 515012) }
     $prior=Get-RothOpsJob $folder $check $false
+    Expect-Ops ($prior.Definition.Actions.Entry.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth511' -and
+        $prior.Definition.Actions.Entry.Arguments.EndsWith($check.previous.pin))
     Expect-Ops ($prior.Enabled -and $state.updates -eq $(if ($Fault -ceq 'before') {1} else {2}))
 }
 foreach ($caseTest in '','drain','opening','collision','before','after','drill','stale','worker','unreadable','missing') {
@@ -220,6 +229,7 @@ function Test-OpsRetry($Base) {
         try { $created.Write($Bytes,0,$Bytes.Length) } finally { $created.Dispose() }
     }
     function Read-RothReaderReceipt { return 'available' }
+    function Confirm-RothOpsPrior {}
     function Get-RothOpsJob {
         Expect-Ops (!$args[2])
         $fakeJob=[pscustomobject]@{Enabled=$true;State=3;LastTaskResult=$proofTest.status
@@ -325,11 +335,61 @@ function Test-OpsPair($Base) {
     }
     $null=Confirm-RothOpsHost $check
     Confirm-RothOpsPackage $check $check.bases.ops
+    # Hold the installed 5.11 bytes fixed and stage a distinct worker and
+    # fresh mark-based reader. Reconstruct the old digest from prior-ops.
+    $old=$check.Clone()
+    $old.pin=''
+    $old.priorStage="$root\prior-ops"
+    $old.private511="$root\stored"
+    $old.service=$support
+    foreach ($dir in $old.priorStage,$old.private511) { $null=[IO.Directory]::CreateDirectory($dir) }
+    foreach ($leaf in Get-RothOpsFiles) {
+        [IO.File]::Copy("$ops\$leaf","$($old.priorStage)\$leaf")
+    }
+    [IO.File]::AppendAllText("$ops\worker.ps1",'# new release')
+    [IO.File]::AppendAllText("$ops\evidence.py",'# new release')
+    $stub="$root\stored\artifact"
+    [IO.File]::WriteAllText($stub,'fixture')
+    $checkpoint=(Get-FileHash -LiteralPath $stub).Hash.ToLowerInvariant()
+    [IO.File]::Move($stub,"$root\stored\receipt-$checkpoint.json")
+    [IO.File]::WriteAllText("$root\stored\sent-$checkpoint",'')
+    [IO.File]::WriteAllText("$root\stored\archive.json",'{"sha":"'+$checkpoint+'"}')
+    $oldHash=$check.pin
+    $check.pin=''
+    $check.previous=$old
+    $check.bases=$old.bases.Clone()
+    $check.bases.prior=$old.bases.ops
+    $check.bases.ops="$root\host515"
+    $check.build511='e'*40
+    $updated=Confirm-RothOpsHost $check
+    Expect-Ops ($old.pin -ceq $oldHash -and $old.pin -cne $check.pin -and $check.checkpoint -ceq $checkpoint)
+    Publish-RothOpsPackage $check $updated
+    Confirm-RothOpsPackage $check "$root\host515"
+    $pair=Read-RothOpsPin $check.bases $check.pin
+    Expect-Ops ($pair.version -eq 2 -and $pair.previous -ceq $oldHash -and $pair.checkpoint -ceq $checkpoint)
+    foreach ($leaf in 'host511\release.json','host511\evidence.py','host511\HOLD',
+        'prior-ops\worker.ps1','stored\archive.json','aegis_ops\worker.ps1') {
+        $path=Join-Path $root $leaf
+        $saved=[IO.File]::ReadAllBytes($path)
+        [IO.File]::AppendAllText($path,'changed')
+        Reject-Ops { Confirm-RothOpsHost $check }
+        [IO.File]::WriteAllBytes($path,$saved)
+    }
+    $null=Confirm-RothOpsHost $check
+    Confirm-RothOpsPackage $check "$root\host515"
+    Expect-Ops (!(Get-RothOpsStop "$root\host515" $check.sid "$root\host511"))
+    $null=Set-RothOpsStop "$root\host515" $check.sid
+    Sync-RothOpsStop $check
+    Expect-Ops (Get-RothOpsStop "$root\host511" $check.sid)
+    Confirm-RothOpsPackage $old "$root\host511"
+    Confirm-RothOpsPackage $check "$root\host515"
 }
 
 function Test-OpsPublication($Base) {
     $check=$checkTest.Clone()
-    $check.bases=@{ops="$Base\ops"}
+    $check.bases=@{ops="$Base\515";prior="$Base\ops"}
+    $null=[IO.Directory]::CreateDirectory($check.bases.ops)
+    [IO.File]::WriteAllText("$Base\515\HOLD",'HELD')
     $check.private="$Base\old"
     $check.private511="$Base\new"
     $check.service="$Base\support"
@@ -343,13 +403,14 @@ function Test-OpsPublication($Base) {
         market=(Get-FileHash -LiteralPath $marketTest).Hash.ToLowerInvariant()}
     $contextTest=@{private=$check.private;service=$check.service;base=$check.bases.ops;market=$marketTest
         tag=$check.run;engine='fixture';release=$releaseTest}
-    $opsTest=@{private=$privateTest;root=$check.bases.ops;pin=$check.pin;started=$now511-2000}
+    $opsTest=@{private=$privateTest;root=$check.bases.ops;pin=$check.pin;started=$now511-2000
+        prior=$check.bases.prior;archive=@{private="$Base\old";sha=''}}
     $payloadTest=@{mode='session';boot=$check.boot}
     $stampTest=[datetimeoffset]::FromUnixTimeMilliseconds($opsTest.started).LocalDateTime
     $reportTest=[ordered]@{
         session=[ordered]@{version=1;held=$true;trading=$false;bound=$false;mode='session';identity=$false;result='unavailable'}
         evidence=[ordered]@{version=1;held=$true;trading=$false;bound=$false;identity=$true;roth='owner';assets=20
-            positions=0;orders=0;activities=0;obligations='clear';funding='observed';clock='closed';quotes=20
+            positions=0;orders=0;activities=0;obligations='clear';funding='observed';clock='closed';marks=20
             issue='window';detail='history';missing=-1;checked=$now511-1000}
         drill=[ordered]@{version=1;held=$true;trading=$false;bound=$false;checked=$now511-200000;issue='none';scenarios=7}
     }
@@ -384,7 +445,7 @@ function Test-OpsPublication($Base) {
     foreach ($bad in @($wire.Replace('"held":true','"held":false'),$wire.Replace('"bound":false','"bound":true'),
         $wire.Replace('"trading":false','"trading":true'),$wire.Replace('"owner"','"wrong"'),
         $wire.Replace('"assets":20','"assets":22'),$wire.Replace('"window"','"other"'),
-        $wire.Replace('"quotes":20','"quotes":21'),$wire.Replace('"detail"','"secret"'),
+        $wire.Replace('"marks":20','"marks":21'),$wire.Replace('"detail"','"secret"'),$wire.Replace('"marks"','"quotes"'),
         $wire.Replace('"missing":-1','"missing":32'),$wire.Replace('"missing":-1','"missing":-2'),
         $wire.Replace('"version":1','"version":1,"extra":true'),($wire+' '))) {
         Expect-Ops ($wire -cne $bad)
@@ -413,10 +474,43 @@ function Test-OpsPublication($Base) {
         return $shaTest
     }
     $first=New-TestReceipt
+    $proof.checked--
+    $before=New-TestReceipt
+    $proof.checked++
+    $opsTest.archive.sha=$before
+    [IO.File]::Move("$privateTest\receipt-$before.json","$Base\old\receipt-$before.json")
+    [IO.File]::WriteAllText("$Base\old\sent-$before",'')
+    Write-AegisLocal "$Base\old\archive.json" ([ordered]@{sha=$before})
+    $null=[IO.Directory]::CreateDirectory("$Base\RothExecution")
+    $remoteBefore="$Base\RothExecution\receipt-$before.json"
+    Reject-Ops { Publish-RothOpsPoll $contextTest $payloadTest @{} $opsTest }
+    [IO.File]::WriteAllText($remoteBefore,'bad')
+    Reject-Ops { Publish-RothOpsPoll $contextTest $payloadTest @{} $opsTest }
+    Expect-Ops (![IO.File]::Exists("$Base\RothExecution\receipt-$first.json"))
+    [IO.File]::Copy("$Base\old\receipt-$before.json",$remoteBefore,$true)
+    $opsTest.archive.sha='3'*64
+    Reject-Ops { Publish-RothOpsPoll $contextTest $payloadTest @{} $opsTest }
+    $opsTest.archive.sha=$before
     $null=Publish-RothOpsPoll $contextTest $payloadTest @{} $opsTest
     $result=Read-RothOpsStatus $check $stampTest
     $remoteTest="$Base\RothExecution\receipt-$first.json"
     Expect-Ops ($result.archive -ceq 'verified' -and $server.reads -gt 0 -and [IO.File]::Exists($remoteTest))
+    function Test-OpsPrior {
+        $view=@{previous=$check;checkpoint=$first}
+        $mock=[pscustomobject]@{Enabled=$true;State=3;LastRunTime=$stampTest;LastTaskResult=0}
+        $mock|Add-Member ScriptMethod GetInstances { return @{Count=0} }
+        function Get-RothOpsJob { Expect-Ops (!$args[2]);return $mock }
+        Confirm-RothOpsPrior @{} $view
+        $mock.LastTaskResult=511
+        Reject-Ops { Confirm-RothOpsPrior @{} $view }
+        $mock.LastTaskResult=0
+        $view.checkpoint='f'*64
+        Reject-Ops { Confirm-RothOpsPrior @{} $view }
+        $view.checkpoint=$first
+        $mock.LastRunTime=$stampTest.AddMinutes(-9)
+        Reject-Ops { Confirm-RothOpsPrior @{} $view }
+    }
+    Test-OpsPrior
     $server.reads=0
     $null=Publish-RothOpsPoll $contextTest $payloadTest @{} $opsTest
     Expect-Ops ($server.reads -eq 0)

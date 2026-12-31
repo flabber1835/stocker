@@ -1,7 +1,12 @@
 #requires -Version 5.1
+function Get-RothOpsProgram($Check) {
+    if ($Check.ContainsKey('previous')) { return 'C:\ProgramData\AegisMaxRoth515' }
+    return 'C:\ProgramData\AegisMaxRoth511'
+}
+
 function Get-RothOpsArgs($Check) {
     Assert-AegisTransport ($Check.pin -is [string] -and $Check.pin -cmatch '\A[a-f0-9]{64}\z')
-    return '-NoLogo -NonInteractive -NoProfile -File "C:\ProgramData\AegisMaxRoth511\worker.ps1" -OpsPin '+$Check.pin
+    return '-NoLogo -NonInteractive -NoProfile -File "'+(Get-RothOpsProgram $Check)+'\worker.ps1" -OpsPin '+$Check.pin
 }
 
 function New-RothOpsDefinition($Scheduler,$Check) {
@@ -10,7 +15,7 @@ function New-RothOpsDefinition($Scheduler,$Check) {
     $def.Settings.ExecutionTimeLimit='PT4M'
     $action=$def.Actions.Item(1)
     $action.Arguments=Get-RothOpsArgs $Check
-    $action.WorkingDirectory='C:\ProgramData\AegisMaxRoth511'
+    $action.WorkingDirectory=Get-RothOpsProgram $Check
     return $def
 }
 
@@ -30,7 +35,7 @@ function Assert-RothOpsDefinition($Def,$Check,[bool]$Enabled) {
     $action=$Def.Actions.Item(1)
     Assert-AegisTransport ($action.Type -eq 0 -and
         $action.Path -ceq 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -and
-        $action.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth511' -and
+        $action.WorkingDirectory -ceq (Get-RothOpsProgram $Check) -and
         $action.Arguments.Equals((Get-RothOpsArgs $Check),[StringComparison]::Ordinal))
     Assert-AegisTransport ($Def.Triggers.Count -eq 2)
     $seen=@()
@@ -50,7 +55,12 @@ function Assert-RothOpsDefinition($Def,$Check,[bool]$Enabled) {
 
 function Get-RothOpsJob($Folder,$Check,[bool]$Upgraded) {
     Assert-RothReaderAbsent $Folder opening
-    if (!$Upgraded) { return Get-RothReaderJob $Folder $Check session }
+    if (!$Upgraded) {
+        Assert-AegisTransport ($Check.ContainsKey('previous') -and !$Check.previous.ContainsKey('previous') -and
+            $Check.previous.run -ceq $Check.run -and $Check.previous.sid -ceq $Check.sid -and
+            $Check.previous.pin -cne $Check.pin -and $Check.previous.build511 -cne $Check.build511)
+        return Get-RothOpsJob $Folder $Check.previous $true
+    }
     $name=Get-RothReaderName session
     $job=$Folder.GetTask($name)
     Assert-AegisTransport ($job.Path -ceq ('\'+$name))
@@ -74,13 +84,9 @@ function Set-RothOpsJob($Scheduler,$Folder,$Check,$Credential,[bool]$Upgrade) {
     $account="$env:COMPUTERNAME\AegisSvc"
     Assert-AegisTransport ($Credential -and $Credential.UserName -ieq $account -and $Credential.Password.Length -gt 0)
     Assert-AegisServiceUser (Get-LocalUser -Name AegisSvc) $Check.sid
-    if ($Upgrade) {
-        $def=New-RothOpsDefinition $Scheduler $Check
-        Assert-RothOpsDefinition $def $Check $false
-    } else {
-        $def=New-RothReaderDefinition $Scheduler $Check session
-        Assert-RothReaderDefinition $def $Check session $false
-    }
+    $target=if ($Upgrade) { $Check } else { $Check.previous }
+    $def=New-RothOpsDefinition $Scheduler $target
+    Assert-RothOpsDefinition $def $target $false
     $original=Get-RothOpsJob $Folder $Check (!$Upgrade)
     Assert-AegisTransport (!$original.Enabled -and $original.State -eq 1 -and !$original.GetInstances(0).Count)
     # Update only, suppress principal ACE and registration triggers. Never

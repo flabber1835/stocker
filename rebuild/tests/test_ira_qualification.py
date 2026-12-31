@@ -14,7 +14,7 @@ from test_ira_sizing import model
 def test_complete_held_path(disposable_databases, target):
     with ExitStack() as stack:
         group = [stack.enter_context(psycopg.connect(disposable_databases(), autocommit=True)) for _ in range(4)]
-        assert q.exercise(model(target), *group) == dict(held=True, trading=False, scenarios=25)
+        assert q.exercise(model(target), *group) == dict(held=True, trading=False, scenarios=27)
 
 
 def test_envelope_requires_exact_market_binding_and_monotone_history(disposable_databases):
@@ -25,7 +25,7 @@ def test_envelope_requires_exact_market_binding_and_monotone_history(disposable_
             ex.initialize(conn, b)
         with pytest.raises(ValueError):
             vault.seal(db, b, m)
-        peer = q._Peer(e, True)
+        peer = q._Peer(p, e, True)
         adapter = broker.synthetic(b.account, peer.transport)
         group = ex.run(db, b, p, e, e.observed, adapter)
         first = vault.seal(db, b, m)

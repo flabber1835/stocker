@@ -1,4 +1,4 @@
-// Static reviewed assets are inlined so that only / and the existing health probe are public.
+// Inline the display assets. Home Screen icons are served separately on the same private origin.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
@@ -12,7 +12,8 @@ const classic = text => text.replace(/^import .*$/gm, "").replace(/^export /gm, 
 const art = ["calendar.mjs", "motion.mjs", "corona.mjs", "holdings.mjs"]
   .map(name => classic(source(name, "../aegis_display/" + name))).join("\n")
 const reels = classic(source("reels.mjs"))
-if (/<\/script/i.test(art + reels) || /<\/style/i.test(styles)) throw Error("Invalid display asset")
+const enroll = classic(source("enroll.mjs"))
+if (/<\/script/i.test(art + reels + enroll) || /<\/style/i.test(styles)) throw Error("Invalid display asset")
 
 const dateFormat = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", month: "short", day: "numeric",
@@ -21,11 +22,14 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
 
 function head(key) {
   return `<!doctype html>
-<html lang="en" data-corona="58" data-reels="59"><head><meta charset="utf-8">
+<html lang="en" data-corona="58" data-reels="515"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#020309">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Roth IRA · Aegis Max</title>
+<link rel="icon" href="/palace-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/palace-180.png" sizes="180x180">
+<link rel="manifest" href="/palace.webmanifest" crossorigin="use-credentials">
 <style nonce="${key}">${styles}</style></head><body>
 <div id="unavailable" role="status"><div class="rx-signal" aria-hidden="true"></div>
 Roth status unavailable. Refresh to check again.</div>`
@@ -35,42 +39,41 @@ export function renderMissing(key) {
   return head(key) + `<script nonce="${key}">setTimeout(()=>location.reload(),30000)</script></body></html>`
 }
 
-function healthDetails(observed, health, model) {
-  if (!health) return ""
-  const when = value => Number.isSafeInteger(value) && value > 0 && value <= observed
-    ? dateFormat.format(value) : "Unavailable"
-  const line = (name, value) => '<div><dt>' + name + '</dt><dd>' + value + '</dd></div>'
-  const percent = Number.isSafeInteger(health.capacity) && health.capacity >= 0 && health.capacity <= 100
-    ? health.capacity + "%" : "Unknown"
-  const issuer = ["current", "missing", "expired", "unknown"].find(x => x === health.issuer) ?? "unknown"
-  const reader = new Map([["hold", "Identity hold"], ["absent", "Missing"], ["inactive", "Inactive"],
-    ["waiting", "Waiting"], ["available", "Observed"], ["unavailable", "No result"]])
-  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : "Unknown"
-  return line("Model", model ? "Ready" : "Unavailable") +
-    line("NAS verified", when(health.verified)) + line("Reader", reader.get(health.reader) ?? "Unknown") +
-    line("Last account check", when(health.lastRead)) + line("Issuer file", issuer) +
-    line("Near ranking cutoff", count(health.near)) + line("Unresolved issuers", count(health.unresolved)) + line("Issuer conflicts", count(health.conflicts)) +
-    line("Archive capacity used", percent) + (health.blocked === true ? line("Monitor", "Review required") : "")
+function summary(status, overdue, sessionDate, health, model) {
+  const names = {seed:"Initial snapshot", replay:"Archive replay", independent:"Independent capture"}
+  const rows = [
+    ["Engine", "Running"], ["Checked", dateFormat.format(status.observed)],
+    ["Market data", overdue ? "Overdue" : "Current"]
+  ]
+  if (sessionDate) rows.push(["Roth session", sessionDate])
+  rows.push(["Verified close", status.close], ["Required close", status.due], ["Source", names[status.source]])
+  if (health) {
+    const when = value => Number.isSafeInteger(value) && value > 0 && value <= status.observed
+      ? dateFormat.format(value) : "Unavailable"
+    const percent = Number.isSafeInteger(health.capacity) && health.capacity >= 0 && health.capacity <= 100
+      ? health.capacity + "%" : "Unknown"
+    const issuer = ["current", "missing", "expired", "unknown"].find(x => x === health.issuer) ?? "unknown"
+    const reader = new Map([["hold", "Identity hold"], ["absent", "Missing"], ["inactive", "Inactive"],
+      ["waiting", "Waiting"], ["available", "Observed"], ["unavailable", "No result"]])
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : "Unknown"
+    rows.push(["Model", model ? "Ready" : "Unavailable"], ["NAS verified", when(health.verified)],
+      ["Reader", reader.get(health.reader) ?? "Unknown"], ["Last account check", when(health.lastRead)],
+      ["Issuer file", issuer], ["Near ranking cutoff", count(health.near)],
+      ["Unresolved issuers", count(health.unresolved)], ["Issuer conflicts", count(health.conflicts)],
+      ["Archive capacity used", percent])
+    if (health.blocked === true) rows.push(["Monitor", "Review required"])
+  }
+  rows.push(["Strategy books", status.books], ["Voters", status.voters])
+  return rows
 }
 
-function details(status, overdue, available, date, health, model) {
-  const sourceLabel = {seed:"Initial snapshot", replay:"Archive replay", independent:"Independent capture"}
+function details({lines, pending, result}) {
   return `<details class="rx-details">
 <summary><strong>Roth IRA</strong> · Held · Trading disabled</summary>
 <p>Account unbound · Read only</p>
-<p>Core holdings reflect the model at the verified close. ${available ? "The reels show the Roth session result in USD." : "Account performance is unavailable."}</p>
-<dl>
-<div><dt>Engine</dt><dd>Running</dd></div>
-<div><dt>Checked</dt><dd>${dateFormat.format(status.observed)}</dd></div>
-<div><dt>Market data</dt><dd>${overdue ? "Overdue" : "Current"}</dd></div>
-${available && date ? '<div><dt>Roth session</dt><dd>' + date + '</dd></div>' : ''}
-<div><dt>Verified close</dt><dd>${status.close}</dd></div>
-<div><dt>Required close</dt><dd>${status.due}</dd></div>
-<div><dt>Source</dt><dd>${sourceLabel[status.source]}</dd></div>
-${healthDetails(status.observed, health, model)}
-<div><dt>Strategy books</dt><dd>${status.books}</dd></div>
-<div><dt>Voters</dt><dd>${status.voters}</dd></div>
-</dl>${status.source === "independent" ? "" : '<p class="rx-warn">Independent collection pending</p>'}
+<p>Core holdings reflect the model at the verified close. <span class="rx-session">${result ? "The reels show the Roth session result in USD." : "Account performance is unavailable."}</span></p>
+<dl>${lines.map(([name, value]) => '<div><dt>' + name + '</dt><dd>' + value + '</dd></div>').join("")}</dl>
+<p class="rx-warn"${pending ? "" : " hidden"}>${pending ? "Independent collection pending" : ""}</p>
 </details>`
 }
 
@@ -88,7 +91,8 @@ const door = `<button type="button" class="rx-door" aria-label="Click to enter, 
 </button>
 <span class="rx-read" aria-live="polite"></span>`
 
-// Inlined inside the page. Expiry and visibility always take precedence over animation.
+// Every response has an independent remaining lifetime. Include transit and
+// background time in its age, even on platforms where performance.now pauses.
 function mount(data, artTools, wire) {
   const { createHoldings, createCorona, lightSampler } = artTools
   const within = selector => document.querySelector(selector)
@@ -97,70 +101,47 @@ function mount(data, artTools, wire) {
   const missing = within("#unavailable")
   const clock = within(".rx-remaining")
   const motion = matchMedia("(prefers-reduced-motion: reduce)")
-  const startWall = Date.now()
-  const startTick = performance.now()
-  const elapsed = () => Math.max(performance.now(), startTick + Date.now() - startWall)
-  const fresh = () => !document.hidden && elapsed() < data.ttl
-  let refreshing = false, disposed = false, frame = 0, previous = -100, reset = () => {}
+  const stamp = () => ({ tick: performance.now(), wall: Date.now() })
+  const age = start => Math.max(performance.now() - start.tick, Date.now() - start.wall)
+  const initial = stamp()
+  initial.wall -= initial.tick
+  initial.tick = 0
+  let since = initial, valid = false, active = null
+  let poll, expiry, timer, frame, holdings, paint, previous = -100, portrait = ""
+  const fresh = () => valid && !document.hidden && age(since) < data.ttl
+  const reels = wire(within, motion, () => fresh() && data.result && { ...data.result, date: data.sessionDate }, fresh)
 
   function hide() {
-    disposed = true
+    valid = false
     main.hidden = true
     missing.hidden = false
+    clearTimeout(expiry)
+    clearTimeout(timer)
     cancelAnimationFrame(frame)
-    reset()
+    reels.suspend()
   }
-  function refresh() {
+  function leave() {
+    clearTimeout(poll)
+    active?.abort()
+    active = null
     hide()
-    if (!document.hidden && !refreshing) {
-      refreshing = true
-      location.reload()
-    }
   }
   function tick() {
-    if (disposed) return
     if (!fresh()) return hide()
-    if (data.bell === null) return
-    const left = Math.ceil((data.bell - elapsed()) / 1000)
-    if (left <= 0) return refresh()
+    if (data.bell === null) { clock.textContent = ""; return }
+    const left = Math.ceil((data.bell - age(since)) / 1000)
+    if (left <= 0) { hide(); refresh(); return }
     const parts = [Math.floor(left / 3600), Math.floor(left % 3600 / 60), left % 60]
-    clock.textContent = parts.map(x => String(x).padStart(2, "0")).join(":")
-    clock.dateTime = "PT" + left + "S"
-    setTimeout(tick, 250)
-  }
-  setTimeout(hide, Math.max(0, data.ttl - elapsed()))
-  const reload = () => {
-    if (document.hidden) return
-    // Allow an active reveal to finish, bounded by the hard evidence expiry.
-    const state = within(".rx-door").dataset.view
-    if (fresh() && state === "rolling") {
-      setTimeout(reload, 1000)
-    } else refresh()
-  }
-  setTimeout(reload, Math.min(30000, Math.max(1000, data.ttl - elapsed())))
-  addEventListener("pagehide", hide)
-  addEventListener("pageshow", event => { if (event.persisted) refresh() })
-  document.addEventListener("visibilitychange", () => document.hidden ? hide() : refresh())
-  if (!fresh()) return
-
-  reset = wire(within, motion, () => {
-    if (elapsed() >= 30000) {
-      refresh()
-      return null
+    const label = parts.map(x => String(x).padStart(2, "0")).join(":")
+    if (clock.textContent !== label) {
+      clock.textContent = label
+      clock.dateTime = "PT" + left + "S"
     }
-    return data.result && { ...data.result, date: data.sessionDate }
-  }, fresh)
-  tick()
-  if (disposed) return
-  missing.hidden = true
-  main.hidden = false
-  if (!data.model) return
-  const holdings = createHoldings(screen)
-  holdings.update(data.model.slots)
-  const canvas = within(".cp-sky")
-  const paint = createCorona(canvas, data.model.days, lightSampler(data.model.days))
+    timer = setTimeout(tick, 250)
+  }
   function draw(now) {
-    if (disposed || !fresh()) return hide()
+    if (!fresh()) return hide()
+    if (!paint) return
     if (now - previous >= 32) {
       previous = now
       paint(now / 1000)
@@ -168,21 +149,129 @@ function mount(data, artTools, wire) {
     }
     if (!motion.matches) frame = requestAnimationFrame(draw)
   }
-  motion.addEventListener("change", () => {
+  function updateSummary() {
+    const dl = within(".rx-details dl")
+    const rows = data.lines.map(([name, value]) => {
+      const row = document.createElement("div")
+      const dt = document.createElement("dt"), dd = document.createElement("dd")
+      dt.textContent = name
+      dd.textContent = value
+      row.append(dt, dd)
+      return row
+    })
+    dl.replaceChildren(...rows)
+    within(".rx-warn").textContent = data.pending ? "Independent collection pending" : ""
+    within(".rx-warn").hidden = !data.pending
+    within(".rx-session").textContent = data.result ? "The reels show the Roth session result in USD." :
+      "Account performance is unavailable."
+    screen.dataset.state = data.overdue ? "stale" : "suspended"
+    screen.dataset.model = data.model ? "ready" : "missing"
+    within(".cp-screen .rx-signal").setAttribute("aria-label", data.overdue ? "Status stale" : "Automatic trading suspended")
+    within(".rx-phase").textContent = data.bell === null ? "Market clock unavailable" :
+      data.open ? "Market closes in" : "Market opens in"
+    within(".rx-note").textContent = data.overdue ? "Market data overdue" : "Model holdings unavailable"
+  }
+  function apply(next, start) {
+    if (document.hidden || next?.version !== 515 || !Number.isSafeInteger(next.ttl) ||
+        next.ttl > 150000 || age(start) >= next.ttl ||
+        (next.bell !== null && (!Number.isSafeInteger(next.bell) || age(start) >= next.bell))) {
+      hide()
+      return false
+    }
+    data = next
+    since = start
+    if (start !== initial) updateSummary()
+    const key = JSON.stringify(data.model)
+    if (key !== portrait) {
+      const canvas = within(".cp-sky")
+      if (data.model) {
+        holdings ??= createHoldings(screen)
+        holdings.update(data.model.slots)
+        paint = createCorona(canvas, data.model.days, lightSampler(data.model.days))
+      } else {
+        paint = null
+        if (holdings) {
+          holdings.update([])
+          within(".cp-title").textContent = "Core holdings"
+        }
+      }
+      canvas.hidden = !data.model
+      within(".cp-grid").hidden = !data.model
+      within(".rx-note").hidden = Boolean(data.model)
+      portrait = key
+      previous = -100
+    }
+    clearTimeout(expiry)
+    clearTimeout(timer)
     cancelAnimationFrame(frame)
-    draw(performance.now())
+    valid = true
+    missing.hidden = true
+    main.hidden = false
+    expiry = setTimeout(hide, Math.max(0, data.ttl - age(since)))
+    reels.sync()
+    tick()
+    if (paint) draw(performance.now())
+    return valid
+  }
+  function schedule() {
+    clearTimeout(poll)
+    if (!document.hidden) {
+      const remaining = data.ttl - age(since)
+      poll = setTimeout(refresh, valid ? Math.min(20000, Math.max(1000, remaining / 2)) : 3000)
+    }
+  }
+  async function refresh() {
+    if (active || document.hidden) return
+    const request = new AbortController()
+    active = request
+    const start = stamp()
+    const deadline = setTimeout(() => request.abort(), 8000)
+    try {
+      const response = await fetch("/", { headers: { Accept: "application/json" }, cache: "no-store",
+        credentials: "same-origin", mode: "same-origin", redirect: "error", signal: request.signal })
+      if (active !== request) return
+      if (!response.ok || response.headers.get("content-type") !== "application/json") return hide()
+      const next = await response.json()
+      if (active === request && !request.signal.aborted) apply(next, start)
+    } catch {
+      if (active === request) hide()
+    } finally {
+      clearTimeout(deadline)
+      if (active === request) {
+        active = null
+        schedule()
+      }
+    }
+  }
+  addEventListener("pagehide", leave)
+  addEventListener("pageshow", event => { if (event.persisted) refresh() })
+  document.addEventListener("visibilitychange", () => document.hidden ? leave() : refresh())
+  motion.addEventListener?.("change", () => {
+    cancelAnimationFrame(frame)
+    if (paint && fresh()) draw(performance.now())
   })
-  draw(0)
+  apply(data, initial)
+  schedule()
 }
 
-export function renderFace({status, portrait, now, bell, key, overdue, expires, session, health}) {
+export function presentation({status, portrait, now, bell, overdue, expires, session, health}) {
   const model = overdue ? null : portrait
   const ttl = Math.min(status.observed + 150000, expires) - now
-  if (!Number.isSafeInteger(ttl) || ttl <= 0) return renderMissing(key)
+  if (!Number.isSafeInteger(ttl) || ttl <= 0) return null
   const result = model && bell && Number.isSafeInteger(session?.cents) && Math.abs(session.cents) < 999950 &&
     session.kind === (bell.open ? "intraday" : "close") ? { kind: session.kind, cents: session.cents } : null
   const sessionDate = result && /^\d{4}-\d{2}-\d{2}$/.test(session.date) ? session.date : null
-  const data = JSON.stringify({model, result, sessionDate, ttl, bell:bell ? bell.at - now : null}).replaceAll("<", "\\u003c")
+  const lines = summary(status, overdue, sessionDate, health, model)
+  return { version: 515, model, result, sessionDate, ttl, bell: bell ? bell.at - now : null,
+    open: Boolean(bell?.open), overdue, lines, pending: status.source !== "independent" }
+}
+
+export function renderFace(input) {
+  const { key, bell, overdue } = input
+  const state = presentation(input)
+  if (!state) return renderMissing(key)
+  const { model } = state
+  const data = JSON.stringify(state).replaceAll("<", "\\u003c")
   const note = overdue ? "Market data overdue" : "Model holdings unavailable"
   return head(key) + `<main hidden>
 <section class="cp-screen" data-state="${overdue ? "stale" : "suspended"}" data-model="${model ? "ready" : "missing"}">
@@ -193,9 +282,10 @@ export function renderFace({status, portrait, now, bell, key, overdue, expires, 
 ${door}
 <section class="cp-core" aria-label="Model holdings">
 <h2 class="cp-title" aria-live="polite">Core holdings</h2>
-${model ? '<div class="cp-grid"></div>' : '<p class="rx-note">' + note + '</p>'}
+<div class="cp-grid"${model ? "" : " hidden"}></div>
+<p class="rx-note"${model ? " hidden" : ""}>${model ? "" : note}</p>
 </section></section>
-${details(status, overdue, Boolean(result), sessionDate, health, model)}</main>
+${details(state)}</main>
 <script nonce="${key}">
 ;(() => {
  const art = (() => {
@@ -207,6 +297,10 @@ ${reels}
  return wireReels
  })()
  ;(${mount.toString()})(${data}, art, wire)
+ ;(() => {
+${enroll}
+ enrollWelcome(document.querySelector(".rx-door"))
+ })()
 })()
 </script></body></html>`
 }

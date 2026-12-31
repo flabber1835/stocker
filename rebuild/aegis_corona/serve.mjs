@@ -1,13 +1,34 @@
 // Reuse the owner-only 5.5 HTTP server and its independent heartbeat.
 import { join } from "node:path"
+import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { bells, sessionUntil } from "./bells.mjs"
 import * as face from "./face.mjs"
+import { createWelcome } from "./welcome.mjs"
 import { validPortrait } from "./portrait.mjs"
+
+const assets = new Map()
+assets.set("/welcome-worker.js", {
+  type: "text/javascript; charset=utf-8", body: readFileSync(new URL("welcome-worker.js", import.meta.url))
+})
+for (const size of [32, 180, 192, 512]) {
+  const name = "palace-" + size + ".png"
+  assets.set("/" + name, { type: "image/png", body: readFileSync(new URL(name, import.meta.url)) })
+}
+assets.set("/palace.webmanifest", {
+  type: "application/manifest+json",
+  body: JSON.stringify({
+    name: "Aegis Max", short_name: "Aegis Max", start_url: "/", scope: "/", display: "standalone",
+    theme_color: "#020309", background_color: "#020309",
+    icons: [192, 512].map(size => ({
+      src: "/palace-" + size + ".png", sizes: size + "x" + size, type: "image/png"
+    }))
+  })
+})
 
 const support = "C:\\ProgramData\\AegisMaxRoth55"
 const installed = fileURLToPath(import.meta.url) === join(support, "corona", "serve.mjs")
-const { createDisplay, readDisplayText } = await import(installed ? "../display.mjs" : "../aegis_roth/display.mjs")
+const { createDisplay, readDisplayText } = await import(installed ? "./server.mjs" : "../aegis_roth/display.mjs")
 
 async function record(path, limit) {
   const text = await readDisplayText(path, limit)
@@ -39,11 +60,11 @@ async function projected(root, status, deadline) {
   return null
 }
 
-export function createServer58({ origin, login, root }, boot, renderer = face) {
+export function createServer58({ origin, login, root }, boot, renderer = face, sender = null) {
   if (!Number.isSafeInteger(boot) || boot <= 0) throw Error("Missing boot")
   return createDisplay({ origin, login, root }, {
-    boot,
-    async render(status, key) {
+    boot, assets, sender,
+    async render(status, key, snapshot) {
       const deadline = deadlineAfter(status.close)
       const row = await projected(root, status, deadline)
       let health = null
@@ -61,7 +82,8 @@ export function createServer58({ origin, login, root }, boot, renderer = face) {
       const expires = Math.min(status.observed + 150000, overdue ? Infinity : due, until ?? Infinity)
       const portrait = row && !overdue ? { days: row.days, slots: row.slots } : null
       if (now >= expires) throw Error("Expired status")
-      const body = await renderer.renderFace({ status, portrait, now, bell: bells(now), key, overdue, expires, session, health })
+      const input = { status, portrait, now, bell: bells(now), key, overdue, expires, session, health }
+      const body = snapshot ? JSON.stringify(renderer.presentation(input)) : await renderer.renderFace(input)
       return { body, expires }
     },
     missing: key => renderer.renderMissing(key)
@@ -95,7 +117,9 @@ if (import.meta.main) {
     if (!installed || process.argv.length !== 3 || !/^[1-9]\d{0,15}$/.test(process.argv[2])) throw Error()
     const { origin, login } = await record(join(support, "settings.json"), 8192)
     const root = "C:\\Users\\AegisSvc\\AppData\\Local\\AegisMaxRoth55"
-    createServer58({ origin, login, root }, Number(process.argv[2])).listen(8186, "127.0.0.1")
+    const sender = createWelcome(origin, process.env.AEGIS_WELCOME_KEY)
+    delete process.env.AEGIS_WELCOME_KEY
+    createServer58({ origin, login, root }, Number(process.argv[2]), face, sender).listen(8186, "127.0.0.1")
   } catch {
     process.exitCode = 58
   }

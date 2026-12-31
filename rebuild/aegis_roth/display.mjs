@@ -100,29 +100,40 @@ export function createDisplay({ origin, login, root }, view) {
   return createServer({ requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
     const key = randomBytes(18).toString("base64")
     const reply = (code, body = "", type = "text/plain") => res.writeHead(code, {
-      "Content-Type": type, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+      "Content-Type": type, "Cache-Control": "no-store", "Vary": "Accept", "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'; " +
-        "frame-ancestors 'none'; script-src 'nonce-" + key + "'; style-src 'nonce-" + key + "'"
+        "frame-ancestors 'none'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; script-src 'nonce-" + key + "'; style-src 'nonce-" + key + "'"
     }).end(body)
     const headers = req.headersDistinct
     if (req.socket.remoteAddress !== "127.0.0.1" ||
         headers.host?.length !== 1 || headers.host[0] !== host ||
         headers["tailscale-user-login"]?.length !== 1 || headers["tailscale-user-login"][0] !== login ||
         (headers.origin && (headers.origin.length !== 1 || headers.origin[0] !== origin))) return reply(403)
+    if (view?.sender && req.method === "POST" && req.url === "/welcome") {
+      if (headers.origin?.[0] !== origin ||
+          (headers["sec-fetch-site"] && headers["sec-fetch-site"][0] !== "same-origin")) return reply(403)
+      try { return reply(await view.sender.welcome(req)) } catch { return reply(503) }
+    }
     if (req.method !== "GET") return reply(405)
+    if (view?.sender && req.url === "/welcome-key")
+      return reply(200, JSON.stringify({ key: view.sender.key }), "application/json")
+    const asset = view?.assets?.get(req.url)
+    if (asset) return reply(200, asset.body, asset.type)
     if (req.url !== "/" && req.url !== "/health.json") return reply(404)
+    const snapshot = view && req.url === "/" && headers.accept?.length === 1 && headers.accept[0] === "application/json"
     try {
       const status = await readStatus(path)
       if (view) requireValid(status.boot === view.boot)
       if (req.url === "/health.json") return reply(200, health(status), "application/json")
       if (view) {
-        const { body, expires } = await view.render(status, key)
+        const { body, expires } = await view.render(status, key, snapshot)
         requireValid(JSON.stringify(await readStatus(path)) === JSON.stringify(status) && Date.now() < expires)
-        return reply(200, body, "text/html; charset=utf-8")
+        return reply(200, body, snapshot ? "application/json" : "text/html; charset=utf-8")
       }
       return reply(200, page(status, key), "text/html; charset=utf-8")
     } catch {
+      if (snapshot) return reply(503)
       if (view && req.url === "/") {
         try {
           return reply(503, await view.missing(key), "text/html; charset=utf-8")

@@ -1,12 +1,13 @@
-# Release 5.11 — held Roth evidence
+# Held Roth evidence through release 5.15
 
 ## Observation boundary
 
 The caller verifies the current held boot, independent publication, receipt,
 projection and absence of a blocked decision before requesting an observation.
-It rechecks the generation and hold on return. Pass only the adjacent XNYS
-close and next opening dates, deadline in UTC milliseconds and projected
-asset IDs and symbols including BIL. Reject a future close, nonadjacent
+It rechecks the generation and hold on return. Pass the adjacent XNYS
+close and next opening dates, deadline in UTC milliseconds, verified
+lineage, Shared and receipt digests and the projected identities and raw
+close marks including BIL. Reject a future close, nonadjacent
 opening or time past the next close plus 45 minutes. Keep the existing
 private credentials and independently entered account number inside the
 isolated read process. Use the same TLS and response checks as the
@@ -15,7 +16,7 @@ proxy, automatic order actions, or widening of older readers' allowlists.
 
 Read the account first and verify its number and UUID. Check active
 unrestricted USD status, 1× settings, fractional capability, positions and
-open orders before any quotes. Match each expected tradable fractional US
+open orders before checking the clock. Match each expected tradable fractional US
 equity and BIL by UUID and symbol. Verify unchanged account, configuration,
 positions and orders again. A changed or incomplete second read never
 establishes identity. These reads cannot freeze an account or prove
@@ -24,24 +25,31 @@ subtype. No API key grants capital authority.
 
 For a paired session read, keep the stable account UUID in process only.
 Hand it directly to the session reader after the second matching snapshot,
-even if a later clock or quote is unavailable. Require this exact UUID
+even if a later clock is unavailable. Require this exact UUID
 and account number before the history request and on the final account
 read. An explicit UUID or account type contradiction takes precedence
 over generic drift or missing balance evidence. Never serialize the pin.
 
+For [5.15 prior-close pricing](aegis-roth-paper-pricing.md), the separate
+515 private cache binds the boot, pricing version and exact selected
+generation. Select exactly one projected mark per requested UUID and
+symbol, in asset order. Reject ambiguous identities including a second
+symbol for one UUID or another UUID for the same symbol. Match each
+session to the selected close. Preserve positive Decimal strings at up
+to nine fractional places. Validate on both sides of the read boundary.
+Never include unrelated marks or the entire book in a credentialed
+request. Count verified marks only after all asset checks. Keep the
+historical date distinct from the current account timestamp.
+
 Use only the documented [US clock](https://docs.alpaca.markets/us/reference/legacyclock)
-and the [latest stock quotes](https://docs.alpaca.markets/us/reference/stocklatestquotes-1)
-in addition to the account observation and limited activity reads. Keep
-the stock request on a separate TLS connection to data.alpaca.markets,
-with exactly the sorted projected symbols, explicit SIP and USD. Request
-every quote in one GET. Check both sides, sizes, exact coverage, source
-times and uncrossed prices. Never fall back to delayed or single-venue
-data. Match the clock's current state and following bells to XNYS,
+in addition to account, asset and limited activity reads. Remove the
+5.11 latest-quote request completely. No quote fallback is permitted.
+Match the clock's current state and following bells to XNYS,
 including holidays and early closes. Require two-second freshness of
-the clock, quotes and final account observation for an opening sample.
+the clock and final account observation for an opening sample.
 Only 09:32 inclusive through 09:45 exclusive Eastern on the expected
 opening can satisfy the timing check. Outside that interval an observation
-can check availability but remains blocked. A quote does not establish
+can check availability but remains blocked. The close cannot establish
 an executable price, absence of a halt or an acceptable spread.
 
 ## Accounting and privacy
@@ -50,14 +58,14 @@ Review a complete bounded [activity page](https://docs.alpaca.markets/us/referen
 from just before the model close. These filters apply to creation times.
 Any unresolved activity, open order, nonempty inventory or ambiguous
 obligation blocks a clean first formation. Preserve the joint account,
-instrument, balance, activity, clock and bid/ask observations only as a
+instrument, balance, activity, clock and prior-close observations only as a
 typed in-memory result. Leave unknown balances unknown. Distinguish
 reported cash and buying power from verified settled cash. No unsettled
 credit, forecast proceeds or asset liquidation value funds a purchase.
 Even matching positive cash and buying power at 1× cannot establish
 settlement, authority or a live capital limit.
 
-Report a redacted integer `missing` on the 5.11 evidence record only.
+Report a redacted integer `missing` on the operations evidence record only.
 Use -1 until the first account passes identity and restriction checks
 and the obligation fields can be inspected. Use 0 for complete field
 visibility. Set bits 0 through 4 for missing or null accrued_fees,
@@ -94,6 +102,6 @@ Never propagate a performance inference into funding or settlement.
 
 Qualification uses only synthetic in-memory transports. Test endpoint
 selection and refusal, unknown and contradictory evidence, duplicate or
-missing symbols, crossed and stale prices, clock boundaries, inconsistent
+missing symbols, mismatched dates or marks, clock boundaries, inconsistent
 inventory, missing transfer amounts and redaction. No test may call a
 broker, a deployed account, an installed service or an external clock.
