@@ -28,8 +28,8 @@ function Assert-TimingFile($Path,$Expected) {
         (Get-FileHash -LiteralPath $Path).Hash -ine $Expected) { throw 'Unexpected file' }
 }
 
-function Read-TimingPackage($Root,$Digest526) {
-    $package=Read-TimingManifest $Root $Digest526
+function Read-TimingPackage($Root,$Digest529) {
+    $package=Read-TimingManifest $Root $Digest529
     $leaves='worker.ps1','timing.mjs','timing_entry.py','timing.py','HOLD'
     if ($package.version -isnot [int] -or $package.version -ne 1 -or
         $package.build -isnot [string] -or $package.build -cnotmatch '\A[a-f0-9]{40}\z' -or
@@ -55,30 +55,35 @@ function Write-TimingOnce($Path,[string]$Text) {
 
 function ConvertFrom-TimingOutput([string]$Text) {
     $report=$Text|ConvertFrom-Json
-    $times='setup_ms','first_ms','second_ms','clock_ms','read_ms','total_ms'
-    Assert-AegisSplitKeys $report (@('version','held','trading','bound','calls','assets','rows1','rows2','passed')+$times)
+    $parts='setup_ms','account_ms','headers1_ms','body1_ms','validate1_ms','headers2_ms','body2_ms','validate2_ms'
+    $sizes='bytes1','bytes2','decoded2'
+    $keys=@('version','held','trading','bound','calls','assets','rows1','rows2','gzip')+$parts+$sizes+'total_ms'
+    Assert-AegisSplitKeys $report $keys
+    Assert-AegisTransport (($report.PSObject.Properties.Name -join ',') -ceq ($keys -join ',') -and
+        $Text.Equals(($report|ConvertTo-Json -Compress),[StringComparison]::Ordinal))
     Assert-RothOpsFlags $report
-    foreach ($key in $times) {
-        Assert-AegisTransport ($report.$key -is [int] -and $report.$key -ge 1 -and $report.$key -le 65000)
-    }
-    $sum=$report.first_ms+$report.second_ms+$report.clock_ms
-    $elapsed=$report.setup_ms+$report.read_ms
-    Assert-AegisTransport ($Text.Equals(($report|ConvertTo-Json -Compress),[StringComparison]::Ordinal) -and
-        $report.calls -is [int] -and $report.calls -eq 13 -and $report.assets -is [int] -and
-        $report.assets -ge 1 -and $report.assets -le 21 -and $report.passed -is [bool] -and
-        $report.passed -eq ($report.read_ms -le 2000) -and
-        $report.total_ms -ge ($elapsed-1) -and $report.total_ms -le $elapsed -and
-        $report.rows1 -eq $report.rows2 -and $report.read_ms -ge ($sum-2) -and $report.read_ms -le $sum)
+    Assert-AegisTransport ($report.calls -is [int] -and $report.calls -eq 3 -and $report.assets -is [int] -and
+        $report.assets -ge 1 -and $report.assets -le 21 -and $report.gzip -is [bool])
     foreach ($key in 'rows1','rows2') {
         Assert-AegisTransport ($report.$key -is [int] -and $report.$key -ge $report.assets -and $report.$key -le 100000)
     }
+    foreach ($key in $sizes) {
+        Assert-AegisTransport ($report.$key -is [int] -and $report.$key -ge 1 -and $report.$key -le 9999999)
+    }
+    Assert-AegisTransport ($report.rows1 -eq $report.rows2 -and ($report.gzip -or $report.bytes2 -eq $report.decoded2))
+    $sum=0
+    foreach ($key in $parts+'total_ms') {
+        Assert-AegisTransport ($report.$key -is [int] -and $report.$key -ge 1 -and $report.$key -le 60000)
+        if ($key -cne 'total_ms') { $sum+=$report.$key }
+    }
+    Assert-AegisTransport ($report.total_ms -ge ($sum-7) -and $report.total_ms -le $sum)
     return $report
 }
 
 function Get-TimingStartInfo {
     $info=Get-RothReaderStartInfo
-    $info.WorkingDirectory='C:\ProgramData\AegisMaxRoth526'
-    $info.Arguments='--no-warnings "C:\ProgramData\AegisMaxRoth526\timing.mjs"'
+    $info.WorkingDirectory='C:\ProgramData\AegisMaxRoth529'
+    $info.Arguments='--no-warnings "C:\ProgramData\AegisMaxRoth529\timing.mjs"'
     return $info
 }
 
@@ -104,8 +109,8 @@ function Invoke-TimingNode($Payload,$Private59) {
 }
 
 function Assert-TimingWindow($Now) {
-    # December 31, 2026 only. Require more than two minutes before the close.
-    Assert-AegisTransport ($Now -is [long] -and $Now -ge 1798727400000L -and $Now -lt 1798750680000L)
+    # Independent close publication window through Pacific midnight, December 31 only.
+    Assert-AegisTransport ($Now -is [long] -and $Now -ge 1798753620000L -and $Now -lt 1798790400000L)
 }
 
 function Confirm-TimingHost($Ctx,$Now) {
@@ -119,7 +124,7 @@ function Confirm-TimingHost($Ctx,$Now) {
     Assert-AegisTransport ($boot -eq $Ctx.package.boot -and $Now -ge $boot)
     $raw=Read-RothReaderData "$($Ctx.service)\current.json" 1MB
     $market=($raw|ConvertFrom-Json).result
-    $frame=@{boot=$boot;checked=$Now;source='seed';next='2026-12-31';close='2026-12-30'
+    $frame=@{boot=$boot;checked=$Now;source='independent';next='2027-01-04';close='2026-12-31'
         lineage=$market.lineage;shared_sha256=$market.shared_sha256}
     $selected=Assert-RothReaderSelection $Ctx.service $frame opening
     Assert-AegisTransport ($raw.Equals($selected,[StringComparison]::Ordinal) -and
@@ -153,63 +158,64 @@ function Invoke-TimingReview($Ctx) {
     Assert-RothOpsAccess $bases (Read-RothOpsPin $bases $package.ops) $sid
     $selected=Confirm-TimingHost $Ctx (Get-RothReaderClock)
     $completed=Get-RothReaderClock
+    Assert-TimingWindow $completed
     Assert-AegisTransport ($before.Equals($selected,[StringComparison]::Ordinal) -and
-        $started -le $completed -and $completed-$started -lt 90000 -and $completed -lt 1798750800000L -and
+        $started -le $completed -and $completed-$started -lt 90000 -and
         [IO.File]::ReadAllText("$private\timing.claim") -ceq $package.run)
     $receipt=[ordered]@{run=$package.run;observed=$completed;report=$result}
     Write-TimingOnce "$private\timing.json" ($receipt|ConvertTo-Json -Depth 4 -Compress)
 }
 
-function Invoke-TimingWorker([string]$Digest526) {
+function Invoke-TimingWorker([string]$Digest529) {
     Add-Type -AssemblyName System.Security
-    $root526='C:\ProgramData\AegisMaxRoth526'
-    $pkg526=Read-TimingPackage $root526 $Digest526
+    $root529='C:\ProgramData\AegisMaxRoth529'
+    $pkg529=Read-TimingPackage $root529 $Digest529
     $installed515='C:\ProgramData\AegisMaxRoth515'
     # Verify the bootstrap before importing the prior reader. It then checks its transitive set.
-    $prior526=Read-TimingManifest $installed515 $pkg526.ops
-    if ($prior526.build -cne 'd65ad37f7072f6930d70a7cf7786870baaedd6e8') { throw 'Unexpected observer' }
-    Assert-TimingFile "$installed515\worker.ps1" ($prior526.files.'ops-worker.ps1').ToLowerInvariant()
+    $prior529=Read-TimingManifest $installed515 $pkg529.ops
+    if ($prior529.build -cne 'd65ad37f7072f6930d70a7cf7786870baaedd6e8') { throw 'Unexpected observer' }
+    Assert-TimingFile "$installed515\worker.ps1" ($prior529.files.'ops-worker.ps1').ToLowerInvariant()
     . "$installed515\worker.ps1"
-    $locations526=Get-RothOpsBases -Upgrade
-    $ops526=Read-RothOpsPin $locations526 $pkg526.ops
-    foreach ($leaf526 in 'backup.ps1','service_probe.ps1','rehearsal_worker.ps1','roth_worker.ps1') {
-        . "$($locations526.engine)\$leaf526"
+    $locations529=Get-RothOpsBases -Upgrade
+    $ops529=Read-RothOpsPin $locations529 $pkg529.ops
+    foreach ($leaf529 in 'backup.ps1','service_probe.ps1','rehearsal_worker.ps1','roth_worker.ps1') {
+        . "$($locations529.engine)\$leaf529"
     }
-    . "$($locations526.reader)\worker.ps1"
-    . "$($locations526.reader)\protected.ps1"
-    . "$($locations526.support)\worker.ps1"
-    . "$($locations526.ops)\alerts.ps1"
-    $who526=Get-AegisProbeIdentity
-    Assert-AegisProbeIdentity $who526 $who526.LocalSid
-    Assert-AegisTransport ($pkg526.sid -ceq $who526.Sid)
-    Assert-RothOpsAccess $locations526 $ops526 $who526.Sid
-    Assert-RothReaderAccess $root526 $true $who526.Sid
-    foreach ($item526 in Get-ChildItem -LiteralPath $root526 -Force) {
-        Assert-RothReaderAccess $item526.FullName $false $who526.Sid
+    . "$($locations529.reader)\worker.ps1"
+    . "$($locations529.reader)\protected.ps1"
+    . "$($locations529.support)\worker.ps1"
+    . "$($locations529.ops)\alerts.ps1"
+    $who529=Get-AegisProbeIdentity
+    Assert-AegisProbeIdentity $who529 $who529.LocalSid
+    Assert-AegisTransport ($pkg529.sid -ceq $who529.Sid)
+    Assert-RothOpsAccess $locations529 $ops529 $who529.Sid
+    Assert-RothReaderAccess $root529 $true $who529.Sid
+    foreach ($item529 in Get-ChildItem -LiteralPath $root529 -Force) {
+        Assert-RothReaderAccess $item529.FullName $false $who529.Sid
     }
-    $reader526=Read-RothReaderRelease $locations526.reader $who526.Sid $true
-    $config526=[IO.File]::ReadAllText("$($locations526.support)\settings.json")|ConvertFrom-Json
-    Assert-AegisTransport ($reader526.run -ceq $ops526.run -and $reader526.engine -ceq $ops526.engine -and
-        $reader526.build -ceq $ops526.reader -and $reader526.support -ceq $ops526.support -and
-        $config526.build -ceq $reader526.support -and $config526.sid -ceq $who526.Sid)
-    $ctx526=@{root=$root526;digest=$Digest526;package=$pkg526;bases=$locations526;config=$config526;reader=$reader526
-        readerDir=Join-Path $who526.Local 'AegisMaxRoth59'
-        service=Join-Path $who526.Local 'AegisMaxRoth55'
-        private=Join-Path $who526.Local 'AegisMaxRoth526'}
-    New-AegisPrivateDirectory $ctx526.private
-    foreach ($dir526 in $ctx526.readerDir,$ctx526.service,$ctx526.private) {
-        Assert-AegisRegular $dir526 $true
-        Assert-AegisPrivate $dir526
+    $reader529=Read-RothReaderRelease $locations529.reader $who529.Sid $true
+    $config529=[IO.File]::ReadAllText("$($locations529.support)\settings.json")|ConvertFrom-Json
+    Assert-AegisTransport ($reader529.run -ceq $ops529.run -and $reader529.engine -ceq $ops529.engine -and
+        $reader529.build -ceq $ops529.reader -and $reader529.support -ceq $ops529.support -and
+        $config529.build -ceq $reader529.support -and $config529.sid -ceq $who529.Sid)
+    $ctx529=@{root=$root529;digest=$Digest529;package=$pkg529;bases=$locations529;config=$config529;reader=$reader529
+        readerDir=Join-Path $who529.Local 'AegisMaxRoth59'
+        service=Join-Path $who529.Local 'AegisMaxRoth55'
+        private=Join-Path $who529.Local 'AegisMaxRoth529'}
+    New-AegisPrivateDirectory $ctx529.private
+    foreach ($dir529 in $ctx529.readerDir,$ctx529.service,$ctx529.private) {
+        Assert-AegisRegular $dir529 $true
+        Assert-AegisPrivate $dir529
     }
-    Invoke-TimingReview $ctx526
+    Invoke-TimingReview $ctx529
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
-    if ($PSScriptRoot -cne 'C:\ProgramData\AegisMaxRoth526') { exit 526 }
+    if ($PSScriptRoot -cne 'C:\ProgramData\AegisMaxRoth529') { exit 529 }
     try {
         $env:WSL_UTF8='1'
         Invoke-TimingWorker $TimingPin
-    } catch { exit 526 }
+    } catch { exit 529 }
 }

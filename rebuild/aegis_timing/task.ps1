@@ -1,8 +1,8 @@
 #requires -Version 5.1
 # One demand-only, non-administrator job. No update, startup, retry or Opening path.
-function Get-RothTimingTaskName { return 'Aegis 5.26 Roth Timing' }
-function Get-RothTimingProgram { return 'C:\ProgramData\AegisMaxRoth526' }
-function Get-RothTimingPrivateRoot { return 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth526' }
+function Get-RothTimingTaskName { return 'Aegis 5.29 Roth Directory' }
+function Get-RothTimingProgram { return 'C:\ProgramData\AegisMaxRoth529' }
+function Get-RothTimingPrivateRoot { return 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth529' }
 
 function Get-RothTimingArguments($Check) {
     Assert-AegisTransport ($Check.pin -is [string] -and $Check.pin -cmatch '\A[a-f0-9]{64}\z')
@@ -16,7 +16,7 @@ function Assert-RothTimingAbsent($Folder) {
 
 function New-RothTimingDefinition($Scheduler,$Check) {
     $def=$Scheduler.NewTask(0)
-    $def.RegistrationInfo.Description="Held Roth timing $($Check.build) $($Check.run)"
+    $def.RegistrationInfo.Description="Held Roth directory comparison $($Check.build) $($Check.run)"
     $def.Principal.UserId=$Check.sid
     $def.Principal.LogonType=1
     $def.Principal.RunLevel=0
@@ -41,7 +41,7 @@ function Assert-RothTimingDefinition($Def,$Check,[bool]$Enabled) {
         $user=[Security.Principal.NTAccount]::new($user).Translate([Security.Principal.SecurityIdentifier]).Value
     }
     $s=$Def.Settings
-    Assert-AegisTransport ($Def.RegistrationInfo.Description -ceq "Held Roth timing $($Check.build) $($Check.run)" -and
+    Assert-AegisTransport ($Def.RegistrationInfo.Description -ceq "Held Roth directory comparison $($Check.build) $($Check.run)" -and
         $user -ceq $Check.sid -and $Def.Principal.LogonType -eq 1 -and !$Def.Principal.GroupId -and
         $Def.Principal.RunLevel -eq 0 -and $s.Enabled -eq $Enabled -and $s.AllowDemandStart -and
         $s.MultipleInstances -eq 2 -and !$s.StartWhenAvailable -and !$s.RunOnlyIfIdle -and
@@ -74,13 +74,28 @@ function Register-RothTimingJob($Scheduler,$Folder,$Check,$Credential) {
         $user,$Credential.GetNetworkCredential().Password,1,'D:P(A;;GA;;;SY)(A;;GA;;;BA)')
     $job=Get-RothTimingJob $Folder $Check
     Assert-AegisTransport (!$job.Enabled -and $job.State -eq 1 -and !$job.GetInstances(0).Count)
+    $Check.registered=$true
+    $Check.retireTime=$job.LastRunTime
+    $Check.retireResult=$job.LastTaskResult
 }
 
 function Assert-RothTimingWindow([long]$Now,[long]$Margin) {
-    # This diagnostic is independently bounded by the December 31 regular session.
-    $from=[datetimeoffset]::Parse('2026-12-31T14:30:00Z').ToUnixTimeMilliseconds()
-    $close=[datetimeoffset]::Parse('2026-12-31T21:00:00Z').ToUnixTimeMilliseconds()
-    Assert-AegisTransport ($Now -ge $from -and $Now+$Margin -lt $close)
+    # December 31 after the independent close, ending at midnight Pacific.
+    $from=[datetimeoffset]::Parse('2026-12-31T21:47:00Z').ToUnixTimeMilliseconds()
+    $close=[datetimeoffset]::Parse('2027-01-01T08:00:00Z').ToUnixTimeMilliseconds()
+    Assert-AegisTransport ($Margin -ge 0 -and $Now -ge $from -and $Now+$Margin -lt $close)
+}
+
+function Test-RothTimingSlot($Folder,$Check,$Session,[long]$Now,[long]$Minimum) {
+    if (!(Test-RothFundingInterval $Session $Now $Minimum)) { return $false }
+    $build='698a09879769dff2d45e26c62bd887c09c031582'
+    foreach ($role in 'Market','Backup') {
+        $job=Get-RothSupportJob $Folder $role $Check.sid $build $true
+        Assert-AegisTransport ($job.State -in 2,3,4)
+        $next=[datetimeoffset]::new($job.NextRunTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+        if ($job.State -ne 3 -or $job.GetInstances(0).Count -or $next-$Now -lt $Minimum) { return $false }
+    }
+    return $true
 }
 
 function Wait-RothTimingSlot($Folder,$Check) {
@@ -92,7 +107,7 @@ function Wait-RothTimingSlot($Folder,$Check) {
         $now=Get-RothReaderClock
         Assert-RothTimingWindow $now 145000
         Assert-AegisTransport ($watch.Elapsed.TotalSeconds -lt 360)
-        if (Test-RothFundingInterval $session $now 145000) { return }
+        if (Test-RothTimingSlot $Folder $Check $session $now 145000) { return }
         Assert-AegisTransport ($session.State -ne 3 -or $session.LastTaskResult -eq 0)
         Start-Sleep -Seconds 2
     }
@@ -103,8 +118,9 @@ function Assert-RothTimingLaunch($Folder,$Check,[switch]$BeforeStage) {
     $now=Get-RothReaderClock
     $minimum=if ($BeforeStage) { 130000 } else { 120000 }
     Assert-RothTimingWindow $now $minimum
+    Assert-RothFundingAbsent $Folder
     Assert-AegisTransport ($Check.sessionTime -eq $session.LastRunTime -and
-        (Test-RothFundingInterval $session $now $minimum))
+        (Test-RothTimingSlot $Folder $Check $session $now $minimum))
 }
 
 function Start-RothTimingJob($Folder,$Check) {
@@ -112,6 +128,7 @@ function Start-RothTimingJob($Folder,$Check) {
     $job=Get-RothTimingJob $Folder $Check
     Assert-AegisTransport (!$job.Enabled -and $job.State -eq 1 -and !$job.GetInstances(0).Count)
     $prior=$job.LastRunTime
+    Assert-AegisTransport ($prior -eq $Check.retireTime -and $job.LastTaskResult -eq $Check.retireResult)
     try {
         $job.Enabled=$true
         $job=Get-RothTimingJob $Folder $Check
@@ -121,6 +138,8 @@ function Start-RothTimingJob($Folder,$Check) {
         $Check.started=Get-RothReaderClock
         Assert-RothTimingWindow $Check.started 120000
         $watch=[Diagnostics.Stopwatch]::StartNew()
+        # Until a fresh, completed run is established, an uncertain launch stays disabled for review.
+        $Check.Remove('retireTime')
         $null=$job.Run($null)
         do {
             Start-Sleep -Seconds 1
@@ -131,7 +150,10 @@ function Start-RothTimingJob($Folder,$Check) {
         $when=[datetimeoffset]::new($Check.stamp.ToUniversalTime()).ToUnixTimeMilliseconds()
         Assert-AegisTransport ($job.State -eq 3 -and !$job.GetInstances(0).Count -and
             $Check.stamp -gt $prior -and $when -ge $Check.started-2000 -and $when -le (Get-RothReaderClock) -and
-            $job.LastTaskResult -eq 0)
+            $job.LastTaskResult -in 0,529) # Only the two known worker exits.
+        $Check.retireTime=$Check.stamp
+        $Check.retireResult=$job.LastTaskResult
+        Assert-AegisTransport ($job.LastTaskResult -eq 0)
     } finally {
         # Never stop a running worker or modify an unrecognized replacement.
         $job=Get-RothTimingJob $Folder $Check
@@ -144,7 +166,8 @@ function Start-RothTimingJob($Folder,$Check) {
 function Remove-RothTimingJob($Folder,$Check) {
     $job=Get-RothTimingJob $Folder $Check
     Assert-AegisTransport (!$job.Enabled -and $job.State -eq 1 -and !$job.GetInstances(0).Count -and
-        $job.LastRunTime -eq $Check.stamp -and $job.LastTaskResult -eq 0)
+        $Check.ContainsKey('retireTime') -and $job.LastRunTime -eq $Check.retireTime -and
+        $job.LastTaskResult -eq $Check.retireResult)
     $Folder.DeleteTask((Get-RothTimingTaskName),0)
     Assert-RothTimingAbsent $Folder
 }

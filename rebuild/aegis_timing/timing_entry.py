@@ -1,4 +1,4 @@
-"""Single held timing handler inserted immediately before the verified guest's main call."""
+"""One held directory comparison inserted before the verified guest's main call."""
 
 import json
 import sys
@@ -23,20 +23,21 @@ def run(root, mode, pipe):
             and not pipe.read(1))
     assets = len(model["assets"])
     sys.path.insert(0, str(root))
-    from aegis_ira.timing import measure
+    from aegis_ira.timing import directory_probe
 
-    result = measure(header["provider"], header["expected"], model)
+    result = directory_probe(header["provider"], header["expected"], model)
     require(type(result) is dict)
     if result.keys() == {"conflict"} and result["conflict"] is True:
         return result
-    parts = ("first_ms", "second_ms", "clock_ms")
-    times = ("setup_ms", *parts, "read_ms", "total_ms")
-    require(tuple(result) == ("calls", "assets", "rows1", "rows2", *times, "passed")
-            and all(type(v) is int for k, v in result.items() if k != "passed")
-            and result["calls"] == 13 and result["assets"] == assets
+    parts = ("setup_ms", "account_ms", "headers1_ms", "body1_ms", "validate1_ms",
+             "headers2_ms", "body2_ms", "validate2_ms")
+    sizes = ("bytes1", "bytes2", "decoded2")
+    require(tuple(result) == ("calls", "assets", "rows1", "rows2", "gzip", *parts, *sizes, "total_ms")
+            and all(type(v) is int for k, v in result.items() if k != "gzip")
+            and result["calls"] == 3 and result["assets"] == assets
             and assets <= result["rows1"] == result["rows2"] <= 100000
-            and all(1 <= result[k] <= 65000 for k in times)
-            and 0 <= sum(result[k] for k in parts) - result["read_ms"] <= 2
-            and 0 <= result["setup_ms"] + result["read_ms"] - result["total_ms"] <= 1
-            and result["passed"] is (result["read_ms"] <= 2000))
+            and type(result["gzip"]) is bool and (result["gzip"] or result["bytes2"] == result["decoded2"])
+            and all(1 <= result[k] <= 9_999_999 for k in sizes)
+            and all(1 <= result[k] <= 60_000 for k in (*parts, "total_ms"))
+            and 0 <= sum(result[k] for k in parts) - result["total_ms"] <= 7)
     return result

@@ -4,8 +4,11 @@ from contextlib import ExitStack
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from email.utils import format_datetime, parsedate_to_datetime
+import json
 import re
 from time import monotonic_ns
+import zlib
 
 from . import evidence, observer
 from .observer import _require
@@ -157,3 +160,122 @@ def measure(provider: dict, expected: str, model: dict) -> dict:
     if conflict:
         return {"conflict": True}
     raise ValueError("Roth timing observation blocked")
+
+
+def _probe_headers(response, requested):
+    """HTTPResponse joins repeated fields with commas. Accept only single, unambiguous values."""
+    _require(response.status == 200 and not response.will_close)
+    field = response.getheader
+    date = field("Date")
+    _require(type(date) is str and len(date) == 29)
+    stamp = parsedate_to_datetime(date)
+    _require(format_datetime(stamp, usegmt=True) == date)
+    size, transfer = field("Content-Length"), field("Transfer-Encoding")
+    coding = field("Content-Encoding", "identity").lower()
+    _require(coding in ("identity", requested)
+             and re.fullmatch(r"application/json(?:;[ \t]*charset=utf-8)?", field("Content-Type", ""), re.I | re.ASCII)
+             and all(field(key) is None for key in (
+                 "Link", "Location", "X-Next-Page-Token", "Next-Page-Token", "Content-Range", "Trailer",
+                 "X-Next-Page", "X-Continuation-Token", "Continuation-Token")))
+    if size is None:
+        _require(transfer is not None and transfer.lower() == "chunked" and response.chunked)
+    else:
+        _require(transfer is None and not response.chunked and re.fullmatch(r"[1-9][0-9]{0,6}", size)
+                 and int(size) <= _MAX_BYTES)
+    return stamp, size, coding == "gzip"
+
+
+def _probe_decode(raw, compressed, reader, targets):
+    if compressed:
+        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        raw = decoder.decompress(raw, _MAX_BYTES + 1)
+        _require(decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail)
+    _require(0 < len(raw) <= _MAX_BYTES and reader._key.encode() not in raw and reader._secret.encode() not in raw)
+    rows = json.loads(raw.decode("utf-8"), object_pairs_hook=observer._unique,
+                      parse_float=Decimal, parse_constant=observer._invalid_number)
+    # _directory verifies the entire selected UUID/symbol mapping against the same pinned targets.
+    return len(_directory(rows, targets)), len(raw)
+
+
+def _probe(provider, expected, model, stack):
+    targets = observer._inputs(provider, expected, model)
+    _require(model["close"] == "2026-12-31" and model["next"] == "2027-01-04")
+    schedule = evidence._Schedule(model)
+    evidence._marks(model, targets, schedule.day)
+    pinned = deepcopy(model)
+    deadline = _EPOCH + timedelta(milliseconds=pinned["deadline"])
+    expires = min(deadline, datetime(2027, 1, 1, 8, tzinfo=UTC))
+    start = evidence._now(), monotonic_ns()
+    _require(datetime(2026, 12, 31, 21, 47, tzinfo=UTC) <= start[0] < expires
+             and deadline <= start[0] + timedelta(seconds=65))
+    limit_ns = (expires - start[0]) // timedelta(microseconds=1) * 1000
+    marks = [start]
+
+    def mark():
+        _require(model == pinned and reader.socket() is sock)
+        tick = _tick(start, marks[-1], expires)
+        _require(tick[1] - start[1] < limit_ns)
+        marks.append(tick)
+
+    reader = stack.enter_context(_Prepared(provider, (expires - _EPOCH) // timedelta(milliseconds=1)))
+    reader.connect()
+    sock = reader.socket()
+    mark()
+    row = reader.get(observer._ACCOUNT)
+    verified = {"missing": -1, "obligations": "unknown"}
+    try:
+        cash, power = observer._account(row, expected, verified)
+    except observer._Blocked as exc:
+        if exc.args in (("identity",), ("subtype",)):
+            raise _Conflict from None
+        raise
+    _require(verified["missing"] in (0, 2, 4, 6) and min(cash, power) >= Decimal("0.01")
+             and abs(cash - power) <= 1 and row["id"] not in targets and expected not in targets.values()
+             and observer._decimal(row["long_market_value"]) == observer._decimal(row["short_market_value"]) == 0
+             and observer._decimal(row["equity"]) == cash)
+    mark()
+    conn = reader._connection
+
+    def fetch(requested):
+        sock.settimeout(min(8, reader.remaining()))
+        conn.request("GET", _DIRECTORY, headers={"APCA-API-KEY-ID": reader._key,
+                                                 "APCA-API-SECRET-KEY": reader._secret,
+                                                 "Accept-Encoding": requested})
+        response = conn.getresponse()
+        stamp, size, compressed = _probe_headers(response, requested)
+        mark()
+        _require(abs(marks[-1][0] - stamp) <= timedelta(seconds=30))
+        sock.settimeout(min(8, reader.remaining()))
+        body = response.read(_MAX_BYTES + 1)
+        mark()
+        _require(type(body) is bytes and response.isclosed() and 0 < len(body) <= _MAX_BYTES
+                 and (size is None or len(body) == int(size))
+                 and abs(marks[-1][0] - stamp) <= timedelta(seconds=30))
+        count, decoded = _probe_decode(body, compressed, reader, targets)
+        mark()
+        return count, compressed, len(body), decoded
+
+    first, _, bytes1, _ = fetch("identity")
+    second, compressed, bytes2, decoded2 = fetch("gzip")
+    _require(first == second)
+    setup, account, h1, b1, v1, h2, b2, v2 = (_ms(a, b) for a, b in zip(marks, marks[1:]))
+    return dict(calls=3, assets=len(targets), rows1=first, rows2=second, gzip=compressed,
+                setup_ms=setup, account_ms=account, headers1_ms=h1, body1_ms=b1, validate1_ms=v1,
+                headers2_ms=h2, body2_ms=b2, validate2_ms=v2, bytes1=bytes1, bytes2=bytes2,
+                decoded2=decoded2, total_ms=_ms(start, marks[-1]))
+
+
+def directory_probe(provider: dict, expected: str, model: dict) -> dict:
+    """One held comparison, with no account identifiers or directory contents in the result."""
+    conflict = False
+    try:
+        with ExitStack() as stack:
+            try:
+                return _probe(provider, expected, model, stack)
+            except _Conflict:
+                conflict = True
+    except Exception:
+        pass
+    if conflict:
+        return {"conflict": True}
+    raise ValueError("Roth directory observation blocked")
