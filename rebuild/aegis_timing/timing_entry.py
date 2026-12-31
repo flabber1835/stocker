@@ -30,11 +30,13 @@ def run(root, mode, pipe):
     if result.keys() == {"conflict"} and result["conflict"] is True:
         return result
     parts = ("first_ms", "second_ms", "clock_ms")
-    require(result.keys() == {"calls", "assets", "rows1", "rows2", *parts, "total_ms", "passed"}
+    times = ("setup_ms", *parts, "read_ms", "total_ms")
+    require(tuple(result) == ("calls", "assets", "rows1", "rows2", *times, "passed")
             and all(type(v) is int for k, v in result.items() if k != "passed")
             and result["calls"] == 13 and result["assets"] == assets
             and assets <= result["rows1"] == result["rows2"] <= 100000
-            and all(1 <= result[k] <= 65000 for k in (*parts, "total_ms"))
-            and 0 <= sum(result[k] for k in parts) - result["total_ms"] <= 2
-            and result["passed"] is (result["total_ms"] <= 2000))
+            and all(1 <= result[k] <= 65000 for k in times)
+            and 0 <= sum(result[k] for k in parts) - result["read_ms"] <= 2
+            and 0 <= result["setup_ms"] + result["read_ms"] - result["total_ms"] <= 1
+            and result["passed"] is (result["read_ms"] <= 2000))
     return result

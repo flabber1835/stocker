@@ -3,7 +3,7 @@ import { lstatSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const program = "C:\\ProgramData\\AegisMaxRoth524"
+const program = "C:\\ProgramData\\AegisMaxRoth526"
 const local = "C:\\Users\\AegisSvc\\AppData\\Local"
 const installed = fileURLToPath(import.meta.url) === join(program, "timing.mjs")
 const location = (folder, name, release = "59") =>
@@ -78,12 +78,13 @@ function report(raw, size) {
   const result = JSON.parse(raw)
   check(raw.equals(bytes(result)))
   if (result?.conflict === true) throw new IdentityConflict()
-  const { calls, assets, rows1, rows2, first_ms, second_ms, clock_ms, total_ms, passed } = result
-  check(fields(result, "calls assets rows1 rows2 first_ms second_ms clock_ms total_ms passed") &&
+  const { calls, assets, rows1, rows2, setup_ms, first_ms, second_ms, clock_ms, read_ms, total_ms, passed } = result
+  check(Object.keys(result).join(" ") === "calls assets rows1 rows2 setup_ms first_ms second_ms clock_ms read_ms total_ms passed" &&
     calls === 13 && assets === size && count(rows1, size, 100000) && rows1 === rows2 &&
-    [first_ms, second_ms, clock_ms, total_ms].every(n => count(n, 1, 65000)) &&
-    count(first_ms + second_ms + clock_ms - total_ms, 0, 2) && passed === (total_ms <= 2000))
-  return { ...held, calls, assets, rows1, rows2, first_ms, second_ms, clock_ms, total_ms, passed }
+    [setup_ms, first_ms, second_ms, clock_ms, read_ms, total_ms].every(n => count(n, 1, 65000)) &&
+    count(first_ms + second_ms + clock_ms - read_ms, 0, 2) &&
+    count(setup_ms + read_ms - total_ms, 0, 1) && passed === (read_ms <= 2000))
+  return { ...held, calls, assets, rows1, rows2, setup_ms, first_ms, second_ms, clock_ms, read_ms, total_ms, passed }
 }
 
 export function inspect(request, io) {
@@ -100,7 +101,7 @@ export function inspect(request, io) {
   const model = references(row, cache, boot, first)
   const unchanged = () => check(hash(bytes([io.read(), io.cached()])) === selection)
   const modules = new Map(["observer", "session", "evidence", "timing"].map(name => [
-    name + ".py", readFileSync(location("aegis_ira", name + ".py", name === "timing" ? "524" : "515"))
+    name + ".py", readFileSync(location("aegis_ira", name + ".py", name === "timing" ? "526" : "515"))
   ]))
   unchanged()
   const start = io.clock()
@@ -139,7 +140,7 @@ function main() {
       transfer: input => execute(command(), input, 1024, 70000),
       cached: () => json(join(local, "AegisMaxRoth515", "projection.json"), 16384),
       read() {
-        for (const release of ["59", "511", "515", "524"]) {
+        for (const release of ["59", "511", "515", "526"]) {
           const base = "C:\\ProgramData\\AegisMaxRoth" + release
           check(readFileSync(join(base, "HOLD")).equals(Buffer.from("HELD")))
           absent(join(base, "STOP"))

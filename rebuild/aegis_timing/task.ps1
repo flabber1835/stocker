@@ -1,7 +1,8 @@
 #requires -Version 5.1
 # One demand-only, non-administrator job. No update, startup, retry or Opening path.
-function Get-RothTimingTaskName { return 'Aegis 5.24 Roth Timing' }
-function Get-RothTimingProgram { return 'C:\ProgramData\AegisMaxRoth524' }
+function Get-RothTimingTaskName { return 'Aegis 5.26 Roth Timing' }
+function Get-RothTimingProgram { return 'C:\ProgramData\AegisMaxRoth526' }
+function Get-RothTimingPrivateRoot { return 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth526' }
 
 function Get-RothTimingArguments($Check) {
     Assert-AegisTransport ($Check.pin -is [string] -and $Check.pin -cmatch '\A[a-f0-9]{64}\z')

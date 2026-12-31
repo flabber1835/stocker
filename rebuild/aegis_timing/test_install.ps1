@@ -23,71 +23,77 @@ function Reject-Timing([scriptblock]$Body) {
     try { $null=& $Body } catch { return }
     throw "Unexpected acceptance at line $($MyInvocation.ScriptLineNumber)"
 }
-$clock524=[datetimeoffset]::Parse('2026-12-31T20:00:00Z').ToUnixTimeMilliseconds()
-function Get-RothReaderClock { return $clock524 }
+$clock526=[datetimeoffset]::Parse('2026-12-31T20:00:00Z').ToUnixTimeMilliseconds()
+function Get-RothReaderClock { return $clock526 }
 function Get-LocalUser { throw 'Unexpected identity access' }
 function Get-Credential { throw 'Unexpected prompt' }
 function Get-AegisRecoveryScheduler { throw 'Unexpected scheduler access' }
 function Start-Sleep { throw 'Unexpected poll' }
 
-$sample524=@{sid='S-1-5-21-11-22-33-1102';build='1'*40;run='2'*32;boot=$clock524-800000;ops='3'*64
-    pin='4'*64;started=$clock524-13000;lineage='5'*64;shared_sha256='6'*64
-    close='2026-12-30';next='2026-12-31';sessionTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock524-32000).LocalDateTime
+$sample526=@{sid='S-1-5-21-11-22-33-1102';build='1'*40;run='2'*32;boot=$clock526-800000;ops='3'*64
+    pin='4'*64;started=$clock526-13000;lineage='5'*64;shared_sha256='6'*64
+    close='2026-12-30';next='2026-12-31';sessionTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock526-32000).LocalDateTime
     observer=@{}}
 
-$machine524=[pscustomobject]@{}
-$machine524 | Add-Member ScriptMethod NewTask {
+$machine526=[pscustomobject]@{}
+$machine526 | Add-Member ScriptMethod NewTask {
     $actions=[pscustomobject]@{Count=0;Entry=@{Type=0}}
     $actions | Add-Member ScriptMethod Create { $this.Count++; return $this.Entry }
     $actions | Add-Member ScriptMethod Item { Expect-Timing ($args[0] -eq 1); return $this.Entry }
     return [pscustomobject]@{RegistrationInfo=@{};Actions=$actions;Triggers=@{Count=0};Principal=@{GroupId=''}
         Settings=@{RestartCount=0;RunOnlyIfIdle=$false;RunOnlyIfNetworkAvailable=$false;DeleteExpiredTaskAfter=''}}
 }
-$definition524=New-RothTimingDefinition $machine524 $sample524
-Assert-RothTimingDefinition $definition524 $sample524 $false
-Expect-Timing ($definition524.Settings.ExecutionTimeLimit -ceq 'PT1M40S' -and $definition524.Actions.Entry.Arguments -ceq
-    ('-NoLogo -NonInteractive -NoProfile -File "C:\ProgramData\AegisMaxRoth524\worker.ps1" -TimingPin '+$sample524.pin))
-foreach ($change524 in @(
-    { $definition524.Triggers.Count=1 },{ $definition524.Settings.ExecutionTimeLimit='PT0S' },
-    { $definition524.Principal.UserId+='9' },{ $definition524.Principal.LogonType=2 },
-    { $definition524.Principal.RunLevel=1 },{ $definition524.Settings.StartWhenAvailable=$true },
-    { $definition524.Settings.MultipleInstances=1 },{ $definition524.Actions.Count++ },
-    { $definition524.Settings.RestartCount=1 },{ $definition524.Settings.Enabled=$true },
-    { $definition524.Actions.Entry.Arguments+=' opening' },{ $definition524.Actions.Entry.Path='other' },
-    { $definition524.Actions.Entry.WorkingDirectory+='x' },{ $definition524.RegistrationInfo.Description+='x' }
+$definition526=New-RothTimingDefinition $machine526 $sample526
+Assert-RothTimingDefinition $definition526 $sample526 $false
+Expect-Timing ((Get-RothTimingTaskName) -ceq 'Aegis 5.26 Roth Timing' -and
+    (Get-RothTimingProgram) -ceq 'C:\ProgramData\AegisMaxRoth526' -and
+    (Get-RothTimingPrivateRoot) -ceq 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth526')
+Expect-Timing ($definition526.Settings.ExecutionTimeLimit -ceq 'PT1M40S' -and $definition526.Actions.Entry.Arguments -ceq
+    ('-NoLogo -NonInteractive -NoProfile -File "C:\ProgramData\AegisMaxRoth526\worker.ps1" -TimingPin '+$sample526.pin))
+foreach ($change526 in @(
+    { $definition526.Triggers.Count=1 },{ $definition526.Settings.ExecutionTimeLimit='PT0S' },
+    { $definition526.Principal.UserId+='9' },{ $definition526.Principal.LogonType=2 },
+    { $definition526.Principal.RunLevel=1 },{ $definition526.Settings.StartWhenAvailable=$true },
+    { $definition526.Settings.MultipleInstances=1 },{ $definition526.Actions.Count++ },
+    { $definition526.Settings.RestartCount=1 },{ $definition526.Settings.Enabled=$true },
+    { $definition526.Actions.Entry.Arguments+=' opening' },{ $definition526.Actions.Entry.Path='other' },
+    { $definition526.Actions.Entry.Arguments=$definition526.Actions.Entry.Arguments.Replace('Roth526','Roth524') },
+    { $definition526.Actions.Entry.WorkingDirectory+='x' },{ $definition526.RegistrationInfo.Description+='x' }
 )) {
-    $definition524=New-RothTimingDefinition $machine524 $sample524
-    & $change524
-    Reject-Timing { Assert-RothTimingDefinition $definition524 $sample524 $false }
+    $definition526=New-RothTimingDefinition $machine526 $sample526
+    & $change526
+    Reject-Timing { Assert-RothTimingDefinition $definition526 $sample526 $false }
 }
 
 function New-SyntheticSession($Milliseconds) {
-    $session=[pscustomobject]@{Enabled=$true;State=3;LastTaskResult=0;LastRunTime=$sample524.sessionTime
-        NextRunTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock524+$Milliseconds).LocalDateTime}
+    $session=[pscustomobject]@{Enabled=$true;State=3;LastTaskResult=0;LastRunTime=$sample526.sessionTime
+        NextRunTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock526+$Milliseconds).LocalDateTime}
     $session | Add-Member ScriptMethod GetInstances { return @{Count=0} }
     return $session
 }
 
 function Test-TimingTask($Fault) {
-    $check=$sample524.Clone()
+    $check=$sample526.Clone()
     $check.Remove('started')
-    $observer524=New-SyntheticSession 120000
-    function Get-RothOpsJob { return $observer524 }
+    $observer526=New-SyntheticSession 120000
+    function Get-RothOpsJob { return $observer526 }
     function Get-LocalUser { return 'synthetic' }
     function Assert-AegisServiceUser {}
     function Start-Sleep {}
     $tracker=@{calls=0;registered=0;removed=0;item=$null}
     $folder=[pscustomobject]@{}
     $folder | Add-Member ScriptMethod GetTasks {
-        if ($Fault -eq 'collision') { return @{Name='Aegis 5.24 Roth Timing'} }
+        # An older, retained job must never be reused, started or deleted.
+        [pscustomobject]@{Name='Aegis 5.24 Roth Timing'}
+        if ($Fault -eq 'collision') { return @{Name='Aegis 5.26 Roth Timing'} }
         if ($tracker.item) { return $tracker.item }
     }
     $folder | Add-Member ScriptMethod GetTask {
-        Expect-Timing ($args[0] -ceq 'Aegis 5.24 Roth Timing')
+        Expect-Timing ($args[0] -ceq 'Aegis 5.26 Roth Timing')
         return $tracker.item
     }
     $folder | Add-Member ScriptMethod RegisterTaskDefinition {
-        Expect-Timing ($args[0] -ceq 'Aegis 5.24 Roth Timing' -and $args[2] -eq 50 -and
+        Expect-Timing ($args[0] -ceq 'Aegis 5.26 Roth Timing' -and $args[2] -eq 50 -and
             $args[3] -ceq "$env:COMPUTERNAME\AegisSvc" -and $args[4] -ceq 'synthetic' -and
             $args[5] -eq 1 -and $args[6] -ceq 'D:P(A;;GA;;;SY)(A;;GA;;;BA)')
         $item=[pscustomobject]@{Name=$args[0];Path='\'+$args[0];Definition=$args[1];LastTaskResult=267011
@@ -98,31 +104,31 @@ function Test-TimingTask($Fault) {
         $item | Add-Member ScriptMethod Run {
             $tracker.calls++
             if ($Fault -eq 'lost') { throw 'No response' }
-            $this.LastRunTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock524).LocalDateTime
+            $this.LastRunTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock526).LocalDateTime
             if ($Fault -eq 'stale') { $this.LastRunTime=$this.LastRunTime.AddSeconds(-10) }
-            $this.LastTaskResult=if ($Fault -eq 'failed') { 524 } else { 0 }
+            $this.LastTaskResult=if ($Fault -eq 'failed') { 526 } else { 0 }
         }
         $tracker.registered++
         $tracker.item=$item
     }
     $folder | Add-Member ScriptMethod DeleteTask {
-        Expect-Timing (!$tracker.item.Enabled -and $args[0] -ceq 'Aegis 5.24 Roth Timing' -and $args[1] -eq 0)
+        Expect-Timing (!$tracker.item.Enabled -and $args[0] -ceq 'Aegis 5.26 Roth Timing' -and $args[1] -eq 0)
         $tracker.removed++
         $tracker.item=$null
     }
     $cred=[pscustomobject]@{UserName="$env:COMPUTERNAME\AegisSvc";Password='synthetic'}
     $cred | Add-Member ScriptMethod GetNetworkCredential { return $this }
     if ($Fault -eq 'collision') {
-        Reject-Timing { Register-RothTimingJob $machine524 $folder $check $cred }
+        Reject-Timing { Register-RothTimingJob $machine526 $folder $check $cred }
         Expect-Timing (!$tracker.registered)
         return
     }
-    Register-RothTimingJob $machine524 $folder $check $cred
+    Register-RothTimingJob $machine526 $folder $check $cred
     Expect-Timing ($tracker.registered -eq 1 -and !$tracker.item.Enabled)
-    if ($Fault -eq 'busy') { $observer524.State=4 }
-    if ($Fault -eq 'changed') { $observer524.LastRunTime=$observer524.LastRunTime.AddSeconds(1) }
-    if ($Fault -eq 'near') { $observer524.NextRunTime=$observer524.NextRunTime.AddMilliseconds(-1) }
-    if ($Fault -eq 'bad-session') { $observer524.LastTaskResult=5 }
+    if ($Fault -eq 'busy') { $observer526.State=4 }
+    if ($Fault -eq 'changed') { $observer526.LastRunTime=$observer526.LastRunTime.AddSeconds(1) }
+    if ($Fault -eq 'near') { $observer526.NextRunTime=$observer526.NextRunTime.AddMilliseconds(-1) }
+    if ($Fault -eq 'bad-session') { $observer526.LastTaskResult=5 }
     if ($Fault -in 'busy','near','changed','bad-session','lost','stale','failed') {
         Reject-Timing { Start-RothTimingJob $folder $check }
         Expect-Timing (!$tracker.item.Enabled -and !$tracker.removed -and
@@ -141,8 +147,8 @@ function Test-TimingTask($Fault) {
         Expect-Timing ($tracker.removed -eq 1 -and !$tracker.item)
     }
 }
-foreach ($fault524 in '','collision','busy','near','bad-session','changed','lost','stale','failed','replacement') {
-    Test-TimingTask $fault524
+foreach ($fault526 in '','collision','busy','near','bad-session','changed','lost','stale','failed','replacement') {
+    Test-TimingTask $fault526
 }
 
 function Test-TimingWindow {
@@ -163,51 +169,61 @@ function Test-TimingWindow {
         Expect-Timing ($tracker.waits -eq 1)
         $session.NextRunTime=$session.NextRunTime.AddSeconds(100)
     }
-    Wait-RothTimingSlot $null $sample524
+    Wait-RothTimingSlot $null $sample526
     Expect-Timing ($tracker.waits -eq 1)
     $session.Enabled=$false
-    Reject-Timing { Wait-RothTimingSlot $null $sample524 }
+    Reject-Timing { Wait-RothTimingSlot $null $sample526 }
 }
 Test-TimingWindow
 
 function New-TimingSample($Check,[switch]$Slow) {
     $r=[ordered]@{version=1;held=$true;trading=$false;bound=$false;calls=13;assets=20;rows1=12345;rows2=12345
-        first_ms=800;second_ms=901;clock_ms=200;total_ms=1901;passed=$true}
-    if ($Slow) { $r.second_ms=1301; $r.total_ms=2301; $r.passed=$false }
-    $receipt=[ordered]@{run=$Check.run;observed=$clock524-1;report=$r}
+        setup_ms=400;first_ms=800;second_ms=901;clock_ms=200;read_ms=1901;total_ms=2301;passed=$true}
+    if ($Slow) { $r.second_ms=1301; $r.read_ms=2301; $r.total_ms=2701; $r.passed=$false }
+    $receipt=[ordered]@{run=$Check.run;observed=$clock526-1;report=$r}
     return $receipt|ConvertTo-Json -Compress -Depth 4
 }
 
 function Test-TimingReceipt($Base) {
-    $check=$sample524.Clone()
+    $check=$sample526.Clone()
     $check.private=$Base
     function Assert-RothReaderPrivate($Path,$Directory,$Sid) {
         Expect-Timing ($Sid -ceq $check.sid -and ($Path -ceq $Base -or [IO.Path]::GetDirectoryName($Path) -ceq $Base))
         Assert-AegisRegular $Path $Directory
     }
     $text=New-TimingSample $check
-    $result=ConvertFrom-RothTimingReceipt $text $check $clock524
-    Expect-Timing ($result.total_ms -eq 1901 -and $result.passed -and !$result.trading)
+    $result=ConvertFrom-RothTimingReceipt $text $check $clock526
+    Expect-Timing ($result.setup_ms -eq 400 -and $result.read_ms -eq 1901 -and
+        $result.total_ms -eq 2301 -and $result.passed -and !$result.trading)
+    # Allow the maximum upward rounding of the three read parts and both intervals.
+    $edge=$text.Replace('"first_ms":800','"first_ms":901').Replace('"read_ms":1901','"read_ms":2000').Replace('"total_ms":2301','"total_ms":2399')
+    Expect-Timing ((ConvertFrom-RothTimingReceipt $edge $check $clock526).passed)
+    $late=$edge.Replace('"read_ms":2000','"read_ms":2001').Replace('"total_ms":2399','"total_ms":2400')
+    Expect-Timing (!(ConvertFrom-RothTimingReceipt ($late.Replace('"passed":true','"passed":false')) $check $clock526).passed)
+    $legacy=$text.Replace('"setup_ms":400,','').Replace('"read_ms":1901,','').Replace('"total_ms":2301','"total_ms":1901')
     $array=$text.Replace('"report":{','"report":[{').Replace('}}','}]}')
-    foreach ($bad in $array,$text.Replace('"held":true,"trading":false','"trading":false,"held":true'),
+    foreach ($bad in $array,$legacy,$late,$text.Replace('"held":true,"trading":false','"trading":false,"held":true'),
         $text.Replace($check.run,('a'*32)),$text.Replace('"passed":true','"passed":false'),
         $text.Replace('"held":true','"held":false'),$text.Replace('"calls":13','"calls":14'),
-        $text.Replace('"rows2":12345','"rows2":12344'),$text.Replace('"total_ms":1901','"total_ms":1902'),
-        $text.Replace('"total_ms":1901','"total_ms":9999'),$text.Replace('"assets":20','"assets":0'),
+        $text.Replace('"setup_ms":400,"first_ms":800','"first_ms":800,"setup_ms":400'),
+        $text.Replace('"rows2":12345','"rows2":12344'),$text.Replace('"setup_ms":400','"setup_ms":0'),
+        $text.Replace('"total_ms":2301','"total_ms":2302'),$text.Replace('"total_ms":2301','"total_ms":2299'),
+        $text.Replace('"first_ms":800','"first_ms":799'),$edge.Replace('"first_ms":901','"first_ms":902'),
+        $text.Replace('"total_ms":2301','"total_ms":9999'),$text.Replace('"assets":20','"assets":0'),
         $text.Replace('"calls":13','"calls":13,"extra":8'),$text.Replace('"calls":13','"calls":13,"calls":13'),
         $text.Replace('"observed":','"extra":0,"observed":'),($text+' ')) {
-        Reject-Timing { ConvertFrom-RothTimingReceipt $bad $check $clock524 }
+        Reject-Timing { ConvertFrom-RothTimingReceipt $bad $check $clock526 }
     }
-    Reject-Timing { ConvertFrom-RothTimingReceipt $text $check ($clock524-2) }
-    $check.started=$clock524
-    Reject-Timing { ConvertFrom-RothTimingReceipt $text $check $clock524 }
-    $check.started=$clock524-100001
-    Reject-Timing { ConvertFrom-RothTimingReceipt $text $check $clock524 }
-    $check.started=$sample524.started
+    Reject-Timing { ConvertFrom-RothTimingReceipt $text $check ($clock526-2) }
+    $check.started=$clock526
+    Reject-Timing { ConvertFrom-RothTimingReceipt $text $check $clock526 }
+    $check.started=$clock526-100001
+    Reject-Timing { ConvertFrom-RothTimingReceipt $text $check $clock526 }
+    $check.started=$sample526.started
     [IO.File]::WriteAllText("$Base\timing.claim",$check.run)
     [IO.File]::WriteAllText("$Base\timing.json",(New-TimingSample $check -Slow))
     $report=Read-RothTimingReceipt $check
-    Expect-Timing (!$report.passed -and $report.total_ms -eq 2301)
+    Expect-Timing (!$report.passed -and $report.read_ms -eq 2301 -and $report.total_ms -eq 2701)
     [IO.File]::WriteAllText("$Base\timing.claim",('c'*32))
     Reject-Timing { Read-RothTimingReceipt $check }
     [IO.File]::Delete("$Base\timing.claim")
@@ -215,15 +231,16 @@ function Test-TimingReceipt($Base) {
 }
 
 function Test-TimingPackage($Base) {
-    $check=$sample524.Clone()
+    $check=$sample526.Clone()
     $testTarget=Join-Path $Base 'package'
     function Get-RothTimingProgram { return $testTarget }
     function Assert-RothReaderAccess($Path,$Directory,$Sid) {
-        Expect-Timing ($Sid -ceq $sample524.sid)
+        Expect-Timing ($Sid -ceq $sample526.sid)
         Assert-AegisRegular $Path $Directory
     }
     function New-AegisQualificationFolder($Sid) {
-        Expect-Timing ($Sid -ceq $sample524.sid -and [IO.Path]::GetDirectoryName($qualificationRoot) -ceq $Base)
+        Expect-Timing ($Sid -ceq $sample526.sid -and
+            $qualificationRoot -ceq (Join-Path $Base ('AegisMaxRoth526.stage-'+$check.run)))
         $null=[IO.Directory]::CreateDirectory($qualificationRoot)
     }
     function Write-AegisQualificationFile($Leaf,$Bytes) {
@@ -257,7 +274,7 @@ function Test-TimingPackage($Base) {
 }
 
 function Test-TimingSelection($Base) {
-    $check=$sample524.Clone()
+    $check=$sample526.Clone()
     $check.service=$Base
     $proof=[ordered]@{sid=$check.sid;build='7'*40;image='8'*64;shared_sha256=$check.shared_sha256
         lineage=$check.lineage;close=$check.close}
@@ -267,14 +284,14 @@ function Test-TimingSelection($Base) {
         Expect-Timing ($Path -ceq "$Base\proof.json" -and !$Directory -and $Sid -ceq $check.sid)
     }
     $market=[ordered]@{close=$check.close;next=$check.next;shared_sha256=$check.shared_sha256;lineage=$check.lineage
-        deadline=$clock524+100000;recovery_hold=$true;trading_enabled=$false;target=0.75;voters=60;books=60}
+        deadline=$clock526+100000;recovery_hold=$true;trading_enabled=$false;target=0.75;voters=60;books=60}
     $row=[ordered]@{source='seed';result=$market}
-    $status=[ordered]@{source='seed';observed=$clock524-500;close=$check.close;due=$check.close
+    $status=[ordered]@{source='seed';observed=$clock526-500;close=$check.close;due=$check.close
         held=$true;trading=$false;bound=$false;target=0.75;voters=60;books=60;boot=$check.boot}
     $published=[ordered]@{close=$check.close;shared_sha256=$check.shared_sha256;lineage=$check.lineage
         held=$true;trading=$false;source='seed'}
     function Assert-RothReaderPrivate($Path,$Directory,$Sid) {
-        Expect-Timing ($Sid -ceq $sample524.sid -and ($Path -ceq $Base -or [IO.Path]::GetDirectoryName($Path) -ceq $Base))
+        Expect-Timing ($Sid -ceq $sample526.sid -and ($Path -ceq $Base -or [IO.Path]::GetDirectoryName($Path) -ceq $Base))
         Assert-AegisRegular $Path $Directory
     }
     function Read-TestGeneration {
@@ -303,16 +320,16 @@ function Test-TimingSelection($Base) {
     $published.lineage=$market.lineage='a'*64
     Reject-Timing { Read-TestGeneration }
     $published.lineage=$market.lineage=$check.lineage
-    $market.deadline=$clock524
+    $market.deadline=$clock526
     Reject-Timing { Read-TestGeneration }
     foreach ($leaf in 'proof.json','current.json','published.json','status.json') { [IO.File]::Delete("$Base\$leaf") }
 }
 function Test-TimingContinuity($Base) {
-    $check=$sample524.Clone()
+    $check=$sample526.Clone()
     $check.Remove('started')
     $check.service=$Base
     $check.proof='8'*64
-    $held=[ordered]@{held=$true;trading=$false;bound=$false;stop=$false;scheduled=$true;observed=$clock524-4000
+    $held=[ordered]@{held=$true;trading=$false;bound=$false;stop=$false;scheduled=$true;observed=$clock526-4000
         drill=@{issue='none'};archive='verified';alert=@{basis='prior-close-v1';next=$check.next;generation=$check.shared_sha256}
         evidence=@{issue='window';detail='none'}}
     $initial=[ordered]@{build='d65ad37f7072f6930d70a7cf7786870baaedd6e8';run='d'*32;engine=$check.proof
@@ -356,7 +373,7 @@ function Test-TimingContinuity($Base) {
     $testCurrent.NextRunTime=$testCurrent.NextRunTime.AddSeconds(-10)
     Reject-Timing { Assert-RothTimingLaunch $folder $check -BeforeStage }
     Assert-RothTimingLaunch $folder $check
-    $check.started=$clock524
+    $check.started=$clock526
     $held.evidence.issue='changed'
     Reject-Timing { Confirm-RothTimingHost $folder $check }
     $held.evidence.issue='window'
@@ -389,7 +406,7 @@ function Test-TimingContinuity($Base) {
 }
 
 function Test-TimingFlow($Fault) {
-    $check=$sample524.Clone()
+    $check=$sample526.Clone()
     $check.Remove('started')
     $folder=[pscustomobject]@{}
     $scheduler=[pscustomobject]@{}
@@ -413,12 +430,12 @@ function Test-TimingFlow($Fault) {
     function Publish-RothTimingPackage {}
     function Read-TimingPackage {}
     function Register-RothTimingJob { $tracker.registered++ }
-    function Start-RothTimingJob { $tracker.calls++; $check.started=$sample524.started }
+    function Start-RothTimingJob { $tracker.calls++; $check.started=$sample526.started }
     function Assert-RothFundingPackage {}
     function Read-RothTimingReceipt {
         if ($Fault -ceq 'invalid') { throw 'private diagnostic' }
         $text=New-TimingSample $check -Slow:($Fault -ceq 'slow')
-        return ConvertFrom-RothTimingReceipt $text $check $clock524
+        return ConvertFrom-RothTimingReceipt $text $check $clock526
     }
     function Remove-RothTimingJob { $tracker.retired++ }
     if ($Fault -ceq 'check') {
@@ -440,11 +457,11 @@ function Test-TimingFlow($Fault) {
 }
 foreach ($scenario in 'check','ok','slow','changed','invalid') { Test-TimingFlow $scenario }
 
-$testRoot524=Join-Path ([IO.Path]::GetFullPath($TemporaryRoot)) ('timing-524-'+[guid]::NewGuid().ToString('N'))
-$null=New-Item -ItemType Directory -Path $testRoot524
-Test-TimingReceipt $testRoot524
-Test-TimingPackage $testRoot524
-Test-TimingSelection $testRoot524
-Test-TimingContinuity $testRoot524
-[IO.Directory]::Delete($testRoot524)
+$testRoot526=Join-Path ([IO.Path]::GetFullPath($TemporaryRoot)) ('timing-526-'+[guid]::NewGuid().ToString('N'))
+$null=New-Item -ItemType Directory -Path $testRoot526
+Test-TimingReceipt $testRoot526
+Test-TimingPackage $testRoot526
+Test-TimingSelection $testRoot526
+Test-TimingContinuity $testRoot526
+[IO.Directory]::Delete($testRoot526)
 Write-Output 'Held timing installer checks passed.'

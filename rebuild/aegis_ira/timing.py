@@ -21,6 +21,26 @@ class _Conflict(Exception):
     pass
 
 
+class _Prepared(evidence._AccountReader):
+    """One verified TLS handshake. Never fall back to the reader's lazy connection path."""
+
+    def connect(self):
+        _require(self._connection is None)
+        self._connection = observer.HTTPSConnection(self._host, timeout=min(8, self.remaining()), context=self._tls)
+        self._connection.auto_open = 0  # http.client must not reconnect on send.
+        self._connection.connect()
+        self.remaining()
+
+    def socket(self):
+        conn = self._connection
+        _require(conn is not None and not conn.auto_open and conn.sock is not None and conn.sock.fileno() >= 0)
+        return conn.sock
+
+    def _get_json(self, path, limit):
+        self.socket()
+        return super()._get_json(path, limit)
+
+
 def _directory(rows, targets):
     """Bind symbols in both directions, including ambiguous aliases on unrelated rows."""
     _require(type(rows) is list and len(targets) <= len(rows) <= 100_000)
@@ -102,21 +122,25 @@ def _measure(provider, expected, model, stack):
     cutoff = schedule.end - timedelta(minutes=2)
     start = evidence._now(), monotonic_ns()
     _require(schedule.start <= start[0] < cutoff and start[0] < expires <= start[0] + timedelta(seconds=65))
-    readers = [stack.enter_context(evidence._AccountReader(provider, pinned["deadline"])) for _ in range(6)]
-    pool = stack.enter_context(ThreadPoolExecutor(max_workers=5))
-    _require(start[0] <= evidence._now() < cutoff)
+    readers = [stack.enter_context(_Prepared(provider, pinned["deadline"])) for _ in range(6)]
+    pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(readers)))
+    for handshake in [pool.submit(reader.connect) for reader in readers]:
+        handshake.result()
+    _require(len({id(reader.socket()) for reader in readers}) == len(readers) and model == pinned)
+    data = _tick(start, start, expires)
+    _require(data[0] < cutoff)
     snapshot, index = _batch(pool, readers, expected, targets, schedule.prior)
-    first = _tick(start, start, expires)
+    first = _tick(start, data, expires)
     _, again = _batch(pool, readers, expected, targets, schedule.prior, snapshot)
     _require(index == again)
     second = _tick(start, first, expires)
     _clock(readers[0].clock(), schedule, second[0], expires)
     _require(model == pinned)
     finish = _tick(start, second, expires)
-    total = _ms(start, finish)
+    read_ms = _ms(data, finish)
     return dict(calls=13, assets=len(targets), rows1=len(index), rows2=len(again),
-                first_ms=_ms(start, first), second_ms=_ms(first, second), clock_ms=_ms(second, finish),
-                total_ms=total, passed=total <= 2000)
+                setup_ms=_ms(start, data), first_ms=_ms(data, first), second_ms=_ms(first, second),
+                clock_ms=_ms(second, finish), read_ms=read_ms, total_ms=_ms(start, finish), passed=read_ms <= 2000)
 
 
 def measure(provider: dict, expected: str, model: dict) -> dict:

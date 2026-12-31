@@ -1,10 +1,11 @@
-"""Synthetic, route-specific 5.24 transports. No live network, credentials or account."""
+"""Synthetic, route-specific 5.26 transports. No live network, credentials or account."""
 from collections import Counter
 from copy import deepcopy
 from datetime import UTC, datetime
 import json
 import socket
 import ssl
+from threading import Barrier
 from uuid import UUID
 
 import pytest
@@ -25,13 +26,27 @@ class Connection(Wire):
     def __init__(self, sample):
         super().__init__()
         self.sample = sample
+        self.handshakes = 0
+        self.auto_open = 1
+        self.pending, self.sock = self.sock, None
+        self.pending.fileno.return_value = 1
+
+    def connect(self):
+        self.handshakes += 1
+        assert not self.sample.paths and self.handshakes == 1
+        if self is self.sample.connections[0]:
+            self.sample.elapsed += self.sample.setup
+        self.sock = self.pending
 
     def request(self, method, path, *, headers):
-        super().request(method, path, headers=headers)
         s = self.sample
         if path in (_ACCOUNT, _CLOCK):
             assert len(s.finished) == len(s.paths)
         s.paths.append(path)
+        assert not self.auto_open and self.sock is self.pending
+        if len(s.paths) == 1:
+            assert len(s.connections) == 6 and all(c.sock is c.pending for c in s.connections)
+        super().request(method, path, headers=headers)
         self.index = len(self.paths) - 1
 
     def getresponse(self):
@@ -59,6 +74,7 @@ class Connection(Wire):
 class Sample(Fixture):
     def __init__(self):
         super().__init__()
+        self.setup = 100_000_000
         self.delays = [800_000_000, 900_000_000, 200_000_001]
         self.offset = self.elapsed = 0
         self.jump = [0, 0]
@@ -81,7 +97,7 @@ class Sample(Fixture):
     def connect(self, host, **kwargs):
         connection = Connection(self)
         self.connections.append(connection)
-        return connection.connect(host, **kwargs)
+        return Wire.connect(connection, host, **kwargs)
 
     def run(self):
         return timing.measure(DUMMY, NUMBER, self.model)
@@ -101,9 +117,12 @@ def sample(monkeypatch, capsys):
     monkeypatch.setattr(observer, "time_ns", s.wall)
     monkeypatch.setattr(timing, "monotonic_ns", lambda: s.elapsed)
     yield s
+    assert len(s.connections) <= 6
     assert len(s.paths) <= 13 and Counter(s.paths) <= Counter(_BATCH * 2 + [_CLOCK])
     for wire in s.connections:
-        assert wire.opened == wire.closed == 1
+        assert wire.opened == wire.handshakes == 1
+        # The mock returns itself as both response and connection.
+        assert wire.closed == 1 + int(wire.will_close)
         for host, timeout, check, verify in wire.options:
             assert host == "api.alpaca.markets" and 0 < timeout <= 8 and check and verify == ssl.CERT_REQUIRED
         for method, _, headers in wire.paths:
@@ -114,32 +133,35 @@ def sample(monkeypatch, capsys):
 
 @pytest.mark.parametrize("missing", [(), ("pending_transfer_in",), ("pending_transfer_out",),
                                      ("pending_transfer_in", "pending_transfer_out")])
-def test_complete_cold_pair_exact_routes_and_only_timing_summary(sample, missing):
+def test_complete_prepared_pair_exact_routes_and_only_timing_summary(sample, missing):
     for row in (sample.first, sample.last):
         for key in missing:
             del row[key]
     result = sample.run()
-    expected = dict(calls=13, assets=2, rows1=3, rows2=3, first_ms=800, second_ms=900,
-                    clock_ms=201, total_ms=1901, passed=True)
+    expected = dict(calls=13, assets=2, rows1=3, rows2=3, setup_ms=100, first_ms=800, second_ms=900,
+                    clock_ms=201, read_ms=1901, total_ms=2001, passed=True)
     assert list(result.items()) == list(expected.items()) and result["passed"] is True
     assert sample.paths[0] == sample.paths[6] == _ACCOUNT and sample.paths[12:] == [_CLOCK]
     assert Counter(sample.paths[:6]) == Counter(sample.paths[6:12]) == Counter(_BATCH)
     assert len(sample.connections) == 6 and len(sample.finished) == 13
 
 
-@pytest.mark.parametrize(("delays", "total", "passed"), [
+@pytest.mark.parametrize(("delays", "read", "passed"), [
     ((800_000_000, 900_000_000, 300_000_000), 2000, True),
     ((800_000_000, 900_000_000, 300_000_001), 2001, False),
     ((1, 1, 1), 1, True),
     ((5_000_000_000, 1, 2), 5001, False),
     ((1, 1, 4_000_000_000), 4001, False),
 ])
-def test_monotonic_ceiling_and_slow_reads_are_visible(sample, delays, total, passed):
+def test_monotonic_ceiling_and_slow_reads_are_visible(sample, delays, read, passed):
     sample.delays = delays
+    sample.setup = 2_000_000_001
     result = sample.run()
-    assert result["passed"] is passed and result["total_ms"] == total
+    assert result["passed"] is passed and result["read_ms"] == read
+    assert result["setup_ms"] == 2001 and result["total_ms"] == (sample.setup + sum(delays) + 999999) // 1000000
+    assert result["setup_ms"] + read - result["total_ms"] in (0, 1)
     parts = [result[k] for k in ("first_ms", "second_ms", "clock_ms")]
-    assert min(parts) >= 1 and sum(parts) - 2 <= total <= sum(parts)
+    assert min(parts) >= 1 and sum(parts) - 2 <= read <= sum(parts)
 
 
 def test_count_first_connection_setup_and_validate_before_finishing(sample, monkeypatch):
@@ -152,8 +174,69 @@ def test_count_first_connection_setup_and_validate_before_finishing(sample, monk
 
     monkeypatch.setattr(timing, "_clock", validate)
     result = sample.run()
-    assert result["first_ms"] == 900 and result["clock_ms"] == 251
-    assert result["total_ms"] == 2051 and result["passed"] is False
+    assert result["setup_ms"] == 200 and result["first_ms"] == 800 and result["clock_ms"] == 251
+    assert result["read_ms"] == 1951 and result["total_ms"] == 2151 and result["passed"] is True
+
+
+@pytest.mark.parametrize("failure", [None, "tls", "missing", "closed", "shared", "changed"])
+def test_six_parallel_handshakes_before_any_request(sample, monkeypatch, failure):
+    barrier = Barrier(6, timeout=5)
+    connect = Connection.connect
+
+    def handshake(wire):
+        connect(wire)
+        barrier.wait()
+        if wire is sample.connections[-1]:
+            if failure == "tls":
+                raise ssl.SSLError("PRIVATE")
+            if failure == "missing":
+                wire.sock = None
+            if failure == "closed":
+                wire.sock.fileno.return_value = -1
+            if failure == "shared":
+                wire.sock = sample.connections[0].sock
+            if failure == "changed":
+                sample.model["receipt"] = "d" * 64
+
+    monkeypatch.setattr(Connection, "connect", handshake)
+    if failure is None:
+        assert sample.run()["calls"] == 13
+    else:
+        sample.blocked()
+        assert sample.paths == []
+    assert len(sample.connections) == 6
+
+
+@pytest.mark.parametrize("reason", ["cutoff", "timeout", "deadline", "drift", "reverse", "zero"])
+def test_recheck_limits_after_setup_before_transmitting_data(sample, monkeypatch, reason):
+    if reason == "cutoff":
+        sample.now = _ms("2026-12-31T20:57:59.900Z")
+        sample.model["deadline"] = sample.now + 65_000
+    elif reason == "timeout":
+        sample.setup = 60_000_000_000
+    elif reason == "deadline":
+        sample.model["deadline"] = sample.now + 100
+    elif reason in ("drift", "reverse"):
+        wall = sample.wall
+        shift = 3_000_000_000 if reason == "drift" else -200_000_000
+        # Shift only the wall clock once the first handshake has completed.
+        monkeypatch.setattr(observer, "time_ns", lambda: wall() + (shift if sample.elapsed else 0))
+    else:
+        sample.setup = 0
+    sample.blocked()
+    assert sample.paths == []
+
+
+@pytest.mark.parametrize("target", [_ACCOUNT, _DIRECTORY, _ACTIVITY])
+def test_no_reconnect_after_valid_response_closes_socket(sample, target):
+    def closing(wire, path):
+        if path == target:
+            wire.will_close = True
+
+    sample.modify = closing
+    sample.blocked()
+    assert len(sample.connections) == 6 and sample.paths.count(target) == 1
+    assert _CLOCK not in sample.paths
 
 
 @pytest.mark.parametrize(("index", "change"), [
@@ -202,7 +285,7 @@ def test_only_authorized_regular_session_with_clearance(sample, stamp):
 
 @pytest.mark.parametrize("change", [{"is_open": False}, {"next_close": "2026-12-31T20:59:00Z"},
                                     {"next_open": "2027-01-01T14:30:00Z"}, {"timestamp": "2026-12-31T14:32:59Z"},
-                                    {"timestamp": "2026-12-31T14:33:04Z"}, {"timestamp": "untrusted"}])
+                                    {"timestamp": "2026-12-31T14:33:05Z"}, {"timestamp": "untrusted"}])
 def test_clock_is_current_and_matches_both_bells(sample, change):
     sample.clock.update(change)
     sample.blocked()
