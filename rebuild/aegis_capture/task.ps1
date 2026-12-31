@@ -1,8 +1,8 @@
 #requires -Version 5.1
 # One demand-only, non-administrator job. No update, startup, retry or Opening path.
-function Get-RothCaptureTaskName { return 'Aegis 5.32 Roth Capture' }
-function Get-RothCaptureProgram { return 'C:\ProgramData\AegisMaxRoth532' }
-function Get-RothCapturePrivateRoot { return 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth532' }
+function Get-RothCaptureTaskName { return 'Aegis 5.33 Roth Capture' }
+function Get-RothCaptureProgram { return 'C:\ProgramData\AegisMaxRoth533' }
+function Get-RothCapturePrivateRoot { return 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth533' }
 
 function Get-RothCaptureArguments($Check) {
     Assert-AegisTransport ($Check.build -is [string] -and $Check.build -cmatch '\A[a-f0-9]{40}\z' -and
@@ -12,14 +12,19 @@ function Get-RothCaptureArguments($Check) {
     return '-NoLogo -NonInteractive -NoProfile -File "'+(Get-RothCaptureProgram)+'\worker.ps1" -CapturePin '+$Check.pin
 }
 
+function Assert-PreviousCaptureAbsent($Folder) {
+    Assert-AegisTransport (@($Folder.GetTasks(1) | Where-Object Name -eq 'Aegis 5.32 Roth Capture').Count -eq 0)
+}
+
 function Assert-RothCaptureAbsent($Folder) {
+    Assert-PreviousCaptureAbsent $Folder
     $label=Get-RothCaptureTaskName
     Assert-AegisTransport (@($Folder.GetTasks(1) | Where-Object Name -eq $label).Count -eq 0)
 }
 
 function New-RothCaptureDefinition($Scheduler,$Check) {
     $def=$Scheduler.NewTask(0)
-    $def.RegistrationInfo.Description="Held Roth capture diagnostic $($Check.build) $($Check.run)"
+    $def.RegistrationInfo.Description="Held Roth capture evidence $($Check.build) $($Check.run)"
     $def.Principal.UserId=$Check.sid
     $def.Principal.LogonType=1
     $def.Principal.RunLevel=0
@@ -44,7 +49,7 @@ function Assert-RothCaptureDefinition($Def,$Check,[bool]$Enabled) {
         $user=[Security.Principal.NTAccount]::new($user).Translate([Security.Principal.SecurityIdentifier]).Value
     }
     $s=$Def.Settings
-    Assert-AegisTransport ($Def.RegistrationInfo.Description -ceq "Held Roth capture diagnostic $($Check.build) $($Check.run)" -and
+    Assert-AegisTransport ($Def.RegistrationInfo.Description -ceq "Held Roth capture evidence $($Check.build) $($Check.run)" -and
         $user -ceq $Check.sid -and $Def.Principal.LogonType -eq 1 -and !$Def.Principal.GroupId -and
         $Def.Principal.RunLevel -eq 0 -and $s.Enabled -eq $Enabled -and $s.AllowDemandStart -and
         $s.MultipleInstances -eq 2 -and !$s.StartWhenAvailable -and !$s.RunOnlyIfIdle -and
@@ -144,6 +149,7 @@ function Start-RothCaptureJob($Folder,$Check) {
         $job=Get-RothCaptureJob $Folder $Check
         Assert-AegisTransport ($job.Enabled -and $job.State -eq 3 -and !$job.GetInstances(0).Count -and
             $job.LastRunTime -eq $prior -and $job.LastTaskResult -eq $Check.retireResult)
+        Assert-PreviousCaptureAbsent $Folder
         Assert-RothCaptureSlot $Folder $Check
         $Check.started=Get-RothCaptureClock
         Assert-AegisTransport ($Check.started -lt $Check.latest)
@@ -160,7 +166,7 @@ function Start-RothCaptureJob($Folder,$Check) {
         $when=[datetimeoffset]::new($Check.stamp.ToUniversalTime()).ToUnixTimeMilliseconds()
         Assert-AegisTransport ($job.State -eq 3 -and !$job.GetInstances(0).Count -and
             $Check.stamp -gt $prior -and $when -ge $Check.started-2000 -and $when -le (Get-RothCaptureClock) -and
-            $job.LastTaskResult -in 0,532) # Only the two known worker exits.
+            $job.LastTaskResult -in 0,533) # Only the two known worker exits.
         $Check.retireTime=$Check.stamp
         $Check.retireResult=$job.LastTaskResult
         Assert-AegisTransport ($job.LastTaskResult -eq 0)

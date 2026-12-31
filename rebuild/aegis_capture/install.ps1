@@ -2,7 +2,7 @@
 # Only dot-source from the owner launcher after its source manifest was verified.
 function New-RothCapturePackage($Check) {
     $payload=[ordered]@{HOLD=[Text.Encoding]::ASCII.GetBytes('HELD')}
-    foreach ($leaf in 'worker.ps1','capture.mjs','diagnose.py','transport.ps1') {
+    foreach ($leaf in 'worker.ps1','capture.mjs','vault.mjs','diagnose.py','difference.py','preserve.py','transport.ps1') {
         $path=if ($leaf -ceq 'transport.ps1') { "$PSScriptRoot\..\aegis_timing\worker.ps1" }
             else { Join-Path $PSScriptRoot $leaf }
         Assert-AegisRegular $path $false
@@ -16,7 +16,7 @@ function New-RothCapturePackage($Check) {
     foreach ($leaf in 'pipe.mjs','store.mjs','guest.py','collect.py','provider.py') {
         $modules[$leaf]=(Get-FileHash -LiteralPath "$PSScriptRoot\..\aegis_roth\$leaf").Hash
     }
-    $record=[ordered]@{version=1;build=$Check.build;sid=$Check.sid;run=$Check.run;boot=$Check.boot
+    $record=[ordered]@{version=1;build=$Check.build;sid=$Check.sid;run=$Check.run;boot=$Check.boot;prior=$Check.prior
         engine=$Check.engine;latest=$Check.latest;ops=$Check.ops;files=$pins;modules=$modules}
     $payload['release.json']=[Text.Encoding]::ASCII.GetBytes(($record|ConvertTo-Json -Compress -Depth 4))
     $Check.pin=Get-RothFundingDigest $payload['release.json']
@@ -28,7 +28,7 @@ function Publish-RothCapturePackage($Check,$Payload) {
     $parent=[IO.Path]::GetDirectoryName($target)
     Assert-AegisRegular $parent $true
     Assert-AegisTransport (!(Test-Path -LiteralPath $target -ErrorAction Stop))
-    $qualificationRoot=Join-Path $parent ('AegisMaxRoth532.stage-'+$Check.run)
+    $qualificationRoot=Join-Path $parent ('AegisMaxRoth533.stage-'+$Check.run)
     New-AegisQualificationFolder $Check.sid
     foreach ($leaf in $Payload.Keys) { Write-AegisQualificationFile $leaf $Payload[$leaf] }
     Assert-RothFundingPackage $qualificationRoot $Payload $Check.sid
@@ -37,10 +37,12 @@ function Publish-RothCapturePackage($Check,$Payload) {
 }
 
 function Confirm-RothCaptureHost($Folder,$Check,[switch]$Completed) {
+    Assert-PreviousCaptureAbsent $Folder
     Assert-RothCaptureSlot $Folder $Check -Completed:$Completed
     Assert-RothReaderAbsent $Folder opening
     $bases=Get-RothOpsBases -Upgrade
     $sid=$Check.sid
+    $prior=Read-CapturePrior $Check.previous $sid
     $session=$Folder.GetTask((Get-RothReaderName session))
     $pin=[regex]::Match($session.Definition.Actions.Item(1).Arguments,' -OpsPin ([0-9a-f]{64})\z').Groups[1].Value
     Assert-AegisTransport ($pin.Length -eq 64)
@@ -70,10 +72,12 @@ function Confirm-RothCaptureHost($Folder,$Check,[switch]$Completed) {
         !(Test-Path -LiteralPath "$dir\shared\2026-12-31.sha256" -ErrorAction Stop))
     $anchor=$raw+'|'+$receipt+'|'+$job.Xml
     if ($Check.ContainsKey('anchor')) {
-        Assert-AegisTransport ($Check.anchor.Equals($anchor,[StringComparison]::Ordinal) -and
+        Assert-AegisTransport ($Check.prior -ceq $prior -and $Check.anchor.Equals($anchor,[StringComparison]::Ordinal) -and
             $Check.ops -ceq $pin -and $Check.engine -ceq $engine.run -and $Check.boot -eq [long]$engine.boot)
     } else {
         $Check.anchor=$anchor
+        $Check.prior=$prior
+        $Check.seed=$config.seed
         $Check.ops=$pin
         $Check.engine=$engine.run
         $Check.boot=[long]$engine.boot
@@ -89,54 +93,54 @@ function Assert-CaptureUnused($Folder,$Check) {
 
 function Read-CaptureResult($Check) {
     $private=$Check.private
-    Assert-RothReaderPrivate $private $true $Check.sid
-    Assert-AegisTransport (@(Get-ChildItem -LiteralPath $private -Force).Count -eq 2 -and
-        (Read-RothTimingPrivate "$private\capture.claim" $Check.sid 32).Equals($Check.run,[StringComparison]::Ordinal))
-    return Confirm-CaptureCode (Read-RothTimingPrivate "$private\capture.code" $Check.sid 64)
+    Assert-CapturePrivate $private $true $Check.sid
+    $code=Confirm-CaptureCode (Read-CaptureText "$private\capture.code" 1280 $Check.sid)
+    Assert-CaptureEvidence $private $Check.run $code $Check.seed $Check.sid
+    return $code
 }
 
 function Invoke-RothCaptureStep($Scheduler,$Check,[switch]$CheckOnly) {
-    $phase532='verification'
-    $credential532=$null
+    $phase533='verification'
+    $credential533=$null
     try {
-        $folder532=$Scheduler.GetFolder('\')
-        Assert-CaptureUnused $folder532 $Check
-        Confirm-RothCaptureHost $folder532 $Check
+        $folder533=$Scheduler.GetFolder('\')
+        Assert-CaptureUnused $folder533 $Check
+        Confirm-RothCaptureHost $folder533 $Check
         if ($CheckOnly) { return [ordered]@{held=$true;trading=$false;bound=$false;installed=$false} }
-        $phase532='service approval'
-        $account532="$env:COMPUTERNAME\AegisSvc"
-        $credential532=Get-Credential -UserName $account532 -Message 'AegisSvc password for one read-only market capture diagnostic. No account reads or orders.'
+        $phase533='service approval'
+        $account533="$env:COMPUTERNAME\AegisSvc"
+        $credential533=Get-Credential -UserName $account533 -Message 'AegisSvc password for one held market capture and private evidence review. No account reads or orders.'
         try {
-            Assert-AegisTransport ($credential532 -and $credential532.UserName -ieq $account532 -and
-                $credential532.Password.Length -gt 0)
-            $phase532='recheck'
-            Assert-CaptureUnused $folder532 $Check
-            Confirm-RothCaptureHost $folder532 $Check
-            $phase532='protected package'
-            $payload532=New-RothCapturePackage $Check
-            Publish-RothCapturePackage $Check $payload532
+            Assert-AegisTransport ($credential533 -and $credential533.UserName -ieq $account533 -and
+                $credential533.Password.Length -gt 0)
+            $phase533='recheck'
+            Assert-CaptureUnused $folder533 $Check
+            Confirm-RothCaptureHost $folder533 $Check
+            $phase533='protected package'
+            $payload533=New-RothCapturePackage $Check
+            Publish-RothCapturePackage $Check $payload533
             $null=Read-CapturePackage (Get-RothCaptureProgram) $Check.pin
-            $phase532='registration'
-            Register-RothCaptureJob $Scheduler $folder532 $Check $credential532
-        } finally { if ($credential532) { $credential532.Password.Dispose() } }
-        $phase532='one collection'
-        Start-RothCaptureJob $folder532 $Check
-        $phase532='continuity'
-        Confirm-RothCaptureHost $folder532 $Check -Completed
-        Assert-RothFundingPackage (Get-RothCaptureProgram) $payload532 $Check.sid
-        $phase532='receipt'
-        $result532=Read-CaptureResult $Check
-    } catch { throw "Held capture diagnostic blocked during $phase532" }
+            $phase533='registration'
+            Register-RothCaptureJob $Scheduler $folder533 $Check $credential533
+        } finally { if ($credential533) { $credential533.Password.Dispose() } }
+        $phase533='one collection'
+        Start-RothCaptureJob $folder533 $Check
+        $phase533='continuity'
+        Confirm-RothCaptureHost $folder533 $Check -Completed
+        Assert-RothFundingPackage (Get-RothCaptureProgram) $payload533 $Check.sid
+        $phase533='receipt'
+        $result533=Read-CaptureResult $Check
+    } catch { throw "Held capture evidence blocked during $phase533" }
     finally {
         if ($Check.ContainsKey('registered') -and $Check.ContainsKey('retireTime')) {
-            try { Remove-RothCaptureJob $folder532 $Check }
-            catch { throw 'Held capture diagnostic blocked during retirement' }
+            try { Remove-RothCaptureJob $folder533 $Check }
+            catch { throw 'Held capture evidence blocked during retirement' }
         }
     }
-    return [ordered]@{held=$true;trading=$false;bound=$false;code=$result532}
+    return [ordered]@{held=$true;trading=$false;bound=$false;code=$result533}
 }
 
-function Invoke-RothCaptureInstall($Build532,$PinnedSid,$Proof54,[switch]$CheckOnly) {
+function Invoke-RothCaptureInstall($Build533,$PinnedSid,$Proof54,[switch]$CheckOnly) {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
     try {
@@ -155,13 +159,14 @@ function Invoke-RothCaptureInstall($Build532,$PinnedSid,$Proof54,[switch]$CheckO
         . "$PSScriptRoot\..\aegis_roth\jobs.ps1"
         . "$PSScriptRoot\worker.ps1"
         . "$PSScriptRoot\task.ps1"
-        Assert-AegisTransport ($Build532 -is [string] -and $Build532 -cmatch '\A[a-f0-9]{40}\z' -and
+        Assert-AegisTransport ($Build533 -is [string] -and $Build533 -cmatch '\A[a-f0-9]{40}\z' -and
             $PinnedSid -is [string] -and $PinnedSid -cmatch '\AS-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}\z' -and
             $Proof54 -is [string] -and $Proof54 -cmatch '\A[a-f0-9]{64}\z')
-        $check532=@{build=$Build532;sid=$PinnedSid;proof=$Proof54;run=[guid]::NewGuid().ToString('N')
+        $check533=@{build=$Build533;sid=$PinnedSid;proof=$Proof54;run=[guid]::NewGuid().ToString('N')
             private=Get-RothCapturePrivateRoot
+            previous='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth532'
             service='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55'}
-        $scheduler532=Get-AegisRecoveryScheduler
-    } catch { throw 'Held capture diagnostic blocked during verification' }
-    return Invoke-RothCaptureStep $scheduler532 $check532 -CheckOnly:$CheckOnly
+        $scheduler533=Get-AegisRecoveryScheduler
+    } catch { throw 'Held capture evidence blocked during verification' }
+    return Invoke-RothCaptureStep $scheduler533 $check533 -CheckOnly:$CheckOnly
 }
