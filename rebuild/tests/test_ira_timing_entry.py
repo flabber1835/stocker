@@ -15,15 +15,17 @@ run_guest = run_path(str(Path(__file__).resolve().parents[1] / "aegis_timing" / 
 NAMES = ("observer.py", "session.py", "evidence.py", "timing.py")
 HEADER = dict(expected="SYNTHETIC42", provider=dict(key="TimingFixture01", secret="TimingFixture02"))
 BODY = b'{"assets":[{"symbol":"BIL"}],"deadline":100}'
-RESULT = dict(calls=13, assets=1, rows1=14560, rows2=14560, setup_ms=310, first_ms=800, second_ms=901,
-              clock_ms=301, read_ms=2000, total_ms=2309, passed=True)
+RESULT = dict(calls=3, assets=1, rows1=14560, rows2=14560, gzip=True,
+              setup_ms=240, account_ms=110, headers1_ms=90, body1_ms=750, validate1_ms=50,
+              headers2_ms=100, body2_ms=230, validate2_ms=70,
+              bytes1=4532000, bytes2=943200, decoded2=4532300, total_ms=1640)
 
 
 @pytest.fixture(autouse=True)
 def guest(monkeypatch):
     monkeypatch.setattr(sys, "path", sys.path[:])
     monkeypatch.setitem(sys.modules, "__main__", entry)
-    monkeypatch.setattr(timing, "measure", lambda *_: pytest.fail("unexpected measurement"))
+    monkeypatch.setattr(timing, "directory_probe", lambda *_: pytest.fail("unexpected measurement"))
 
 
 def message(names=NAMES, header=HEADER, body=BODY, extra=b""):
@@ -31,17 +33,17 @@ def message(names=NAMES, header=HEADER, body=BODY, extra=b""):
 
 
 @pytest.mark.parametrize("result", [
-    RESULT, dict(RESULT, read_ms=2001, total_ms=2311, passed=False),
-    dict(RESULT, read_ms=2002, total_ms=2312, passed=False), {"conflict": True},
+    RESULT, dict(RESULT, gzip=False, bytes2=RESULT["decoded2"], total_ms=1633),
+    dict(RESULT, setup_ms=58600, total_ms=60000, decoded2=9999999), {"conflict": True},
 ])
 def test_held_timing_guest_only_exports_counters_or_conflict(tmp_path, monkeypatch, result):
     observed = []
 
-    def measure(provider, expected, model):
+    def probe(provider, expected, model):
         observed.append((provider, expected, model))
         return result
 
-    monkeypatch.setattr(timing, "measure", measure)
+    monkeypatch.setattr(timing, "directory_probe", probe)
     output = run_guest(tmp_path, "session", message())
     assert observed == [(HEADER["provider"], HEADER["expected"], json.loads(BODY))]
     assert output == result
@@ -64,24 +66,25 @@ def test_reject_invalid_packets_before_measurement(tmp_path, mode, options):
 
 
 @pytest.mark.parametrize("change", [
-    dict(calls=14), dict(assets=2), dict(rows1=0, rows2=0), dict(rows1=100001, rows2=100001),
-    dict(rows2=14561), dict(first_ms=True), dict(second_ms=0), dict(clock_ms=301.0),
-    dict(setup_ms=0, total_ms=2000), dict(setup_ms=63001, total_ms=65001),
-    dict(read_ms=1999, total_ms=2309), dict(read_ms=2003, total_ms=2313, passed=False),
-    dict(total_ms=2308), dict(total_ms=2311), dict(read_ms=2001, total_ms=2311),
-    dict(passed=False), dict(passed=1), dict(cash="unwanted"), dict(conflict=True),
+    dict(calls=13), dict(assets=2), dict(rows1=0, rows2=0), dict(rows1=100001, rows2=100001),
+    dict(rows2=14561), dict(gzip=1), dict(gzip=False), dict(bytes1=0), dict(bytes2=True),
+    dict(bytes1=10000000), dict(bytes2=10000000), dict(decoded2=10000000), dict(decoded2=0),
+    dict(setup_ms=0, total_ms=1400), dict(setup_ms=58601, total_ms=60001),
+    dict(validate2_ms=70.0), dict(assets=True), dict(total_ms=1632), dict(total_ms=1641),
+    dict(passed=False), dict(cash="unwanted"), dict(conflict=True),
 ])
 def test_block_unexpected_guest_outputs(tmp_path, monkeypatch, change):
-    monkeypatch.setattr(timing, "measure", lambda *_: RESULT | change)
+    monkeypatch.setattr(timing, "directory_probe", lambda *_: RESULT | change)
     with pytest.raises(ValueError, match="^Observation blocked$"):
         run_guest(tmp_path, "session", message())
 
 
 @pytest.mark.parametrize("result", [
-    {"passed": True, **RESULT},
-    {k: v for k, v in dict(RESULT, total_ms=2000).items() if k not in ("setup_ms", "read_ms")},
+    {"gzip": True, **RESULT}, {k: v for k, v in RESULT.items() if k != "bytes1"},
+    dict(calls=13, assets=1, rows1=14560, rows2=14560, setup_ms=310, first_ms=800,
+         second_ms=901, clock_ms=301, read_ms=2000, total_ms=2309, passed=True),
 ])
 def test_reject_reordered_or_legacy_report(tmp_path, monkeypatch, result):
-    monkeypatch.setattr(timing, "measure", lambda *_: result)
+    monkeypatch.setattr(timing, "directory_probe", lambda *_: result)
     with pytest.raises(ValueError, match="^Observation blocked$"):
         run_guest(tmp_path, "session", message())

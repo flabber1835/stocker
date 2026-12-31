@@ -1,7 +1,8 @@
-"""Synthetic, route-specific 5.26 transports. No live network, credentials or account."""
+"""Synthetic, route-specific 5.26 and 5.29 transports. No live network, credentials or account."""
 from collections import Counter
 from copy import deepcopy
 from datetime import UTC, datetime
+import gzip
 import json
 import socket
 import ssl
@@ -391,3 +392,283 @@ def test_no_retries_or_raw_failure_data(sample, mode):
     sample.modify = reply
     sample.blocked()
     assert sample.paths.count(_DIRECTORY) == 1 and _CLOCK not in sample.paths
+
+
+class DirectoryWire(Wire):
+    """One prepared synthetic connection with independent request, read and validation durations."""
+
+    def __init__(self, sample):
+        super().__init__()
+        self.case = sample
+        self.pending, self.sock = self.sock, None
+        self.pending.fileno.return_value = 1
+        self.auto_open = 1
+        self.handshakes = 0
+        self.ms = [100, 200, 300, 400, 500, 600, 700, 800]
+        self.adjust = lambda phase: None
+        self.raw = json.dumps(sample.batches[0][_DIRECTORY]).encode()
+        self.bodies = [None, self.raw, gzip.compress(self.raw)]
+        self.per_request[3] = {"Content-Encoding": "gzip"}
+        self.reads = []
+
+    def advance(self, phase):
+        self.case.elapsed += self.ms[phase] * 1_000_000 + 1
+        self.adjust(phase)
+
+    def connect(self):
+        self.handshakes += 1
+        self.sock = self.pending
+        self.advance(0)
+
+    def request(self, method, path, *, headers):
+        assert not self.auto_open and self.sock is self.pending and self.handshakes == 1
+        super().request(method, path, headers=headers)
+
+    def getresponse(self):
+        if len(self.paths) > 1:
+            self.advance(2 if len(self.paths) == 2 else 5)
+        return self
+
+    def read(self, size):
+        self.reads.append(size)
+        n = len(self.paths)
+        self.advance({1: 1, 2: 3, 3: 6}[n])
+        raw = json.dumps(self.case.first).encode() if n == 1 else self.bodies[n - 1]
+        return raw[:size]
+
+    def probe(self):
+        return timing.directory_probe(DUMMY, NUMBER, self.case.model)
+
+    def rejected(self):
+        with pytest.raises(ValueError, match="^Roth directory observation blocked$") as error:
+            self.probe()
+        assert error.value.__context__ is error.value.__cause__ is None
+
+
+@pytest.fixture
+def directory_wire(sample, monkeypatch):
+    sample.now = _ms("2026-12-31T21:47:00Z")
+    sample.model.update(close="2026-12-31", next="2027-01-04", deadline=sample.now + 65_000)
+    for mark in sample.model["marks"]:
+        mark["session"] = sample.model["close"]
+    wire = DirectoryWire(sample)
+    verify = timing._directory
+
+    def validate(rows, targets):
+        result = verify(rows, targets)
+        wire.advance(4 if len(wire.paths) == 2 else 7)
+        return result
+
+    monkeypatch.setattr(timing, "_directory", validate)
+    monkeypatch.setattr(observer, "HTTPSConnection", lambda *a, **k: Wire.connect(wire, *a, **k))
+    yield wire
+    assert wire.opened == wire.handshakes == wire.closed <= 1
+    assert [p for _, p, _ in wire.paths] == [_ACCOUNT, _DIRECTORY, _DIRECTORY][:len(wire.paths)]
+    assert wire.reads == [observer._LIMIT + 1, 10_000_000, 10_000_000][:len(wire.reads)]
+    for host, timeout, check, verify in wire.options:
+        assert host == "api.alpaca.markets" and 0 < timeout <= 8 and check and verify == ssl.CERT_REQUIRED
+    for i, (method, _, headers) in enumerate(wire.paths):
+        expected = {"APCA-API-KEY-ID": DUMMY["key"], "APCA-API-SECRET-KEY": DUMMY["secret"]}
+        if i:
+            expected["Accept-Encoding"] = ("identity", "gzip")[i - 1]
+        assert method == "GET" and headers == expected
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "identity", None])
+def test_directory_exact_wire_summary_including_negative_observation(directory_wire, encoding):
+    w = directory_wire
+    if encoding != "gzip":
+        w.bodies[2] = w.raw
+        w.per_request[3] = {"Content-Encoding": encoding} if encoding else {}
+    result = w.probe()
+    expected = dict(calls=3, assets=2, rows1=3, rows2=3, gzip=encoding == "gzip", setup_ms=101,
+                    account_ms=201, headers1_ms=301, body1_ms=401, validate1_ms=501, headers2_ms=601,
+                    body2_ms=701, validate2_ms=801, bytes1=len(w.raw), bytes2=len(w.bodies[2]),
+                    decoded2=len(w.raw), total_ms=3601)
+    assert list(result.items()) == list(expected.items()) and type(result["gzip"]) is bool
+    assert len(w.paths) == 3
+
+
+def test_directory_exact_size_and_content_length(directory_wire):
+    w = directory_wire
+    w.bodies[1] = w.raw.ljust(9_999_999)
+    w.bodies[2] = gzip.compress(w.bodies[1])
+
+    def lengths(phase):
+        if phase in (2, 5):
+            w.chunked = False
+            w.headers = {"Content-Type": "application/json", "Content-Length": str(len(w.bodies[len(w.paths) - 1]))}
+
+    w.adjust = lengths
+    result = w.probe()
+    assert result["bytes1"] == result["decoded2"] == 9_999_999 and result["bytes2"] < 9_999_999
+
+
+def test_directory_bounded_inflate_even_before_length_check(directory_wire, monkeypatch):
+    factory = timing.zlib.decompressobj
+    limits = []
+
+    class Decoder:
+        def __init__(self, mode):
+            self.inner = factory(mode)
+
+        def decompress(self, raw, max_length=0):
+            limits.append(max_length)
+            return self.inner.decompress(raw, max_length)
+
+        def __getattr__(self, key):
+            return getattr(self.inner, key)
+
+    monkeypatch.setattr(timing.zlib, "decompressobj", Decoder)
+    assert directory_wire.probe()["gzip"] is True
+    assert limits == [10_000_000]
+
+
+def test_directory_first_selection_must_be_complete_before_second_read(directory_wire):
+    directory_wire.bodies[1] = json.dumps(json.loads(directory_wire.raw)[1:]).encode()
+    directory_wire.rejected()
+    assert len(directory_wire.paths) == 2
+
+
+@pytest.mark.parametrize("bad", [
+    {"Content-Encoding": "gzip, identity"}, {"Content-Encoding": "br"}, {"Content-Encoding": "gzip, gzip"},
+    {"Content-Length": "10"}, {"Transfer-Encoding": "chunked, chunked"}, {"Transfer-Encoding": "identity"},
+    {"Content-Type": "application/json, application/json"}, {"Trailer": "Digest"},
+    {"Content-Type": "application/json;\r\n charset=UTF-8"},
+    {"Next-Page-Token": "PRIVATE"}, {"Content-Range": "PRIVATE"}, {"Link": "PRIVATE"}, {"Location": "PRIVATE"},
+    {"Date": "Thu, 31 Dec 2026 21:40:00 GMT"}, {"Date": "PRIVATE"},
+])
+def test_directory_ambiguous_headers_never_read_body(directory_wire, bad):
+    directory_wire.per_request[3].update(bad)
+    directory_wire.rejected()
+    assert len(directory_wire.reads) == 2
+
+
+@pytest.mark.parametrize("mode", ["encoding", "redirect", "closed", "length", "incomplete", "disconnected"])
+def test_directory_aborts_on_invalid_first_response(directory_wire, mode):
+    w = directory_wire
+
+    def alter(phase):
+        if phase == 2:
+            if mode == "encoding":
+                w.per_request[2] = {"Content-Encoding": "gzip"}
+                w.bodies[1] = gzip.compress(w.raw)
+            if mode == "redirect":
+                w.status = 302
+            if mode == "closed":
+                w.will_close = True
+            if mode == "length":
+                w.chunked = False
+                w.headers = {"Content-Type": "application/json", "Content-Length": str(len(w.raw) + 1)}
+            if mode == "incomplete":
+                w.isclosed.return_value = False
+            if mode == "disconnected":
+                w.sock = None
+
+    w.adjust = alter
+    w.rejected()
+    assert len(w.paths) == 2
+
+
+@pytest.mark.parametrize("mode", ["truncated", "trailing", "members", "checksum", "expanded", "wire", "plain",
+                                  "secret", "duplicate", "nan", "count", "identity", "untradable"])
+def test_directory_strict_bounded_decode_and_second_selection(directory_wire, mode):
+    w = directory_wire
+    raw = w.bodies[2]
+    if mode == "truncated":
+        raw = raw[:-1]
+    elif mode == "trailing":
+        raw += b"\0"
+    elif mode == "members":
+        raw += gzip.compress(b"")
+    elif mode == "checksum":
+        raw = raw[:-1] + bytes([raw[-1] ^ 1])
+    elif mode == "expanded":
+        raw = gzip.compress(w.raw.ljust(10_000_000))
+    elif mode == "wire":
+        raw = w.raw.ljust(10_000_000)
+        w.per_request[3] = {}
+    elif mode == "plain":
+        raw = w.raw
+    elif mode in ("secret", "duplicate", "nan"):
+        extra = {"secret": b'"name":"dummyOnly!",', "duplicate": b'"symbol":"ABCDEFG",', "nan": b'"n":NaN,'}
+        raw = gzip.compress(w.raw.replace(b"{", b"{" + extra[mode], 1))
+    else:
+        rows = json.loads(w.raw)
+        if mode == "count":
+            rows.pop()
+        elif mode == "identity":
+            rows[1]["id"] = str(UUID(int=777))
+        else:
+            rows[1]["tradable"] = False
+        raw = gzip.compress(json.dumps(rows).encode())
+    w.bodies[2] = raw
+    w.rejected()
+    assert len(w.paths) == 3
+
+
+@pytest.mark.parametrize("change", [{"account_number": "OTHER001"}, {"ira_type": "traditional"}])
+def test_directory_conflict_survives_close_failure(directory_wire, monkeypatch, change):
+    def broken():
+        Wire.close(directory_wire)
+        raise OSError("PRIVATE")
+
+    monkeypatch.setattr(directory_wire, "close", broken)
+    directory_wire.case.first.update(change)
+    assert directory_wire.probe() == {"conflict": True}
+    assert len(directory_wire.paths) == 1
+
+
+@pytest.mark.parametrize("change", [{"equity": "9999"}, {"pending_transfer_in": "2"}, {"accrued_fees": None},
+                                    {"short_market_value": "1"}, {"buying_power": "10"}, {"trading_blocked": True}])
+def test_directory_first_account_guard(directory_wire, change):
+    directory_wire.case.first.update(change)
+    directory_wire.rejected()
+    assert len(directory_wire.paths) == 1
+
+
+@pytest.mark.parametrize("stamp", ["2026-12-31T21:46:59.999Z", "2027-01-01T08:00:00Z"])
+def test_directory_exclusive_window_before_connect(directory_wire, stamp):
+    case = directory_wire.case
+    case.now = _ms(stamp)
+    case.model["deadline"] = case.now + 65_000
+    directory_wire.rejected()
+    assert not directory_wire.handshakes
+
+
+@pytest.mark.parametrize("change", [{"close": "2026-12-30"}, {"next": "2027-01-05"},
+                                    {"marks": []}, {"receipt": "0" * 64}, {"unexpected": True}])
+def test_directory_independent_pinned_close(directory_wire, change):
+    directory_wire.case.model.update(change)
+    directory_wire.rejected()
+    assert not directory_wire.handshakes
+
+
+@pytest.mark.parametrize("case,requests", [("expiry", 0), ("drift", 1), ("changed", 2), ("stalled", 2),
+                                         ("midnight", 2), ("minute", 3), ("slow_wall", 2)])
+def test_directory_time_and_model_guards_between_every_phase(directory_wire, case, requests):
+    w = directory_wire
+    s = w.case
+    if case == "expiry":
+        s.model["deadline"] = s.now + 100
+    if case == "midnight":
+        s.now = _ms("2027-01-01T07:59:58.500Z")
+        s.model["deadline"] = s.now + 65_000
+    if case == "minute":
+        w.ms[-1] += 56_400
+    if case == "slow_wall":
+        s.model["deadline"] = s.now + 1500
+
+    def modify(phase):
+        if case == "drift" and phase == 1:
+            s.offset += 3_000_000_000
+        if case == "changed" and phase == 4:
+            s.model["receipt"] = "d" * 64
+        if case == "stalled" and phase == 3:
+            s.elapsed -= w.ms[phase] * 1_000_000 + 1
+        if case == "slow_wall" and phase == 4:
+            s.offset -= 250_000_000
+
+    w.adjust = modify
+    w.rejected()
+    assert len(w.paths) == requests
