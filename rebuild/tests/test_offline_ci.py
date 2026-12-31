@@ -43,6 +43,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_funding_entry::test_preserve",
     "tests.test_ira_timing::test_preserve",
     "tests.test_ira_timing_entry::test_preserve",
+    "tests.test_roth_diagnose::test_preserve",
     "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history",
     "tests.test_aegis_archive_days::test_day[True]",
     "tests.test_aegis_preserve_epoch::test_preserve",
@@ -92,7 +93,7 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
     report = tmp_path / "coverage.json"
     backup = Path(__file__).resolve().parents[1] / "aegis_backup"
     files = {f"aegis_backup/{p.name}": dict(executed_lines=[1]) for p in backup.glob("*.py")}
-    for directory in ("aegis_roth", "aegis_corona", "aegis_ira", "aegis_ops", "aegis_funding", "aegis_timing"):
+    for directory in ("aegis_roth", "aegis_corona", "aegis_ira", "aegis_ops", "aegis_funding", "aegis_timing", "aegis_capture"):
         for file in (backup.parent / directory).glob("*.py"):
             files[f"{directory}/{file.name}"] = dict(executed_lines=[1])
     files["tools/aegis_preserve_epoch.py"] = dict(executed_lines=[1])
@@ -104,6 +105,7 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
     for source in ("aegis_ira/guard_recovery.py", "aegis_roth/collect.py", "aegis_corona/projection.py",
                    "aegis_ira/funding.py", "aegis_funding/funding_entry.py",
                    "aegis_ira/timing.py", "aegis_timing/timing_entry.py",
+                   "aegis_capture/diagnose.py",
                    "aegis_ops/ops_entry.py", "aegis_ira/evidence.py", "aegis_ira/broker.py", "aegis_ira/execution.py",
                    "aegis_ira/execution_recovery.py", "aegis_ira/vault.py", "aegis_ira/transition.py",
                    "aegis_ira/qualification.py",
