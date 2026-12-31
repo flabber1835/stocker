@@ -1,0 +1,183 @@
+import assert from "node:assert/strict"
+import { once } from "node:events"
+import { link, mkdtemp, realpath, rmdir, unlink, writeFile } from "node:fs/promises"
+import { request } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import { createServer58 } from "./serve.mjs"
+
+const origin = "https://roth.example.ts.net:8444", login = "owner@example.test"
+const now = Date.parse("2026-12-31T14:31:00Z"), boot = now - 900_000
+const deadline = Date.parse("2026-12-31T21:45:00Z")
+const close = "2026-12-30"
+const status = {
+  version: 1, observed: now, boot, nonce: "1".repeat(32), held: true, bound: false, trading: false,
+  books: 63, voters: 60, close, due: close, target: 0.55, source: "seed"
+}
+const pins = { close, lineage: "2".repeat(64), shared_sha256: "3".repeat(64) }
+const published = { ...pins, source: "seed", held: true, trading: false }
+const portrait = {
+  ...pins, version: 1, boot, target: 0.55, deadline,
+  days: Array.from({ length: 16 }, (_, i) => ({
+    date: "2026-12-" + (15 + i), affected: 0, first: i, scores: Array(60).fill(1)
+  })),
+  slots: Array.from({ length: 20 }, () => ({ action: "-", symbol: null, cooldown: 0 }))
+}
+
+async function fixture(t, real = false) {
+  const state = { now, views: [] }
+  t.mock.method(Date, "now", () => state.now)
+  const root = await realpath(await mkdtemp(join(tmpdir(), "roth-page-")))
+  const server = createServer58({ root, origin, login }, boot, real ? undefined : {
+    async renderFace(view) {
+      state.views.push(view)
+      await state.during?.()
+      return '<main data-corona="58">Held</main>'
+    },
+    renderMissing: key => '<style nonce="' + key + '"></style>Unavailable'
+  })
+  const path = name => join(root, name + ".json")
+  const put = (name, value) => writeFile(path(name), typeof value === "string" ? value : JSON.stringify(value))
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve))
+    for (const name of ["status", "portrait", "published"]) await unlink(path(name))
+    await rmdir(root)
+  })
+  await put("status", status)
+  await put("published", published)
+  await put("portrait", portrait)
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  function get(url = "/", override = {}, method = "GET") {
+    const headers = { host: new URL(origin).host, "tailscale-user-login": login, ...override }
+    return new Promise((resolve, reject) => {
+      request({ hostname: "127.0.0.1", port: server.address().port, path: url, method, headers }, res => {
+        let body = ""
+        res.setEncoding("utf8")
+        res.on("data", part => body += part)
+        res.on("end", () => resolve({ code: res.statusCode, body, headers: res.headers }))
+      }).on("error", reject).end()
+    })
+  }
+  return { state, get, put, path }
+}
+
+test("the real dashboard renders in place without exporting private evidence", async t => {
+  const { get, put } = await fixture(t, true)
+  const page = await get()
+  assert.equal(page.code, 200)
+  for (const text of ['data-corona="58"', 'data-model="ready"', 'Unavailable']) assert.ok(page.body.includes(text))
+  for (const text of [login, status.nonce, pins.lineage, pins.shared_sha256]) assert.ok(!page.body.includes(text))
+  await put("status", { ...status, boot: boot - 1 })
+  const unavailable = await get()
+  assert.equal(unavailable.code, 503)
+  assert.ok(unavailable.body.includes("Roth status unavailable"))
+  assert.ok(!unavailable.body.includes('data-model="ready"'))
+})
+
+test("the existing owner boundary and exact heartbeat bypass projection and rendering", async t => {
+  const { state, get } = await fixture(t)
+  for (const invalid of [0, -1, null, String(boot), NaN, boot + 0.5])
+    assert.throws(() => createServer58({}, invalid), /boot/)
+  assert.equal((await get("/", { "tailscale-user-login": "other" })).code, 403)
+  assert.equal((await get("/", { host: "localhost" })).code, 403)
+  assert.equal((await get("/", { origin: "https://other.example" })).code, 403)
+  assert.equal((await get("/", {}, "POST")).code, 405)
+  for (const url of ["/portrait.json", "/published.json", "/status.json", "/settings.json", "/?demo=1"])
+    assert.equal((await get(url)).code, 404)
+  const health = await get("/health.json")
+  assert.equal(health.code, 200)
+  assert.equal(health.headers["content-type"], "application/json")
+  assert.equal(health.headers["cache-control"], "no-store")
+  assert.equal(health.body, JSON.stringify({ version: 1, observed: now, nonce: status.nonce }))
+  assert.equal(state.views.length, 0)
+})
+
+test("only validated model fields reach the render callback with the next regular bell", async t => {
+  const { state, get } = await fixture(t)
+  const reply = await get()
+  assert.equal(reply.code, 200)
+  assert.equal(reply.headers["cache-control"], "no-store")
+  assert.equal(reply.headers["content-type"], "text/html; charset=utf-8")
+  const [view] = state.views
+  assert.deepEqual(view.portrait, { days: portrait.days, slots: portrait.slots })
+  assert.deepEqual(view.status, status)
+  assert.equal(view.now, now)
+  assert.equal(view.overdue, false)
+  assert.equal(view.expires, now + 150_000)
+  assert.deepEqual(view.bell, { open: true, at: Date.parse("2026-12-31T21:00:00Z") })
+  for (const directive of ["script-src", "style-src"])
+    assert.ok(reply.headers["content-security-policy"].includes(directive + " 'nonce-" + view.key + "'"))
+  await get()
+  assert.notEqual(state.views[1].key, view.key)
+})
+
+test("untrusted or mismatched model evidence disappears without losing the status", async t => {
+  const { state, get, put, path } = await fixture(t)
+  async function basic() {
+    assert.equal((await get()).code, 200)
+    assert.equal(state.views.at(-1).portrait, null)
+  }
+  for (const [name, value] of [["published", published], ["portrait", portrait]]) {
+    await unlink(path(name))
+    await basic()
+    for (const bad of ["{", JSON.stringify(value).replace("{", '{"close":"2026-12-10",'),
+      { ...value, lineage: "4".repeat(64) }, { ...value, shared_sha256: "5".repeat(64) }]) {
+      await put(name, bad)
+      await basic()
+    }
+    await put(name, value)
+    const alias = path(name) + ".link"
+    await link(path(name), alias)
+    try { await basic() } finally { await unlink(alias) }
+  }
+  for (const change of [{ boot: boot - 1 }, { deadline: deadline + 1 }, { target: 1 },
+    { days: portrait.days.slice(1) }, { slots: portrait.slots.slice(1) }, { funds: 33 },
+    { days: portrait.days.map(day => ({ ...day, scores: Array(5000).fill(1) })) }]) {
+    await put("portrait", { ...portrait, ...change })
+    await basic()
+  }
+  await put("portrait", portrait)
+  for (const change of [{ source: "independent" }, { trading: true }, { note: "x".repeat(4096) }]) {
+    await put("published", { ...published, ...change })
+    await basic()
+  }
+  assert.equal((await get("/health.json")).code, 200)
+})
+
+test("never show a previous boot, expired observation or a status changed mid-request", async t => {
+  const { state, get, put } = await fixture(t)
+  for (const change of [{ observed: now - 150001 }, { boot: boot - 1 }, { trading: true }, { bound: true }]) {
+    await put("status", { ...status, ...change })
+    const reply = await get()
+    assert.equal(reply.code, 503)
+    assert.match(reply.body, /Unavailable/)
+    assert.ok(reply.headers["content-security-policy"].includes(reply.body.match(/nonce="([^"]+)"/)[1]))
+    assert.equal((await get("/health.json")).code, 503)
+  }
+  assert.equal(state.views.length, 0)
+  await put("status", status)
+  state.during = () => put("status", { ...status, nonce: "f".repeat(32) })
+  assert.equal((await get()).code, 503)
+  state.during = () => { state.now += 150000 }
+  assert.equal((await get()).code, 503)
+})
+
+test("the projection expires at the collection deadline even between observer ticks", async t => {
+  const { state, get, put } = await fixture(t)
+  state.now = deadline - 1
+  await put("status", { ...status, observed: state.now })
+  assert.equal((await get()).code, 200)
+  assert.equal(state.views.at(-1).expires, deadline)
+  assert.ok(state.views.at(-1).portrait)
+  state.now = deadline
+  assert.equal((await get()).code, 200)
+  assert.equal(state.views.at(-1).overdue, true)
+  assert.equal(state.views.at(-1).portrait, null)
+  assert.equal((await get("/health.json")).code, 200)
+  await put("status", { ...status, observed: deadline, due: "2026-12-31" })
+  assert.equal((await get()).code, 200)
+  assert.equal(state.views.at(-1).overdue, true)
+  assert.equal(state.views.at(-1).portrait, null)
+})

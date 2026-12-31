@@ -16,13 +16,6 @@ import sys
 import tempfile
 import zipfile
 
-if __package__:
-    from . import paper_view
-else:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import paper_view
-
-
 FROZEN = "dd88abd3daf62e0025ad9c7d33f8086e0c27269abcfd7e8dfa947dcecd414069"
 SEED = "1c5817910d41e8b297c8769bc11479df14d8ab7b5d9c531c3699fd9c6ab20656"
 ACTIONS = "26d45c5469079796d014e07c1a1830ec22a6988f740f0122be71c7612dfa9a3b"
@@ -348,6 +341,13 @@ def main(root, cache, output):
 
 
 def _refresh(root, cache, output, fence):
+    # Offline Roth projections reuse the model helpers without loading a PAPER reader.
+    if __package__:
+        from . import paper_view
+    else:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import paper_view
+
     if os.path.lexists(fence):
         return
     require(cache.resolve() != output.resolve() and not cache.is_symlink() and not output.is_symlink())

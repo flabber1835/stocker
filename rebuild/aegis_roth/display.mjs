@@ -25,37 +25,41 @@ function session(day, observed) {
     new Date(day).toISOString().slice(0, 10) === day && day <= new Date(observed).toISOString().slice(0, 10)
 }
 
-async function readStatus(path) {
+export async function readDisplayText(path, limit) {
   const info = await lstat(path)
-  requireValid(info.isFile() && info.nlink === 1 && info.size <= 1024 && await realpath(path) === path)
+  requireValid(info.isFile() && info.nlink === 1 && info.size <= limit && await realpath(path) === path)
   const file = await open(path, "r")
   try {
-    const bytes = Buffer.alloc(1025)
+    const bytes = Buffer.alloc(limit + 1)
     const { bytesRead } = await file.read(bytes)
     const after = await file.stat()
     requireValid(after.ino === info.ino && after.dev === info.dev && after.ctimeMs === info.ctimeMs &&
       after.size === bytesRead && bytesRead === info.size && after.nlink === 1)
-    const text = bytes.toString("utf8", 0, bytesRead)
-    const row = JSON.parse(text)
-    const { version, observed, boot, nonce, held, bound, trading, books, voters, close, due, target, source } = row
-    const now = Date.now()
-    requireValid(Object.keys(row).sort().join(" ") === fields && version === 1 &&
-      Number.isSafeInteger(observed) && observed <= now && now - observed <= lifetime &&
-      Number.isSafeInteger(boot) && boot > 0 && boot <= observed &&
-      typeof nonce === "string" && /^[a-f0-9]{32}$/.test(nonce) &&
-      held === true && bound === false && trading === false && voters === 60 &&
-      Number.isSafeInteger(books) && books >= 60 && books <= 1000 && (source !== "seed" || books === 63) &&
-      session(close, observed) && session(due, observed) &&
-      Number.isFinite(target) && target >= 0 && target <= 1 &&
-      ["seed", "independent", "replay"].includes(source))
-    // Preserve PowerShell's floating point spelling while refusing duplicate JSON keys.
-    const compact = text.replace(/"target":(\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?)(?=[,}])/,
-      (_, value) => '"target":' + Number(value))
-    requireValid(JSON.stringify(row) === compact)
-    return row
+    return bytes.toString("utf8", 0, bytesRead)
   } finally {
     await file.close()
   }
+}
+
+async function readStatus(path) {
+  const text = await readDisplayText(path, 1024)
+  const row = JSON.parse(text)
+  const { version, observed, boot, nonce, held, bound, trading, books, voters, close, due, target, source } = row
+  const now = Date.now()
+  requireValid(Object.keys(row).sort().join(" ") === fields && version === 1 &&
+    Number.isSafeInteger(observed) && observed <= now && now - observed <= lifetime &&
+    Number.isSafeInteger(boot) && boot > 0 && boot <= observed &&
+    typeof nonce === "string" && /^[a-f0-9]{32}$/.test(nonce) &&
+    held === true && bound === false && trading === false && voters === 60 &&
+    Number.isSafeInteger(books) && books >= 60 && books <= 1000 && (source !== "seed" || books === 63) &&
+    session(close, observed) && session(due, observed) &&
+    Number.isFinite(target) && target >= 0 && target <= 1 &&
+    ["seed", "independent", "replay"].includes(source))
+  // Preserve PowerShell's floating point spelling while refusing duplicate JSON keys.
+  const compact = text.replace(/"target":(\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?)(?=[,}])/,
+    (_, value) => '"target":' + Number(value))
+  requireValid(JSON.stringify(row) === compact)
+  return row
 }
 
 function health({ version, observed, nonce }) {
@@ -91,7 +95,7 @@ export async function probe(config, transport = fetch) {
   }
 }
 
-export function createDisplay({ origin, login, root }) {
+export function createDisplay({ origin, login, root }, view) {
   const { host, path } = settings({ origin, login, root })
   return createServer({ requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
     const key = randomBytes(18).toString("base64")
@@ -110,9 +114,20 @@ export function createDisplay({ origin, login, root }) {
     if (req.url !== "/" && req.url !== "/health.json") return reply(404)
     try {
       const status = await readStatus(path)
+      if (view) requireValid(status.boot === view.boot)
       if (req.url === "/health.json") return reply(200, health(status), "application/json")
+      if (view) {
+        const { body, expires } = await view.render(status, key)
+        requireValid(JSON.stringify(await readStatus(path)) === JSON.stringify(status) && Date.now() < expires)
+        return reply(200, body, "text/html; charset=utf-8")
+      }
       return reply(200, page(status, key), "text/html; charset=utf-8")
     } catch {
+      if (view && req.url === "/") {
+        try {
+          return reply(503, await view.missing(key), "text/html; charset=utf-8")
+        } catch { /* Preserve the plain unavailable response if the renderer fails. */ }
+      }
       return reply(503, "Roth status unavailable. Refresh to check again.")
     }
   })
