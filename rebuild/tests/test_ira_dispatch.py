@@ -5,7 +5,7 @@ from decimal import Decimal as D
 import psycopg
 import pytest
 
-from aegis_ira import dispatch, execution as ex, guard
+from aegis_ira import broker, dispatch, execution as ex, guard
 from aegis_ira.guard_exercise import sample
 from test_ira_execution import BINDING, EVIDENCE, NOW, PLAN, Fixture, replay
 
@@ -64,15 +64,47 @@ def test_every_new_submission_requires_new_exact_account_evidence(db, change):
     assert peer.calls.count("POST") == 1
 
 
-def test_lost_response_never_resubmits_even_after_restart(db, disposable_databases):
+@pytest.mark.parametrize("failure", [TimeoutError, KeyboardInterrupt])
+def test_lost_response_never_resubmits_even_after_restart(db, disposable_databases, failure):
     def lost(_):
-        raise TimeoutError
+        raise failure
+
     peer = Fixture(failure=lost)
-    assert step(db, peer) == "unknown"
-    assert ex.halted(db, BINDING)
+    sent = NOW + timedelta(seconds=1)
+    times = iter((NOW, NOW, sent))
+    if failure is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            dispatch.step(db, BINDING, PLAN, peer.adapter, snapshot, lambda: next(times))
+    else:
+        assert dispatch.step(db, BINDING, PLAN, peer.adapter, snapshot, lambda: next(times)) == "unknown"
+        assert ex.halted(db, BINDING) == "lost_receipt"
+    first, _ = ex.lookup(db, BINDING, PLAN)
+    # A crash rolls back the handoff transaction. The earlier marker still forbids another POST.
+    bound = NOW if failure is KeyboardInterrupt else sent
+    assert ex._delivery(db, first).attempted_at == bound
     peer.orders.clear()
-    assert step(db, peer) == "unknown"
+    assert step(db, peer, stamp=sent) == "unknown"
+    assert ex._delivery(db, first).attempted_at == bound
+    assert ex.halted(db, BINDING) == "lost_receipt"
     assert peer.calls == ["GET", "POST", "GET"]
+    replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("case", ["receipt_regressed", "early_fill", "early_fill_on_lookup"])
+def test_handoff_is_the_lower_bound_for_receipt_and_fill(db, disposable_databases, case):
+    sent = NOW + timedelta(seconds=1)
+    times = iter((NOW, NOW, sent, NOW if case == "receipt_regressed" else sent))
+    peer = Fixture(status="filled" if case == "early_fill" else "accepted")
+    outcome = dispatch.step(db, BINDING, PLAN, peer.adapter, snapshot, lambda: next(times))
+    if case == "early_fill_on_lookup":
+        assert outcome == "pending"
+        peer.first.update(status="filled", filled_qty="54.99", filled_avg_price="100", filled_at=NOW.isoformat())
+        outcome = step(db, peer, stamp=sent, read=lambda: pytest.fail("lookup only"))
+    assert outcome == "conflict" and ex.halted(db, BINDING) == "invalid_fill"
+    first, sibling = ex.lookup(db, BINDING, PLAN)
+    assert ex._delivery(db, first).attempted_at == sent
+    assert ex.status(db, BINDING, first) == "unknown" and ex.status(db, BINDING, sibling) == "ready"
+    assert peer.calls == ["GET", "POST"] + (["GET"] if case == "early_fill_on_lookup" else [])
     replay(db, disposable_databases)
 
 
@@ -143,6 +175,25 @@ def test_cannot_substitute_a_filled_prefix_or_a_stale_read(db):
     assert peer.calls == ["GET", "POST"]
 
 
+@pytest.mark.parametrize("when", ["first", "after_commit", "expired_slot", "naive_slot"])
+def test_clock_or_reservation_failure_keeps_the_correct_delivery_state(db, disposable_databases, when):
+    peer = Fixture()
+    stamps = iter({"first": (), "after_commit": (NOW,)}.get(when, (NOW,) * 4))
+    deadline = {"expired_slot": NOW, "naive_slot": NOW.replace(tzinfo=None)}.get(when)
+
+    def clock():
+        stamp = next(stamps, None)
+        if stamp is None:
+            raise TimeoutError
+        return stamp
+
+    assert dispatch.step(db, BINDING, PLAN, peer.adapter, snapshot, clock, send_before=deadline) == "held"
+    assert ex.halted(db, BINDING) == "stage_evidence" and peer.calls == ["GET"]
+    first, _ = ex.lookup(db, BINDING, PLAN)
+    assert ex.status(db, BINDING, first) == ("unknown" if when == "after_commit" else "ready")
+    replay(db, disposable_databases)
+
+
 def test_expired_evidence_after_commit_is_lookup_only(db, disposable_databases):
     peer = Fixture()
     clock = iter([NOW, NOW + timedelta(seconds=3)])
@@ -150,6 +201,71 @@ def test_expired_evidence_after_commit_is_lookup_only(db, disposable_databases):
     assert ex.halted(db, BINDING) == "stage_evidence"
     assert step(db, peer) == "unknown"
     assert peer.calls == ["GET", "GET"]
+    replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("case", [
+    "exact", "validation", "encoding", "oldest_asset", "cutoff", "backstep", "missing", "naive", "timeout",
+])
+def test_final_handoff_checks_after_validation_and_encoding(db, disposable_databases, monkeypatch, case):
+    peer = Fixture(status="accepted")
+    end = guard.opening_window(PLAN.close, PLAN.opening)[1]
+    tick = timedelta(microseconds=1)
+    start = end - timedelta(milliseconds=300) if case == "cutoff" else NOW + tick
+    reading = snapshot(when=start)
+    if case == "oldest_asset":
+        rows = (*reading.inventory[:-1], reading.inventory[-1].model_copy(update={"observed": NOW}))
+        reading = reading.model_copy(update={"inventory": rows})
+    validate, encode = dispatch._validate, broker.payload
+    validations = 0
+    encoded = False
+
+    def validated(*args):
+        nonlocal validations
+        result = validate(*args)
+        assert result is not None
+        validations += 1
+        return result
+
+    def payload(intent):
+        nonlocal encoded
+        body = encode(intent)
+        encoded = True
+        return body
+
+    def clock():
+        if not validations:
+            return start
+        if validations == 1 or (case == "encoding" and not encoded):
+            return start + tick
+        if case == "timeout":
+            raise TimeoutError
+        if case == "missing":
+            return None
+        if case == "naive":
+            return start.replace(tzinfo=None)
+        if case == "backstep":
+            return start  # Equal to the marker but earlier than the second validation.
+        if case == "cutoff":
+            return end
+        age = timedelta(seconds=2)
+        return start + age if case in ("exact", "oldest_asset") else start + age + tick
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch, "_validate", validated)
+        patch.setattr(broker, "payload", payload)
+        outcome = dispatch.step(db, BINDING, PLAN, peer.adapter, lambda: reading, clock)
+    assert validations == 2
+    if case == "exact":
+        assert outcome == "pending" and ex.halted(db, BINDING) is None
+        assert peer.calls == ["GET", "POST"]
+    else:
+        assert outcome == "held" and ex.halted(db, BINDING) == "stage_evidence"
+        assert case != "encoding" or encoded
+        first, sibling = ex.lookup(db, BINDING, PLAN)
+        assert ex.status(db, BINDING, first) == "unknown" and ex.status(db, BINDING, sibling) == "ready"
+        assert step(db, peer, stamp=end, read=lambda: pytest.fail("lookup only")) == "unknown"
+        assert peer.calls == ["GET", "GET"] and ex.halted(db, BINDING) == "stage_evidence"
     replay(db, disposable_databases)
 
 
@@ -297,7 +413,7 @@ def test_rotation_waits_for_confirmation_permission_and_posting(disposable_datab
     with psycopg.connect(disposable_database, autocommit=True) as conn:
         ex.initialize(conn, BINDING)
         assert len(dispatch.begin(conn, BINDING, plan, before, start, eligible=permit(plan, start))) == 1
-        times = iter((start, start, end))
+        times = iter((start, start, start, end))
         assert dispatch.step(conn, BINDING, plan, peer.adapter, lambda: before, lambda: next(times),
                              eligible=lambda: permit(plan, start)) == "filled"
         with pytest.raises(ValueError):

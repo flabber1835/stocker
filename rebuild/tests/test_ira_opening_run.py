@@ -34,6 +34,7 @@ class Opening:
         self.windows = iter(pacing.schedule(plan, START, assets=len(self.assets), pages=1, bulk=True, duration=SPAN))
         self.start = self.now = START
         self.events, self.fills, self.orders, self.positions = [], [], {}, {}
+        self.lookups = []
         self.settled = CAPITAL  # Independent synthetic proof, never derived from buying power.
         self.prior = None
         self.fault = None
@@ -50,24 +51,26 @@ class Opening:
         assert self.now < self.window.end
         self.now = self.window.end
 
-    def reply(self, kind, sent, latency, value):
-        self.events.append((sent, kind))
-        return acq.Reply(kind, sent, sent + latency * MS, value)
+    def reply(self, kind, latency, value):
+        self.events.append((self.now, kind))
+        return acq.Reply(kind, self.now, self.now + latency * MS, value)
 
-    def batch(self, offset):
-        sent = self.start + offset * MS
+    def batch(self, *, second=False):
         # Independent inventory observations. Both directories also include an unrelated stock.
-        template = read(sent)
+        template = read(self.now)
         cash = str(self.settled)
         account = dict(template.account, cash=cash, buying_power=cash,
                        long_market_value=str(CAPITAL - self.settled), equity=str(CAPITAL))
         if self.fault == "missing":
             del account["pending_transfer_out"]
+        identity = self.reply("account", 100, account)
+        self.now = identity.received
+        assert identity.body["id"] == str(ACCOUNT) and identity.body["account_number"] == NUMBER
         assets = [dict(template.assets[0], id=str(a.asset), symbol=a.symbol) for a in self.assets]
         assets.append(dict(template.assets[0], id=str(UUID(int=500)), symbol="OTHER"))
         positions = [dict(template.positions[0], asset_id=str(uid), symbol=symbol, qty=str(q), qty_available=str(q))
                      for uid, (symbol, q) in self.positions.items()]
-        if self.fault == "position" and offset > 100:
+        if self.fault == "position" and second:
             positions.clear()
         if self.fault == "extra":
             bill = next(a for a in self.assets if a.symbol == guard.BILL)
@@ -79,10 +82,12 @@ class Opening:
         if self.fault == "adjacent":
             before = guard.fill_time(rows[-1]["transaction_time"])[0] - timedelta(microseconds=1)
             rows[-1]["transaction_time"] = before.strftime("%Y-%m-%dT%H:%M:%S.%f999Z")
-        replies = [self.reply(kind, sent, 450, value) for kind, value in (
-            ("account", account), ("configuration", template.configuration), ("orders", []),
+        replies = [self.reply(kind, 450, value) for kind, value in (
+            ("configuration", template.configuration), ("orders", []),
             ("positions", positions), ("activities", inventory.Page(None, rows)), ("directory", assets))]
-        return acq.Batch(SINCE, tuple(replies))
+        assert all(reply.sent >= identity.received for reply in replies)
+        self.now = max(reply.received for reply in replies)
+        return acq.Batch(SINCE, (identity, *replies))
 
     def evidence(self):
         try:
@@ -92,11 +97,18 @@ class Opening:
             raise
 
     def _read(self):
-        left, right = self.batch(100), self.batch(600)
-        clock = self.reply("clock", self.start + 1100 * MS, 100, dict(
-            is_open=True, timestamp=(self.start + 1150 * MS).isoformat(),
+        self.now += 100 * MS
+        left = self.batch()
+        self.now += 50 * MS
+        right = self.batch(second=True)
+        self.now += 50 * MS
+        clock = self.reply("clock", 100, dict(
+            is_open=True, timestamp=(self.now + 50 * MS).isoformat(),
             next_open="2027-01-05T14:30:00Z", next_close="2027-01-04T21:00:00Z"))
-        self.now = self.start + (2101 if self.fault == "late" else 1250) * MS
+        self.now = clock.received + 50 * MS
+        assert self.now == self.start + 1450 * MS
+        if self.fault == "late":
+            self.now += 651 * MS
         snapshot = directory.acquire(left, right, clock, account=ACCOUNT, number=NUMBER, assets=self.assets,
                                      close=CLOSE, opening=FIRST, since=SINCE, now=self.now, prior=self.prior,
                                      transfer_planned=False, window=self.window)
@@ -132,7 +144,8 @@ class Opening:
         self.events.append((self.now, method))
         if method == "GET":
             assert path.startswith("/v2/orders:by_client_order_id?client_order_id=") and body is None
-            row = self.orders.get(path.split("=")[1])
+            self.lookups.append(path.split("=")[1])
+            row = self.orders.get(self.lookups[-1])
             if row is None:
                 return 404, b"{}"
             return 200, canonical_json(dict(row, filled_at=row["filled_at"].isoformat()))
@@ -148,7 +161,7 @@ class Opening:
         return 200, canonical_json(request)
 
     def fill(self, command):
-        self.now = self.start + 1600 * MS
+        self.now += 150 * MS
         order = self.orders[broker.client_id(command)]
         cost = D(order["notional"])
         assert 0 < cost == command.size <= self.settled
@@ -160,14 +173,15 @@ class Opening:
                                asset_id=order["asset_id"], symbol=command.symbol, side="buy", type="fill",
                                qty=str(quantity), cum_qty=str(quantity), leaves_qty="0", price="100",
                                transaction_time=self.now.isoformat()))
-        self.now = self.start + 1800 * MS
+        self.now += 200 * MS
 
 
 @pytest.mark.parametrize("target,fault", [
     ("0.55", None), ("1", None), ("0", None), ("0.55", "late"), ("0.55", "position"),
     ("0.55", "wrong_order"), ("0.55", "adjacent"), ("0.55", "missing"), ("1", "extra"),
+    ("0.55", "encoding"), ("0.55", "pacing"),
 ])
-def test_full_formation_or_hold_before_second_order(disposable_databases, target, fault):
+def test_full_formation_or_hold_before_second_order(disposable_databases, monkeypatch, target, fault):
     binding = ex.Binding(account=ACCOUNT, first=FIRST, capital=CAPITAL, compound=True,
                          mandate="f" * 64, reuse_posted=False)
     with ExitStack() as stack:
@@ -189,7 +203,8 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, target
         peer = broker.synthetic(ACCOUNT, run.wire)
 
         def step():
-            return dispatch.step(db, binding, plan, peer, run.evidence, lambda: run.now)
+            return dispatch.step(db, binding, plan, peer, run.evidence, lambda: run.now,
+                                 send_before=run.window.end)
 
         run.reserve()
         commands = dispatch.begin(db, binding, plan, run.evidence(), run.now)
@@ -199,6 +214,30 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, target
         assert run.window.calls == 13
         for index, cmd in enumerate(commands):
             run.reserve()  # Lookup, create and poll. Read only after the pace delay.
+            if index == 1 and fault in ("encoding", "pacing"):
+                encode = broker.payload
+
+                def slow_encode(command):
+                    body = encode(command)
+                    assert command == cmd
+                    run.now += 550 * MS if fault == "pacing" else 650 * MS + timedelta(microseconds=1)
+                    return body
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(broker, "payload", slow_encode)
+                    assert step() == "held"
+                if fault == "pacing":
+                    assert run.now == run.window.end < run.prior.observed + SPAN
+                else:
+                    assert run.now == run.prior.observed + SPAN + timedelta(microseconds=1)
+                assert ex.halted(db, binding) == "stage_evidence" and ex.status(db, binding, cmd) == "unknown"
+                assert len(run.orders) == 1 and len(run.events) == run.baseline + 14
+                run.now = guard.opening_window(CLOSE, FIRST)[1]  # Reconciliation after the exclusive cutoff.
+                assert step() == "unknown" and run.lookups[-1] == broker.client_id(cmd)
+                assert run.events[run.baseline + 14:] == [(run.now, "GET")]
+                assert ex.status(db, binding, cmd) == "unknown"
+                assert ex.halted(db, binding) == "stage_evidence"
+                break
             if index == 1 and fault:
                 run.fault = fault
                 assert step() == "held" and ex.halted(db, binding) == "stage_evidence"
@@ -231,5 +270,8 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, target
         assert checkpoint.recover(restored, binding, market, expected=saved, **stores)["held"] is True
         assert ex.capture(restored, binding) == ex.capture(db, binding)
         assert ex.halted(restored, binding) == ex.halted(db, binding)
+        if fault in ("encoding", "pacing"):
+            assert ex.status(restored, binding, commands[1]) == "unknown"
+            assert ex.status(restored, binding, commands[2]) == "ready"
         with pytest.raises(ValueError):
             ex.halt(restored, binding)

@@ -182,16 +182,20 @@ class _Fixture:
         except Exception:
             raise ValueError("Unconfirmed fixture exchange") from None
 
-    def _read(self, intent, method):
+    def _read(self, intent, method, *, before_post: Callable[[], None] | None = None):
         _require(intent.account == self.account)
         if method == "GET":
+            _require(before_post is None)
             path = "/v2/orders:by_client_order_id?client_order_id=" + client_id(intent)
             status, raw = self._call("GET", path)
             if status == 404 and raw == b"{}":
                 return None  # Exact fixture sentinel, never an interpretation of a LIVE 404.
         else:
             _require(method == "POST")
-            status, raw = self._call("POST", "/v2/orders", payload(intent))
+            body = payload(intent)
+            if before_post is not None:
+                before_post()
+            status, raw = self._call("POST", "/v2/orders", body)
         _require(status == 200)
         return decode(intent, raw, fees=self.fees, timestamps=self.timestamps)
 
