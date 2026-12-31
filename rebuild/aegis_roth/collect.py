@@ -30,11 +30,16 @@ class Provider(Protocol):
     def public(self, host: str, path: str) -> bytes: ...
 
 
-def _catalog(previous, day, provider):
-    """Same identity and classification carry rules as figi_cache._start for adjacent dates."""
+def inventory(provider):
     rows = json.loads(provider.listings(), object_pairs_hook=unique_keys)
     assets = figi.inventory(rows)
-    require(all(row["status"] == "active" and row["class"] == "us_equity" for row in rows))
+    require(bool(assets) and all(row["status"] == "active" and row["class"] == "us_equity" for row in rows))
+    return assets
+
+
+def _catalog(previous, day, provider):
+    """Same identity and classification carry rules as figi_cache._start for adjacent dates."""
+    assets = inventory(provider)
     entries = {}
     for asset in assets:
         prior = previous.entries.get(asset.asset_id)

@@ -64,6 +64,7 @@ response, credential or exception message to diagnose a scheduled run.
 
 The first manual drill uses the pinned seed without any provider input.
 After local enrollment, repeat the drill with a read-only provider check.
+Apply the daily collector's full inventory validation to the probe.
 Require a valid active equity inventory and historical SIP bars for the
 accepted session and its predecessor. Do not treat this as a new capture.
 Block the start of recurring jobs until the enrolled drill has passed.
@@ -73,7 +74,9 @@ must independently freeze and inspect the previous Linux units and
 confirm the final generation. The one-time elevated retirement check
 reads only unit status in the already running owner Ubuntu and validates
 the last full and split receipts, including the restored PAPER journal's
-reconciliation and absence of pending approvals. Never install that check
+reconciliation and absence of pending approvals. Include both Testudo
+timers and their repair, close, backup and check workers in the drain.
+Keep the prior research state and archives. Never install that check
 in the service or copy private account evidence into the Roth archive.
 Use that short-lived attestation only for
 the one-time switch, never as a dependency of the service. Reject a

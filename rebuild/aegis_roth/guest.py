@@ -108,14 +108,13 @@ def acquire(root, shared, pins, frame, due, provider):
 
 
 def check_access(provider, day):
+    from aegis_roth.collect import inventory
     from deploy import aegis_context as context
-    from stocker_batch import figi
-    from stocker_batch.json_fields import unique_keys
     from stocker_batch.planning import closing_calendar
 
     calendar = closing_calendar(day)
     prior = calendar.previous_session(day).date()
-    check(figi.inventory(json.loads(provider.listings(), object_pairs_hook=unique_keys)))
+    inventory(provider)
     host, path = next(context._targets(prior, calendar.previous_session(prior).date(),
                                        calendar.session_close(day).to_pydatetime()))
     check(host == context._DATA and context._bars(provider.market(path), prior, day))

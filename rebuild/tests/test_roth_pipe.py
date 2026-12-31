@@ -53,12 +53,15 @@ def test_probe_needs_valid_assets_and_correct_historical_session(monkeypatch):
     monkeypatch.setattr(figi, "inventory", lambda rows: rows)
     with pytest.raises(ValueError):
         guest.check_access(data, guest.date(2026, 12, 30))
-    data.listings = lambda: b"[{}]"
+    data.listings = lambda: b'[{"status":"active","class":"us_equity"}]'
     monkeypatch.setattr(aegis_context, "_bars", lambda path, prior, day:
                         "feed=sip" in path and prior == guest.date(2026, 12, 29) and day == guest.date(2026, 12, 30))
     assert guest.check_access(data, guest.date(2026, 12, 30)) == dict(status="observed", close="2026-12-30")
     with pytest.raises(ValueError):
         guest.check_access(data, guest.date(2026, 12, 29))
+    data.listings = lambda: b'[{"status":"active","class":"us_equity"},{"status":"inactive","class":"us_equity"}]'
+    with pytest.raises(ValueError):
+        guest.check_access(data, guest.date(2026, 12, 30))
 
 
 def test_seed_or_restore_pipe(monkeypatch, tmp_path):

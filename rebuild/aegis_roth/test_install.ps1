@@ -51,6 +51,11 @@ $lines=@(foreach ($name in Get-RothPreviousUnits) {
     ''
 })
 Assert-RothDrained $lines
+foreach ($id in 'testudo-check.timer','testudo-repair.timer','testudo-repair.service',
+                 'testudo-close.service','testudo-backup.service','testudo-check.service') {
+    Expect-Stage ($lines -ccontains "Id=$id")
+    Reject-Stage { Assert-RothDrained @($lines | Where-Object { $_ -cne "Id=$id" }) }
+}
 Reject-Stage {Assert-RothDrained ($lines -replace 'State=disabled','State=enabled')}
 Reject-Stage {Assert-RothDrained ($lines -replace 'MainPID=0','MainPID=412')}
 Reject-Stage {Assert-RothDrained ($lines -replace 'Job=','Job=222')}

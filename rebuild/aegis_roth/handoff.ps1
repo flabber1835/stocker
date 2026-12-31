@@ -4,10 +4,12 @@ function Get-RothPreviousUnits {
     foreach ($job in 'aegis-max-backup-bridge','aegis-max-display-paper','aegis-max-display',
                      'aegis-max-notifications','aegis-max-daily','aegis-max-paper-open',
                      'aegis-max-paper-preflight','aegis-max-paper-recover',
-                     'stocker-rc1-inventory','stocker-rc1-capture') {
+                     'stocker-rc1-inventory','stocker-rc1-capture','testudo-repair','testudo-check') {
         "$job.timer"
         "$job.service"
     }
+    'testudo-close.service'
+    'testudo-backup.service'
 }
 
 function Assert-RothDrained([string[]]$Lines) {
