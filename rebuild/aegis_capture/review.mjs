@@ -34,7 +34,7 @@ const noticeHelpers = [...helpers, "notices.py"]
 const spinHelpers = [...noticeHelpers, "spin.py"]
 
 function helperNames(operation) {
-  if (operation === "spin_review") return spinHelpers
+  if (operation === "spin_review" || operation === "spin_witness") return spinHelpers
   if (operation === "announcements") return noticeHelpers
   return helpers
 }
@@ -110,12 +110,18 @@ export function spinCommand(command, pins) {
   return build(command, pins, null, "spin_review")
 }
 
-function heldCall(result) {
+export function spinWitnessCommand(command, pins) {
+  check(pins)
+  return build(command, pins, null, "spin_witness")
+}
+
+function heldCall(result, spin = false) {
+  const expected = spin ? 'header["expected"]' : JSON.stringify(result)
   return `try:
-        data = witness(shared, header["pins"], frame, root, header["digest"], expected="${result}")
+        data = ${spin ? "spin_witness" : "witness"}(shared, header["pins"], frame, root, header["digest"], expected=${expected})
         check(type(data) is bytes and 0 < len(data) <= 1024)
     except Exception:
-        terms = "C552.20"
+        terms = "${spin ? "C560" : "C552"}.20"
     else:
         output.write(data)
         return`
@@ -135,6 +141,8 @@ function diagnosticCall(operation) {
 
 function build(command, pins, result, diagnostic = null) {
   const operation = diagnostic ?? (result ? "witness" : "rehearse")
+  const witness = operation === "spin_witness"
+  const fields = witness ? '{"pins", "digest", "expected"}' : '{"pins", "digest"}'
   const args = command("restore")
   check(args.includes("--net") && args.at(-3) === "-c" && args.at(-1) === "restore")
   const code = pins ? loader(pins, operation) : ["difference.py", "rate.py"].map(name =>
@@ -144,7 +152,8 @@ def run(root, action, pipe, output):
     from stocker_batch.json_fields import unique_keys
     check(action == "restore")
     header = json.loads(exact(pipe, int.from_bytes(exact(pipe, 2))), object_pairs_hook=unique_keys)
-    check(header.keys() == {"pins", "digest"} and header["pins"].keys() == {"shared_sha256","lineage","close"})
+    check(header.keys() == ${fields} and header["pins"].keys() == {"shared_sha256","lineage","close"})
+    ${witness ? 'check(type(header["expected"]) is str and 0 < len(header["expected"]) <= 128)' : ""}
     check(header["pins"]["close"] == "2026-12-30" and re.fullmatch(r"[a-f0-9]{64}", header["digest"]))
     ${pins ? operation + " = load_replay(root, pipe)" : ""}
     budget = [2 << 30]
@@ -152,7 +161,7 @@ def run(root, action, pipe, output):
     budget[0] = min(budget[0], LIMIT)
     frame = receive(pipe, root / "day", DAY.__contains__, budget)
     check({p.name for p in frame.iterdir()} == DAY and not pipe.read(1))
-    ${diagnostic ? diagnosticCall(operation) : result ? heldCall(result) : pins ? `try:
+    ${witness || result ? heldCall(result, witness) : diagnostic ? diagnosticCall(operation) : pins ? `try:
         terms = rehearse(shared, header["pins"], frame, root, header["digest"])
         check(type(terms) is str and re.fullmatch(r"${replayCode}", terms))
     except Exception:

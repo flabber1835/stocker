@@ -22,7 +22,7 @@ sys.addaudithook(portable._offline)
 def exercise(run, actual):
     """Use the trial's simulated market and independent store through the real guest pipe."""
     receive = run.__globals__["receive"]
-    spin = actual in ("spin", "spin-witness")
+    spin = actual in ("spin", "spin-witness", "spin-mismatch")
     with TemporaryDirectory() as temp, pytest.MonkeyPatch.context() as patch:
         root = Path(temp)
         cases = []
@@ -54,11 +54,19 @@ def exercise(run, actual):
         try:
             run(root, "restore", sys.stdin.buffer, sys.stdout.buffer)
         except ValueError:
+            if not (root / "reviewed").exists():
+                # A bad header must stop before receiving any code or market data.
+                assert not cases and not (root / "shared").exists()
+                raise SystemExit(4) from None
             # A mismatched helper is refused before importing or receiving market data.
             assert (root / "reviewed/aegis_capture/replay.py").is_file()
             assert "aegis_capture" not in sys.modules and not (root / "shared").exists()
             raise SystemExit(3) from None
         case, = cases
+        if actual == "spin-mismatch":
+            assert case.stages == ["strict", "build"] and not case.audits
+            assert all(not path.exists() for path in case.scratch)
+            return
         if actual == "notices" or spin:
             assert case.stages == (["strict", "build", "strict", "build", "restore"]
                                    if spin else ["strict", "build"])
