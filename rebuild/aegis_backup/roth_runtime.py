@@ -1,4 +1,4 @@
-"""Build the standalone 5.50 recovery candidate. Never install or unpack it here."""
+"""Build the standalone 5.58 recovery candidate. Never install or unpack it here."""
 
 from gzip import GzipFile
 from hashlib import file_digest, sha256
@@ -15,17 +15,19 @@ if __name__ == "__main__":
 from aegis_backup import rehearsal_image as image
 
 
-SOURCE = "3d97ed2b5225222482ec4c521e25e9648a5f6dfd"
+SOURCE = "291b286f8aed2e7df16097e2c12051b44d979d05"
 JOURNAL = "rebuild/stocker_batch/aegis_journal.py"
 POLICY = "rebuild/stocker_batch/aegis_reviewed.py"
 RULE = "rebuild/aegis_capture/rate_rule.py"
+SPIN = "rebuild/aegis_capture/spin.py"
 PINS = {
-    JOURNAL: "549753dace7341a14b9b2a3f1c2611ea9251de26ea03cff40c51859fa82f4a7b",
-    POLICY: "0cdfe5fc01fe70a4720d49107f7e58373a97dd443226be3c14aa6b4e4ee24103",
+    JOURNAL: "6034709390862273f82c821fa96084f8e3c343e27a63ea13a9ae1f2c681cdd43",
+    POLICY: "42d069ace2b874a7c0d0680bff67449735c67ccc9aa46249a66e6526ccb9f3cb",
     RULE: "9558ab6267c4447270993c74e5ab6ef0a6f8beb977427b7089c351c56274b250",
+    SPIN: "55bba32ef97965d9b1fe37a98d40e0880fd214e49eae52e7f9ebad59d501ae08",
 }
-# Independently computed from the authenticated kit and the three pinned Git blobs.
-TAR_SHA256 = "b3fe0ab0b0a4a9d609983e6845f6c1a6c144885e825940ff0ac4decdc705c290"
+# Independently computed from the authenticated kit and the four pinned Git blobs.
+TAR_SHA256 = "95bd6c776413ec3ef2c6049f157ff37e63e3b5a61431e56b6eb8e5d975d434af"
 LIMIT = 128 << 20
 
 
@@ -36,10 +38,10 @@ def _sources():
 
 def _compose(base, output, code):
     """Only called after authenticating all base bytes. Never follow archive links."""
-    note = ("Aegis Max Roth offline recovery candidate 5.50\n"
-            f"Base SHA256 {image.KIT}\nJournal, reviewed policy and rate rule from {SOURCE}\n")
+    note = ("Aegis Max Roth offline recovery candidate 5.58\n"
+            f"Base SHA256 {image.KIT}\nJournal, reviewed policy, rate and spin rules from {SOURCE}\n")
     additions = {POLICY: code[POLICY], "rebuild/aegis_capture": None,
-                 RULE: code[RULE], "ROTH-RECOVERY.txt": note.encode("ascii")}
+                 RULE: code[RULE], SPIN: code[SPIN], "ROTH-RECOVERY.txt": note.encode("ascii")}
     names = set()
     with tarfile.open(fileobj=BytesIO(base), mode="r:gz") as original:
         for member in original:

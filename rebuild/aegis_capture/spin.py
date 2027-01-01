@@ -1,4 +1,4 @@
-"""One isolated, dated FLEX announcement comparison. Never a market screen."""
+"""The dated FLEX comparison. Diagnostic and reviewed readers have separate entry points."""
 
 from dataclasses import dataclass, replace
 from datetime import date
@@ -10,7 +10,7 @@ from stocker_batch import aegis_actions, aegis_issuer, rc1_actions
 from stocker_batch.aegis_books import lots, require
 from stocker_batch.planning import PlanningRefused, session_input
 
-from . import notices, rate_rule
+from . import rate_rule
 
 
 _REPORT = b"R553|FLEX:spin_offs:2027-01-04:B:CHANGED:0001:other"
@@ -60,7 +60,9 @@ def _mask(old, new):
 
 
 def _rows(capture, event):
-    kind, row = notices._records(capture, {event})[event]
+    rc1_actions.check_families(capture.groups)
+    (kind, row), = ((kind, row) for kind, rows in capture.groups.items() for row in rows
+                    if UUID(row["id"].strip()) == event)
     require(kind == _KIND)
     return row
 
@@ -160,6 +162,14 @@ class Proof:
         else:
             raise ValueError("Missing announcement refusal")
 
+        def screen(snapshot, record, prior):
+            return comparison(snapshot, record, prior, terms, unheld, [])
+
+        actual, reference, audit = self.panels(screen, state, observation, previous)
+        witnessed.extend(dict(item) for item in audit)
+        return actual, reference, audit
+
+    def panels(self, screen, state, observation, previous):
         old, new = (_rows(cap, self.event) for cap in (previous, observation.actions))
         require((_fingerprint(old), _fingerprint(new)) == (self.prior, self.current))
 
@@ -170,9 +180,9 @@ class Proof:
         # Actual: keep the native new record. Counterfactual: keep the original
         # preceding row and watches and ask what would happen without the revision.
         updated = dict(state, announcements=self._substitute(state["announcements"]))
-        actual, _, audit = comparison(updated, observation, project(previous, old, new), terms, unheld, [])
+        actual, _, audit = screen(updated, observation, project(previous, old, new))
         frozen = replace(observation, actions=project(observation.actions, new, old))
-        baseline, _, original = comparison(state, frozen, previous, terms, unheld, [])
+        baseline, _, original = screen(state, frozen, previous)
         require(len(audit) == 1 and audit == original and actual is not baseline)
         self._identity(actual.assets, actual.identities)
         require(actual.assets[self.key].get("cusip") == _PARENT and self.sid not in actual.events)
@@ -184,7 +194,6 @@ class Proof:
         self._check_watch(state["announcements"], self.prior)
         audit.append(dict(rule="spin-identity", symbol="FLEX", ex_date=_DUE,
                           prior=self.prior, current=self.current))
-        witnessed.extend(dict(item) for item in audit)
         return actual, reference, audit
 
 
@@ -226,8 +235,54 @@ def _prove(state, observation, previous, terms, event, old, new, changes):
     return proof
 
 
+def _cash_pair(previous, current):
+    family = "cash_dividends"
+    pair = []
+    for capture, amount in ((previous, Decimal(1)), (current, Decimal("0.832"))):
+        row, = (r for r in capture.groups[family]
+                if r.get("symbol") == "ESLT" and r.get("ex_date") == "2026-12-21")
+        require(type(row["rate"]) is Decimal and row["rate"] == amount
+                and row.get("currency") is None and row["payable_date"] == _DUE)
+        pair.append((row["id"], rc1_actions.fingerprint(family, row)))
+    (a, old), (b, new) = pair
+    require(a and a == b and old != new)
+    return dict(rule="unowned-rate", symbol="ESLT", ex_date="2026-12-21", prior=old, current=new)
+
+
+def reconstruct(state, observation, previous, terms, *, unheld, match):
+    """Cold path. Recover the proof from native records and the exact carried notice."""
+    require(state["session"] == "2026-12-30" and observation.receipt.session == date(2026, 12, 31)
+            and unheld is not None)
+    try:
+        rate_rule.rate_screen(state, observation, previous, terms, unheld=unheld)
+    except PlanningRefused as error:
+        require(type(error) is PlanningRefused and error.reason == "TESTUDO_ANNOUNCEMENT_CONFLICT")
+    else:
+        raise ValueError("Missing announcement refusal")
+
+    current = observation.actions
+    cash = _cash_pair(previous, current)
+    event, = (UUID(row["id"]) for row in current.groups[_KIND] if row.get("source_symbol") == "FLEX")
+    old, new = (_rows(cap, event) for cap in (previous, current))
+    changes = _mask(old, new)
+    proof = _prove(state, observation, previous, terms, event, old, new, changes)
+    codes = ["".join(_code(row, field) for field in _FIELDS) for row in (old, new)]
+    require(Review(*codes, changes, proof).status("MATCH").decode("ascii") == match)
+
+    def screen(snapshot, record, prior):
+        actual, reference, audit = rate_rule.rate_screen(snapshot, record, prior, terms, unheld=unheld)
+        require(actual is not None and actual is not reference and actual == reference and audit == [cash])
+        return actual, reference, audit
+
+    actual, reference, audit = proof.panels(screen, state, observation, previous)
+    require(audit[0] == cash == _cash_pair(previous, current))
+    return actual, reference, audit, proof
+
+
 def inspect(error, comparison):
     """Only describe the single conflict as witnessed by the original 5.53 path."""
+    from . import notices
+
     require(notices.report(error, comparison) == _REPORT)
     _, check = notices._scope(error, comparison)
     (item, current, active), = notices._conflicts(check)

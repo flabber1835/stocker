@@ -22,28 +22,6 @@ from test_roth_spin_restore import _inputs, _terms
 EXPECTED = MATCH.decode("ascii")
 
 
-class _SyntheticReader(reviewed.Close):
-    """Only for the fixture's UUID. Derive the FLEX proof anew on every cold reconstruction."""
-
-    def compare(self, state, observation, previous, terms, *, unheld):
-        assert observation.receipt.session == self.day == DEC and unheld is not None
-        with pytest.raises(PlanningRefused) as failure:
-            replay._comparison(state, observation, previous, terms, unheld, [])
-        review = spin.inspect(failure.value, replay._comparison)
-        assert review.proof is not None and review.proof.event == UUID(int=554)
-        assert review.status("MATCH") == MATCH
-        witnessed = []
-        actual, reference, audit = review.proof.compare(
-            replay._comparison, state, observation, previous, terms, unheld, witnessed)
-        assert actual is not reference and actual == reference and audit == witnessed
-        return actual, reference, audit
-
-    def outcome(self, audit, reviews, lineage):
-        assert [(item["rule"], item["symbol"]) for item in audit] == [
-            ("unowned-rate", "ESLT"), ("spin-identity", "FLEX")]
-        assert reviews == self.reviews == log.digest(log.encode(audit)) and lineage == self.lineage
-
-
 def test_held_hashes_match_independent_archive_and_roll_forward(tmp_path, monkeypatch):
     if not (TOOLS / "initdb").exists():
         pytest.skip("PostgreSQL 16 tools unavailable")
@@ -67,6 +45,8 @@ def test_held_hashes_match_independent_archive_and_roll_forward(tmp_path, monkey
     assert len(entries) == 2 and entries[0] == entries[1]
     raw = entries[0]
     row = json.loads(raw)
+    assert [(item["rule"], item["symbol"]) for item in row["action_reviews"]] == [
+        ("unowned-rate", "ESLT"), ("spin-identity", "FLEX")]
     source = json.loads(log.read(frames[DEC] / "day.json"))
     fields = dict(previous=pins["lineage"], receipt=source["receipt_sha256"], observation=source["digest"],
                   supplement=log.digest(log.read(frames[DEC] / "context.json")),
@@ -86,7 +66,12 @@ def test_held_hashes_match_independent_archive_and_roll_forward(tmp_path, monkey
     previous = pins["shared_sha256"]
     shared = _copy(shared, pins, tmp_path / "isolated")
     with monkeypatch.context() as patch:
-        patch.setattr(reviewed, "CLOSES", (_SyntheticReader(day=DEC, **fields),))
+        def no_diagnostic(*args, **kwargs):
+            pytest.fail("Cold replay must use native history")
+
+        patch.setattr(spin, "inspect", no_diagnostic)
+        patch.setattr(replay, "_comparison", no_diagnostic)
+        patch.setattr(reviewed, "CLOSES", (reviewed.SpinClose(day=DEC, match=EXPECTED, **fields),))
         for day, books, following in ((DEC, 63, MON), (MON, 64, TUE), (TUE, 64, TUE + timedelta(days=1))):
             now = sample.closing_calendar(day).session_close(day).to_pydatetime() + timedelta(hours=1)
             patch.setattr(cold.daily.aegis_context, "_clock", lambda: now)

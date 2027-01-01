@@ -122,7 +122,7 @@ def _ballot(controller, reading):
 
 
 def _ordinary_audit(day, audit):
-    require(type(audit) is list and all(row["rule"] != "unowned-rate" for row in audit))
+    require(type(audit) is list and all(row["rule"] not in ("unowned-rate", "spin-identity") for row in audit))
 
 
 def _check_reviews(day, review, audit, lineage):
@@ -228,12 +228,17 @@ def transition(tip, controller, observation, previous, supplement, decode, *, un
     prices, yields, *extra = decode(supplement, day, observation)
     require(len(extra) <= 1)
     context = market_context(tip.state, day, prices, yields)
-    screen = aegis_amendments.screen if review is None else review.compare
-    cross, reference, audit = screen(
-        tip.state, observation, previous, extra[0] if extra else {}, unheld=unheld)
+    terms = extra[0] if extra else {}
+    proof = None
     if review is None:
+        cross, reference, audit = aegis_amendments.screen(tip.state, observation, previous, terms, unheld=unheld)
         _ordinary_audit(day, audit)
+    else:
+        cross, reference, audit, proof = review.compare(tip.state, observation, previous, terms, unheld=unheld)
+        require((proof is not None) == isinstance(review, aegis_reviewed.SpinClose))
     state, close = books.advance(tip.state, controller, cross, context)
+    if proof is not None:
+        proof.check_tip(state)
     raw = serialize(state)
     audit.extend(_renames(tip.state, cross))
     if reference is None:
