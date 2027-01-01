@@ -11,15 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from aegis_capture import difference, preserve
+from aegis_capture import difference, preserve, rate_rule
 from aegis_roth import guest
 from stocker_batch.planning import PlanningRefused
 import test_roth_collect as c
 from test_roth_collect import setup
 
 
-@pytest.fixture
-def december(monkeypatch, request, tmp_path):
+def _december_inputs(monkeypatch, request, tmp_path):
     monkeypatch.setattr(c, "DAY", preserve._DUE)
     monkeypatch.setattr(c, "PRIOR", preserve._PRIOR)
     monkeypatch.setattr(c, "START", datetime(2026, 12, 31, 22, 45, tzinfo=timezone.utc))
@@ -31,6 +30,18 @@ def december(monkeypatch, request, tmp_path):
     state["books"]["main"] = SimpleNamespace(book=book)
     (tmp_path / "day").mkdir(mode=0o700)
     return previous, state, feed
+
+
+@pytest.fixture
+def december(monkeypatch, request, tmp_path):
+    # The 5.33 diagnostic still loads the original 5.5 collector. It calls
+    # the strict screen directly and authenticates that exact traceback.
+    # Keep this binding local to the collector, leaving replay untouched.
+    inputs = _december_inputs(monkeypatch, request, tmp_path)
+    original = SimpleNamespace(**vars(c.job.log))
+    original.screen = original.aegis_amendments.screen
+    monkeypatch.setattr(c.job, "log", original)
+    return inputs
 
 
 def _exercise(root, december, *, detail=difference.action_detail):
@@ -72,6 +83,17 @@ def _change(feed):
         return c.canonical_json(data)
 
     feed.market = amended
+
+
+def test_current_collector_refuses_symbol_change_without_preserving_it(monkeypatch, request, tmp_path):
+    # Same conflict as the historical capture below. A symbol substitution
+    # is not a supported rate revision, even through the automatic screen.
+    inputs = _december_inputs(monkeypatch, request, tmp_path)
+    _change(inputs[2])
+    with pytest.raises(rate_rule.Refused) as refusal:
+        _exercise(tmp_path, inputs)
+    assert refusal.value.step is rate_rule.Refusal.CANDIDATE
+    assert not list((tmp_path / "day").iterdir())
 
 
 @pytest.mark.parametrize("fault", ["clear", "conflict", "detail", "pair"])
