@@ -67,12 +67,15 @@ def exercise(disposable_databases):
         def connect(dsn):
             return stack.enter_context(psycopg.connect(dsn, autocommit=True))
 
-        def fresh():
-            db = connect(disposable_databases())
+        def fresh(dsn=None):
+            db = connect(dsn or disposable_databases())
             ex.initialize(db, binding)
             return db
 
-        db = fresh()
+        # psycopg redacts authentication from db.info.dsn. Keep the disposable
+        # fixture's original connection string for the concurrent writer.
+        primary = disposable_databases()
+        db = fresh(primary)
         peer = Fixture()
         stores = dict(objects=Objects(), pins=Pins())
 
@@ -84,7 +87,7 @@ def exercise(disposable_databases):
                 assert dispatch.step(db, binding, plan, peer.adapter, read, lambda: NOW) == (
                     "filled" if i < 2 else "confirmed")
             x = SimpleNamespace(binding=binding, db=db, fresh=fresh, peer=peer, stores=stores,
-                                plan=plan, evidence=evidence, other=lambda: connect(db.info.dsn))
+                                plan=plan, evidence=evidence, other=lambda: connect(primary))
             pin(x, MARKET)
             x.pair = observations(plan, list(peer.orders.values()))
             return x
