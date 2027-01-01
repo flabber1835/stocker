@@ -12,6 +12,7 @@ const { check, encode, execute, hash } = await import(location("aegis_roth", "pi
 const { json, pins, readObjects } = await import(location("aegis_roth", "store.mjs"))
 const { snapshot, launch, checkModel } = await import(location("aegis_ira", "runner.mjs"))
 const { bells } = await import(location("aegis_corona", "bells.mjs"))
+const projectionReader = await import(installed ? "../AegisMaxRoth55/watch568/pipe.mjs" : "../aegis_roth/pipe.mjs")
 const bytes = x => Buffer.from(JSON.stringify(x))
 const digest = v => typeof v === "string" && /^[0-9a-f]{64}$/.test(v) && v !== "0".repeat(64)
 function fields(value, names) {
@@ -29,19 +30,19 @@ export function command(mode) {
   const pos = args.indexOf("/usr/bin/timeout")
   check(pos > 0 && args.includes("--net") === (mode !== "read"))
   args[pos + 3] = mode === "size" ? "18s" : "63s"
-  if (mode !== "project") {
-    const guest = readFileSync(new URL("./funding_entry.py", import.meta.url), "utf8").replaceAll("\r\n", "\n")
-    const entry = args.at(-2)
-    const marker = 'if __name__ == "__main__":'
-    const start = entry.indexOf(marker)
-    check(start > entry.indexOf("def main():") && start === entry.lastIndexOf(marker))
-    args[args.length - 2] = entry.slice(0, start) + guest + "\n\n" + entry.slice(start)
-  }
+  if (mode === "project") return projectionReader.readerCommand(args)
+  const guest = readFileSync(new URL("./funding_entry.py", import.meta.url), "utf8").replaceAll("\r\n", "\n")
+  const entry = args.at(-2)
+  const marker = 'if __name__ == "__main__":'
+  const start = entry.indexOf(marker)
+  check(start > entry.indexOf("def main():") && start === entry.lastIndexOf(marker))
+  args[args.length - 2] = entry.slice(0, start) + guest + "\n\n" + entry.slice(start)
   return args
 }
 
 function transfer(mode, input, limit) {
-  return execute(command(mode), input, mode === "project" ? 524288 : 1024, limit)
+  return execute(command(mode), mode === "project" ? projectionReader.readerInput(input) : input,
+    mode === "project" ? 524288 : 1024, limit)
 }
 
 function modules(...names) {

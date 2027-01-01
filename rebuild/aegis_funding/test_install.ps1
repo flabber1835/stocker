@@ -10,6 +10,8 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot\..\aegis_ops\worker.ps1"
 . "$PSScriptRoot\..\aegis_ops\task.ps1"
 . "$PSScriptRoot\..\aegis_ops\alerts.ps1"
+. "$PSScriptRoot\..\aegis_roth\watch_upgrade.ps1"
+. "$PSScriptRoot\custody.ps1"
 . "$PSScriptRoot\worker.ps1"
 . "$PSScriptRoot\install.ps1"
 . "$PSScriptRoot\task.ps1"
@@ -31,7 +33,9 @@ function Start-Sleep { throw 'Unexpected poll' }
 $sample520=@{sid='S-1-5-21-11-22-33-1102';build='1'*40;run='2'*32;boot=$clock520-800000;ops='3'*64
     pin='4'*64;confirmed=$clock520-15000;started=$clock520-13000;lineage='5'*64;shared_sha256='6'*64
     close='2026-12-31';next='2027-01-04';sessionTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock520-32000).LocalDateTime
-    observer=@{}}
+    observer=@{};service='simulated';publication='a'*64
+    proof568=[pscustomobject]@{watch='7'*64;ops='3'*64;shared_sha256='6'*64;lineage='5'*64
+        checkpoint_sha256='8'*64;publication_sha256='9'*64}}
 
 function Test-FundingInput {
     $check=$sample520.Clone()
@@ -102,7 +106,32 @@ function New-SyntheticSession($Milliseconds) {
     return $session
 }
 
+function Test-FundingSlotEdges {
+    $job520=New-SyntheticSession 255000
+    function Get-RothOpsJob { return $job520 }
+    Expect-Funding (Test-FundingFormSlot $null $sample520 0)
+    $job520.NextRunTime=$job520.NextRunTime.AddMilliseconds(-1)
+    Expect-Funding (!(Test-FundingFormSlot $null $sample520 1))
+    $job520=New-SyntheticSession 299000
+    $job520.State=4
+    Expect-Funding (!(Test-FundingFormSlot $null $sample520 48))
+    $job520.State=3
+    Expect-Funding (Test-FundingFormSlot $null $sample520 359)
+    Reject-Funding { Test-FundingFormSlot $null $sample520 360 }
+    $job520.LastTaskResult=1
+    Reject-Funding { Test-FundingFormSlot $null $sample520 60 }
+}
+Test-FundingSlotEdges
+
 function Test-FundingTask($Fault) {
+    function Assert-FundingCustody {
+        if ($Fault -eq 'republished') { return 'b'*64 }
+        return $sample520.publication
+    }
+    function Assert-FundingWriters($Folder,$Sid,$Service,$Publication,[switch]$ReserveRun) {
+        Expect-Funding $ReserveRun.IsPresent
+        if ($Fault -eq 'writer') { throw 'Writer busy' }
+    }
     $check=$sample520.Clone()
     $check.Remove('started')
     $observer520=New-SyntheticSession 225000
@@ -160,7 +189,7 @@ function Test-FundingTask($Fault) {
     if ($Fault -eq 'expired') { $check.confirmed=$clock520-75000 }
     if ($Fault -eq 'future') { $check.confirmed=$clock520+1 }
     if ($Fault -eq 'bad-session') { $observer520.LastTaskResult=5 }
-    if ($Fault -in 'busy','near','expired','changed','bad-session','future','lost','stale','failed') {
+    if ($Fault -in 'busy','near','expired','changed','bad-session','future','lost','stale','failed','republished','writer') {
         Reject-Funding { Start-RothFundingJob $folder $check }
         Expect-Funding (!$tracker.item.Enabled -and !$tracker.removed -and
             $tracker.calls -eq [int]($Fault -in 'lost','stale','failed'))
@@ -178,7 +207,7 @@ function Test-FundingTask($Fault) {
         Expect-Funding ($tracker.removed -eq 1 -and !$tracker.item)
     }
 }
-foreach ($fault520 in '','collision','busy','near','expired','future','bad-session','changed','lost','stale','failed','replacement') {
+foreach ($fault520 in '','collision','busy','near','expired','future','bad-session','changed','lost','stale','failed','replacement','writer','republished') {
     Test-FundingTask $fault520
 }
 
@@ -230,11 +259,19 @@ function Test-FundingPackage($Base) {
         [IO.File]::WriteAllBytes((Join-Path $qualificationRoot $Leaf),$Bytes)
     }
     $payload=New-RothFundingPackage $check ([byte[]]@(123,56,11))
-    Expect-Funding ($payload.Count -eq 8 -and $check.pin -cmatch '\A[0-9a-f]{64}\z')
+    Expect-Funding ($payload.Count -eq 10 -and $check.pin -cmatch '\A[0-9a-f]{64}\z')
     Publish-RothFundingPackage $check $payload
     $manifest=Read-FundingPackage $testTarget $check.pin
-    Expect-Funding ($manifest.version -eq 2 -and $manifest.boot -eq $check.boot -and $manifest.ops -ceq $check.ops -and
+    Expect-Funding ($manifest.version -eq 3 -and $manifest.publication -ceq $check.publication -and
+        $manifest.proof.watch -ceq $check.proof568.watch -and $manifest.proof.ops -ceq $check.ops -and
+        $manifest.publication -cne $manifest.proof.publication_sha256 -and @($manifest.files.PSObject.Properties).Count -eq 9 -and $manifest.boot -eq $check.boot -and $manifest.ops -ceq $check.ops -and
         $manifest.sid -ceq $check.sid -and $manifest.run -ceq $check.run -and $manifest.build -ceq $check.build)
+    $wrong=$check.Clone()
+    $wrong.ops='b'*64
+    Reject-Funding { New-RothFundingPackage $wrong ([byte[]]@(1,2,3)) }
+    $wrong=$check.Clone()
+    $wrong.publication='0'*64
+    Reject-Funding { New-RothFundingPackage $wrong ([byte[]]@(1,2,3)) }
     foreach ($name in 'funding.py','sizing.py') {
         $source=(Get-FileHash -LiteralPath "$PSScriptRoot\..\aegis_ira\$name").Hash.ToLowerInvariant()
         Expect-Funding ($manifest.files.$name -ceq $source -and (Get-RothFundingDigest $payload[$name]) -ceq $source)
@@ -297,12 +334,20 @@ function Test-FundingContinuity($Base) {
     $check.proof='8'*64
     $held=[ordered]@{held=$true;trading=$false;bound=$false;stop=$false;scheduled=$true;observed=$clock520-4000
         drill=@{issue='none'};archive='verified';alert=@{basis='prior-close-v1'}}
-    $initial=[ordered]@{build='d65ad37f7072f6930d70a7cf7786870baaedd6e8';run='d'*32;engine=$check.proof
+    $initial=[ordered]@{build='b002864067a10759e00ad21753698ceb9fede5d3';run='d'*32;engine=$check.proof
         reader='fdfcbaec8467c2f06a731486dbcfddaccf8ec13a';support='698a09879769dff2d45e26c62bd887c09c031582'
         files=@{'ops-worker.ps1'=(Get-FileHash -LiteralPath "$PSScriptRoot\..\aegis_ops\worker.ps1").Hash}}
     $completion=@{observed=$held.observed;pin=$check.ops;boot=$check.boot}
     $selected=$check.Clone()
     $selected.selection='9'*64
+    $observedPublication=$sample520.publication
+    function Assert-FundingCustody($Service,$Sid,$Proof) {
+        Expect-Funding ($Service -ceq $check.service -and $Sid -ceq $check.sid -and $Proof.watch -ceq $check.proof568.watch)
+        return $observedPublication
+    }
+    function Assert-FundingWriters($Folder,$Sid,$Service,$Publication) {
+        Expect-Funding ($Service -ceq $check.service -and $Sid -ceq $check.sid -and $Publication -ceq $observedPublication)
+    }
     $testCurrent=New-SyntheticSession 280000
     $actions=[pscustomobject]@{entry=@{Arguments='worker -OpsPin '+$check.ops}}
     $actions | Add-Member ScriptMethod Item { return $this.entry }
@@ -344,6 +389,18 @@ function Test-FundingContinuity($Base) {
     $testCurrent.LastRunTime=$testCurrent.LastRunTime.AddSeconds(1)
     Reject-Funding { Confirm-RothFundingHost $folder $check }
     $testCurrent.LastRunTime=$check.sessionTime
+    $observedPublication='e'*64
+    Reject-Funding { Confirm-RothFundingHost $folder $check }
+    $observedPublication=$sample520.publication
+    $selected.shared_sha256='e'*64
+    Reject-Funding { Confirm-RothFundingHost $folder $check }
+    $selected.shared_sha256=$sample520.shared_sha256
+    $selected.next='2027-01-05'
+    Reject-Funding { Confirm-RothFundingHost $folder $check }
+    $selected.next=$sample520.next
+    $actions.entry.Arguments='worker -OpsPin '+('7'*64)
+    Reject-Funding { Confirm-RothFundingHost $folder $check }
+    $actions.entry.Arguments='worker -OpsPin '+$check.ops
     $testCurrent.Xml='changed'
     Reject-Funding { Confirm-RothFundingHost $folder $check }
     $testCurrent.Xml='session'

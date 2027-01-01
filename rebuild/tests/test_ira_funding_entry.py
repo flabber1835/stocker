@@ -86,6 +86,71 @@ def test_insufficient_basket_cannot_pass(tmp_path, monkeypatch):
         funding_entry.run(tmp_path, "project", message(OFFLINE, OWNER))
 
 
+def _isolated_guest(tmp_path, checks, *args):
+    # Compose the real 5.9 entry and the one-use handler in a clean interpreter.
+    source = Path(entry.__file__).read_text(encoding="utf8").split('if __name__ == "__main__":')[0]
+    source += Path(funding_entry.__file__).read_text(encoding="utf8") + """
+
+def offline(event, args):
+    if event.startswith(("socket.", "subprocess.", "os.exec", "os.spawn", "os.system")):
+        raise PermissionError("offline funding test")
+
+sys.addaudithook(offline)
+sys.path.insert(0, sys.argv[1])
+"""
+    support = Path(next(iter(stocker_batch.__path__))).resolve().parent
+    subprocess.run([sys.executable, "-IB", "-c", source + checks, str(support), *args], cwd=tmp_path, check=True,
+                   timeout=75, env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
+                                    "HOME": str(tmp_path), "TMPDIR": str(tmp_path)})
+
+
+def test_isolated_funding_account_requires_the_four_wire_modules(tmp_path):
+    from test_ira_evidence import Fixture
+    from test_ira_observer import DUMMY, NUMBER
+
+    sample = Fixture()
+    sample.model["deadline"] = sample.now + 65_000
+    owner = {k: sample.model[k] for k in ("close", "next", "lineage", "shared_sha256")}
+    owner.update(cash="753.21", settled=True, clear=True, confirmed=sample.now - 10_000)
+    header = dict(owner=owner, provider=DUMMY, expected=NUMBER)
+    for name, files in (("missing", tuple(x for x in ONLINE if x != "session.py")), ("complete", ONLINE)):
+        (tmp_path / name).write_bytes(message(files, header, body=json.dumps(sample.model).encode()).getvalue())
+    _isolated_guest(tmp_path, """
+import http.client
+import ssl
+import time
+
+root = Path.cwd()
+(root / "incomplete").mkdir(mode=0o700)
+with (root / "missing").open("rb") as pipe:
+    try:
+        run(root / "incomplete", "session", pipe)
+    except ValueError as exc:
+        assert str(exc) == "Observation blocked"
+    else:
+        raise AssertionError("accepted missing session module")
+assert "aegis_ira" not in sys.modules
+
+def connect(host, **options):
+    # Only load the broker double after all account imports have resolved.
+    sys.path.append(str(Path(sys.argv[1]) / "tests"))
+    from test_ira_evidence import Fixture
+    case = Fixture()
+    for row in case.first, case.last:
+        row.update(cash="753.21", equity="753.21", buying_power="753.21")
+    return case.connect(host, **options)
+
+time.time_ns = lambda: int(sys.argv[2]) * 1_000_000
+ssl.SSLContext.load_default_certs = lambda self: None
+http.client.HTTPSConnection = connect
+with (root / "complete").open("rb") as pipe:
+    report = run(root, "session", pipe)
+assert report == dict(matched=True, missing=0, window="opening")
+loaded = {Path(m.__file__) for k, m in sys.modules.items() if k.startswith("aegis_ira.")}
+assert loaded == {root / "aegis_ira" / name for name in json.loads(sys.argv[3])}
+""", str(sample.now), json.dumps(ONLINE))
+
+
 def test_isolated_funding_guest_uses_the_packaged_rounding_reserve(tmp_path, monkeypatch):
     """A cached development import must never stand in for the module on the wire."""
     import test_ira_mandate as mandate
@@ -105,16 +170,7 @@ def test_isolated_funding_guest_uses_the_packaged_rounding_reserve(tmp_path, mon
     for i, (data, cash, _) in enumerate(cases):
         (tmp_path / str(i)).write_bytes(message(OFFLINE, dict(cash=cash), body=json.dumps(data).encode()).getvalue())
 
-    # Mirror the size command's entry composition in an isolated, offline interpreter.
-    source = Path(entry.__file__).read_text(encoding="utf8").split('if __name__ == "__main__":')[0]
-    source += Path(funding_entry.__file__).read_text(encoding="utf8") + """
-
-def offline(event, args):
-    if event.startswith(("socket.", "subprocess.", "os.exec", "os.spawn", "os.system")):
-        raise PermissionError("offline sizing")
-
-sys.addaudithook(offline)
-sys.path.insert(0, sys.argv[1])
+    _isolated_guest(tmp_path, """
 for i, count in enumerate(json.loads(sys.argv[2])):
     root = Path.cwd() / ("guest-" + str(i))
     root.mkdir(mode=0o700)
@@ -132,11 +188,6 @@ for i, count in enumerate(json.loads(sys.argv[2])):
     assert set(root.rglob("*.py")) == {path}
     sys.modules.pop("aegis_ira")
     sys.path[:] = paths
-"""
-    support = Path(next(iter(stocker_batch.__path__))).resolve().parent
-    counts = json.dumps([count for _, _, count in cases])
-    subprocess.run([sys.executable, "-IB", "-c", source, str(support), counts], cwd=tmp_path, check=True,
-                   timeout=75, env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
-                                    "HOME": str(tmp_path), "TMPDIR": str(tmp_path)})
+""", json.dumps([count for _, _, count in cases]))
     for i in range(len(cases)):
         assert (tmp_path / f"guest-{i}/aegis_ira/sizing.py").read_bytes() == Path(sizing.__file__).read_bytes()

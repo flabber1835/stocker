@@ -62,6 +62,7 @@ REQUIRED = frozenset({
     "tests.test_roth_rate_replay::test_witness_refuses_reordered_members_even_if_both_entries_match",
     "tests.test_roth_rate_replay::test_witness_rechecks_custody_after_cleanup[HOLD]",
     "tests.test_ira_funding_entry::test_isolated_funding_guest_uses_the_packaged_rounding_reserve",
+    "tests.test_ira_funding_entry::test_isolated_funding_account_requires_the_four_wire_modules",
     "tests.test_roth_reviewed::test_witness_is_private_even_on_failure",
     "tests.test_roth_reviewed::test_release_mismatch_blocks_cached_restart[missing]",
     "tests.test_roth_reviewed::test_release_mismatch_blocks_cached_restart[runtime]",

@@ -83,6 +83,9 @@ function Test-RothFundingInterval($Session,[long]$Now,[long]$Minimum) {
 }
 
 function Assert-RothFundingLaunch($Folder,$Check,[switch]$BeforeStage) {
+    $publication=Assert-FundingCustody $Check.service $Check.sid $Check.proof568
+    Assert-AegisTransport ($publication -ceq $Check.publication)
+    Assert-FundingWriters $Folder $Check.sid $Check.service $publication -ReserveRun
     $session=Get-RothOpsJob $Folder $Check.observer $true
     $now=Get-RothReaderClock
     $start=Get-RothAlertStart $Check.next
