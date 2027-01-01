@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import execution as ex, guard, guard_journal as journal, quiet_source, reentry, reentry_reads
-from . import transition, vault
+from . import recheck, transition, vault
 from .guard_journal import _require
 
 
@@ -68,6 +68,7 @@ def _history(ledger, binding, prior):
 
 def _record(ledger, binding, source, shared, market, read, clock, policy):
     _require(binding.compound is True and type(source) is reentry.Source)
+    images = ((ledger, recheck.snapshot(ledger)),)
     if ledger.execute("SELECT halt FROM roth_execution.gate").fetchone()[0] is not None:
         return "held"
     market = vault.Market.model_validate(market)
@@ -76,7 +77,7 @@ def _record(ledger, binding, source, shared, market, read, clock, policy):
         return "existing"
     prior = ex._previous(ledger, binding)
     _require(prior and prior.opening == market.close)
-    anchor = reentry._pinned(ledger, binding, prior, source, False)
+    anchor, archive = reentry._pinned(ledger, binding, prior, source, False)
     expected = Policy(binding=binding, selected=market, exclusive=True, incident=False, held=True, trading=False)
     _require(Policy.model_validate(policy()) == expected)
     close = quiet_source.load(shared, market)
@@ -85,6 +86,7 @@ def _record(ledger, binding, source, shared, market, read, clock, policy):
     model, inputs, issuers = quiet_source.check(close, market, prior, started, history=history)
     plan, shares = _plan(ledger, binding, prior, model, source.bill)
     _require(plan.close == market.close and plan.lineage == market.lineage)
+    reentry._unchanged(source, anchor, archive, images)
     earliest = clock()
     _require(guard._utc(earliest) and guard.opening_window(plan.close, plan.opening)[1] <= started <= earliest)
     pair = read()
@@ -96,7 +98,7 @@ def _record(ledger, binding, source, shared, market, read, clock, policy):
     evidence = _evidence(plan, snapshot, expected)
     ex._after_delivery(ledger, prior.opening, evidence, now)
     _require(Policy.model_validate(policy()) == expected and ex._gate(ledger.db, binding) is None)
-    _require(reentry._pinned(ledger, binding, prior, source, False) == anchor)
+    reentry._unchanged(source, anchor, archive, images)
     issued = clock()
     _require(guard._utc(issued) and now <= issued)
     _require(quiet_source.check(close, market, prior, issued, history=history) == (model, inputs, issuers))
@@ -106,7 +108,7 @@ def _record(ledger, binding, source, shared, market, read, clock, policy):
         second=(pair.second_orders.sent, pair.second_orders.received), received=pair.clock.received)
     journal._quiet(ledger, event)
     ex._confirm(ledger, plan, "idle", plan.cash, shares, ())
-    reentry_reads.finish(pair, plan, snapshot.observed, issued, clock())
+    reentry._finish(source, anchor, archive, pair, plan, snapshot.observed, issued, clock())
     return "recorded"
 
 

@@ -136,6 +136,22 @@ def test_empty_current_order_list_is_insufficient_and_stops_survive_restore(case
     assert x.peer.calls.count("POST") == 2
 
 
+def test_final_clock_pin_loss_rolls_back_empty_session(case):
+    x = case
+    t = x.pair.window.start
+    ticks = iter((t, t, t + 1500*MS, t + 1600*MS, t + 1800*MS))
+
+    def clock():
+        now = next(ticks)
+        if now == t + 1800*MS:
+            x.source.pins.anchor = None
+        return now
+
+    assert quiet.record(x.db, x.binding, x.source, x.folder, x.market, x.read, clock, x.check) == "held"
+    assert state(x.db) == ("quiet", False, 1)
+    assert ex.previous(x.db, x.binding) == x.plan
+
+
 def test_first_clock_cannot_rollback_before_request(case):
     x = case
     start = x.pair.window.start

@@ -99,7 +99,7 @@ def _current(ledger, binding, plan):
         delivery = ex._delivery(ledger, command)
         result = receipts[command]
         if result[0] in ("partial", "filled"):
-            original = journal._original(ledger, command)[1]
+            original = ledger.original(command)[1]
             ex._observation(command, delivery, result, original)
         if result[0] == "filled":
             _require(not ready and delivery.attempted and delivery.seen and delivery.seen.status == "filled")
@@ -256,7 +256,7 @@ def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], gua
             return _advance(db, binding, plan, peer, read, clock, eligible, send_before)
         except (ValueError, TypeError, ArithmeticError, KeyError):
             # The original transaction rolled back. Preserve the stop separately.
-            with ex._locked(db, binding, fixture=True) as ledger:
+            with ex._transaction(db, binding, fixture=True) as ledger:
                 ex._stop(ledger, "stage_integrity")
             raise
 
