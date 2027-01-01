@@ -8,7 +8,8 @@ import { command, decode, encode, hash } from "../aegis_roth/pipe.mjs"
 import { pins, seedMarket } from "../aegis_roth/store.mjs"
 import { inspect } from "./capture.mjs"
 import { wire } from "./synthetic.mjs"
-import { compare, offline } from "./review.mjs"
+import { compare, heldCommand, offline } from "./review.mjs"
+import { transferHeld } from "./transfer.mjs"
 import { seal } from "./vault.mjs"
 
 const provider = { key: "synthetic", secret: "never-disclose" }
@@ -376,4 +377,158 @@ test("comparison preserves scale, rejects unbounded terms, and never compares pr
     finding + "|" + provider.secret, "x".repeat(161)]) {
     assert.equal(await call(value), "C540.16")
   }
+})
+
+function transferFixture(t, result = "R548.TWO.63.60") {
+  const { options, path, packet } = replayFixture(t)
+  const { root, pkg, output: pairedPrivate } = options
+  const extra = () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "witness-test-")))
+    t.after(() => {
+      for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
+      rmdirSync(dir)
+    })
+    return dir
+  }
+  const pairedProgram = extra(), output = extra()
+  const current = readFileSync(join(root, "current.json"))
+  const published = readFileSync(join(root, "published.json"))
+  const selection = hash(Buffer.concat([current, Buffer.from("|"), published]))
+  const old = { version: 1, build: "2b99cf621e3b5470918117c94202f169de60c571", run: pkg.run, claim: pkg.claim,
+    prior: "3".repeat(32), reviewRun: "4".repeat(32), replayRun: "5".repeat(32), diagnosticRun: "6".repeat(32),
+    receipt: pkg.receipt, selection }
+  writeFileSync(join(pairedProgram, "release.json"), bytes(old))
+  writeFileSync(join(pairedPrivate, "rate.code"), result)
+  Object.assign(pkg, { paired: hash(bytes(old)), pairedRun: old.run, run: "7".repeat(32), result, selection })
+  const { selected, digest } = JSON.parse(readFileSync(path("review.json")))
+  const { files } = decode(readFileSync(path("review.bin")), "collect")
+  const day = JSON.parse(files.get("day.json"))
+  const response = bytes({
+    admitted: false, books: 63, close: "2026-12-31", format: "aegis-held-review/1", frame: digest,
+    held: true, lineage: "c".repeat(64), observation: day.digest, previous: selected.lineage,
+    prior_shared: selected.shared_sha256, receipt: day.receipt_sha256, result, reviews: "d".repeat(64),
+    shared_sha256: "e".repeat(64), supplement: hash(files.get("context.json")), trading: false, voters: 60
+  })
+  const run = { ...options, pairedPrivate, pairedProgram, output, transfer: () => response }
+  return { run, path, packet, response, old, current, published }
+}
+
+test("held transport checks both result counts, original bytes, module pins and exactly one claim", t => {
+  for (const code of ["R548.ONE.63.60", "R548.TWO.63.60"]) {
+    const { run, packet, response, current, published } = transferFixture(t, code)
+    let calls = 0
+    run.transfer = (args, input, maximum, timeout) => {
+      calls++
+      assert.deepEqual(args, heldCommand(command, run.pkg.files, code))
+      assert.ok(args.includes("--net") && args.at(-1) === "restore")
+      assert.ok(args.at(-2).includes('from aegis_capture.replay import witness'))
+      assert.ok(args.at(-2).includes(`expected="${code}"`))
+      assert.ok(!args.at(-2).includes("terms = rehearse("))
+      assert.equal(maximum, 1024)
+      assert.equal(timeout, 1000000)
+      assert.deepEqual(packet, input)
+      assert.equal(readFileSync(join(run.output, "held.claim"), "utf8"), run.pkg.run)
+      return response
+    }
+    const record = transferHeld(run)
+    assert.deepEqual(record, response)
+    assert.notEqual(record, response)
+    assert.throws(() => transferHeld(run), { message: "C552.12" })
+    assert.equal(calls, 1)
+    assert.deepEqual(readdirSync(run.output), ["held.claim"])
+    assert.deepEqual(readFileSync(join(run.root, "current.json")), current)
+    assert.deepEqual(readFileSync(join(run.root, "published.json")), published)
+    assert.throws(() => heldCommand(command, run.pkg.files, code + '\n'))
+    assert.throws(() => heldCommand(command, null, code))
+    assert.throws(() => heldCommand(() => command("collect"), run.pkg.files, code))
+  }
+  const { run } = transferFixture(t)
+  writeFileSync(join(run.output, "prior-attempt"), "retained")
+  assert.throws(() => transferHeld(run), { message: "C552.12" })
+  assert.deepEqual(readdirSync(run.output), ["prior-attempt"])
+})
+
+test("held transport rejects unrelated custody and refuses changed files before or after exchange", t => {
+  const changes = [
+    ({ run }) => writeFileSync(join(run.pairedPrivate, "rate.claim"), "0".repeat(32)),
+    ({ run }) => writeFileSync(join(run.pairedPrivate, "rate.code"), "R548.ONE.63.60"),
+    ({ run }) => writeFileSync(join(run.pairedPrivate, "extra"), "x"),
+    ({ run }) => writeFileSync(join(run.pairedProgram, "release.json"), "{}"),
+    ({ run }) => writeFileSync(join(run.root, "queue.ahead"), "x"),
+    ({ run }) => writeFileSync(join(run.root, "queue.pending"), "x"),
+    ({ run }) => writeFileSync(join(run.root, "shared", "2026-12-31.sha256"), "x"),
+    ({ run }) => writeFileSync(join(run.root, "shared", "aegis-archive.role"), "change"),
+    ({ run, published }) => writeFileSync(join(run.root, "published.json"), bytes({ ...JSON.parse(published), held: false })),
+    ({ run, published }) => writeFileSync(join(run.root, "published.json"), bytes({ ...JSON.parse(published), extra: true })),
+    ({ path }) => writeFileSync(path("review.json"), "{}"),
+    ({ path }) => writeFileSync(path("capture.code"), "Q533.CLEAR.OK"),
+    ({ path }) => writeFileSync(path("capture.claim"), "8".repeat(32)),
+    ({ path }) => writeFileSync(path("review.bin"), wire(conflict, { context: { extra: 1 } }))
+  ]
+  for (const change of changes) for (const late of [false, true]) {
+    const f = transferFixture(t)
+    let calls = 0
+    if (!late) change(f)
+    f.run.transfer = () => { calls++; change(f); return f.response }
+    assert.throws(() => transferHeld(f.run), { message: late ? "C552.14" : "C552.11" })
+    assert.equal(calls, late ? 1 : 0)
+    assert.deepEqual(readdirSync(f.run.output), late ? ["held.claim"] : [])
+  }
+})
+
+test("held exchange cannot replace external pins with a self-consistent claim or failure code", t => {
+  for (const field of ["build", "run", "claim", "receipt", "selection", "version", "reviewRun"]) {
+    const { run, old } = transferFixture(t)
+    old[field] = field === "reviewRun" ? old.replayRun : "a".repeat(String(old[field]).length)
+    run.pkg.paired = hash(bytes(old))
+    writeFileSync(join(run.pairedProgram, "release.json"), bytes(old))
+    assert.throws(() => transferHeld(run), { message: "C552.11" })
+  }
+  for (const change of [
+    run => { run.pkg.pairedRun = run.pkg.run },
+    run => { run.pkg.files["replay.py"] = "a".repeat(64) },
+    run => { run.pkg.selection = hash(bytes([jsonFile(run, "current.json"), jsonFile(run, "published.json")])) },
+    run => { run.pkg.run = run.pkg.pairedRun },
+    run => { run.pkg.result = "C548.24.41.07"; writeFileSync(join(run.pairedPrivate, "rate.code"), run.pkg.result) }
+  ]) {
+    const { run } = transferFixture(t)
+    change(run)
+    assert.throws(() => transferHeld(run), { message: "C552.11" })
+  }
+  function jsonFile(run, leaf) { return JSON.parse(readFileSync(join(run.root, leaf))) }
+})
+
+test("lost replies, private errors, changed claims, overruns and malformed witnesses remain consumed", t => {
+  for (const [stage, reply] of [
+    [13, () => { throw Error(provider.secret) }],
+    [14, f => { writeFileSync(join(f.run.output, "held.claim"), "0".repeat(32)); return f.response }],
+    [15, () => Buffer.from("C552.20")],
+    [15, () => Buffer.alloc(1025)],
+    [15, f => bytes({ ...JSON.parse(f.response), result: "R548.ONE.63.60" })],
+    [15, f => bytes({ ...JSON.parse(f.response), held: false })]
+  ]) {
+    const f = transferFixture(t)
+    let count = 0
+    f.run.transfer = () => { count++; return reply(f) }
+    assert.throws(() => transferHeld(f.run), { message: "C552." + stage })
+    assert.throws(() => transferHeld(f.run), { message: "C552.12" })
+    assert.equal(count, 1)
+  }
+  for (const [times, stage] of [[[3, 2], 12], [[3, 1200003], 12], [[3, 4, 2], 15], [[3, 4, 1200003], 15],
+    [[86400000], 10], [[4, 86400000], 12]]) {
+    const { run, response } = transferFixture(t)
+    let calls = 0
+    run.transfer = () => { calls++; return response }
+    run.clock = () => cutoff + times.shift()
+    assert.throws(() => transferHeld(run), { message: "C552." + stage })
+    assert.equal(calls, stage === 15 ? 1 : 0)
+    assert.deepEqual(readdirSync(run.output), stage === 10 ? [] : ["held.claim"])
+  }
+  const { run, response } = transferFixture(t)
+  const ticks = [0, 1100000, 1100001]
+  run.clock = () => cutoff + ticks.shift()
+  let timeout
+  run.transfer = (...args) => { timeout = args[3]; return response }
+  assert.deepEqual(transferHeld(run), response)
+  assert.equal(timeout, 100000)
 })

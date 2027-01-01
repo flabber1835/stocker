@@ -10,9 +10,8 @@ function check(ok) {
   if (!ok) throw Error("Invalid held witness")
 }
 
-function match(response, { wire, receipt, receiptSha256, claim, selected, result }) {
-  check(Buffer.isBuffer(response) && response.length > 0 && response.length <= 1024 &&
-    ["R548.ONE.63.60", "R548.TWO.63.60"].includes(result))
+export function checkedDay({ wire, receipt, receiptSha256, claim, selected, result }) {
+  check(["R548.ONE.63.60", "R548.TWO.63.60"].includes(result))
   check(Buffer.isBuffer(receipt) && receipt.length > 0 && receipt.length < 4096 &&
     pin(receiptSha256) && hash(receipt) === receiptSha256 &&
     typeof claim === "string" && /^[a-f0-9]{32}$/.test(claim))
@@ -33,10 +32,17 @@ function match(response, { wire, receipt, receiptSha256, claim, selected, result
   })))
   const day = JSON.parse(files.get("day.json"))
   const supplement = hash(files.get("context.json"))
+  check(pin(day.digest) && pin(day.receipt_sha256) && pin(supplement))
+  return { captured, digest, files, day, supplement }
+}
+
+function match(response, custody) {
+  check(Buffer.isBuffer(response) && response.length > 0 && response.length <= 1024)
+  const { selected: { lineage, shared_sha256 }, result } = custody
+  const { captured, digest, day, supplement } = checkedDay(custody)
   // Only an independent rebuild can corroborate the three guest output pins.
   const output = JSON.parse(response)
-  check(pin(day.digest) && pin(day.receipt_sha256) && pin(supplement) && pin(output.reviews) &&
-    pin(output.lineage) && output.lineage !== lineage &&
+  check(pin(output.reviews) && pin(output.lineage) && output.lineage !== lineage &&
     pin(output.shared_sha256) && output.shared_sha256 !== shared_sha256)
   const expected = json({
     admitted: false, books: 63, close: captured, format: "aegis-held-review/1", frame: digest, held: true,

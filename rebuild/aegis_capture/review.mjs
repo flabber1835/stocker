@@ -16,7 +16,7 @@ function check(ok) {
   if (!ok) throw Error("Held rate comparison failed")
 }
 
-function raw(dir, name, limit) {
+export function raw(dir, name, limit) {
   const path = join(dir, name)
   const stat = lstatSync(path)
   check(stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= limit &&
@@ -31,7 +31,7 @@ const helpers = ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advan
 const replayCode = "(?:R548[.](?:ONE|TWO)[.]63[.]60|C548[.]2(?:[0-357-9]|[46][.][0-9]{2}[.][0-9]{2}))"
 const replayResult = new RegExp("^" + replayCode + "$")
 
-function sources(pkg, hash) {
+export function sources(pkg, hash) {
   const code = new Map()
   const pins = {}
   for (const name of helpers) {
@@ -45,7 +45,7 @@ function sources(pkg, hash) {
   return { code, pins }
 }
 
-function loader(pins) {
+function loader(pins, operation) {
   check(Object.keys(pins).length === helpers.length &&
     helpers.every(name => typeof pins[name] === "string" && /^[a-f0-9]{64}$/.test(pins[name])))
   return `
@@ -66,20 +66,43 @@ def load_replay(root, pipe):
         check(folder.name not in sys.modules)
         (folder / "__init__.py").touch(mode=0o600, exist_ok=False)
     sys.path.insert(0, str(trusted))
-    from aegis_capture.replay import rehearse
+    from aegis_capture.replay import ${operation}
     from aegis_roth import advance
     check(Path(advance.__file__) == engine / "advance.py" and
-          Path(sys.modules[rehearse.__module__].__file__) == modules / "replay.py")
-    return rehearse
+          Path(sys.modules[${operation}.__module__].__file__) == modules / "replay.py")
+    return ${operation}
 `
 }
 
 // Keep the guest's network namespace, restricted Linux account and offline
 // audit hook. Replace only its operation inside the disposable scratch tree.
 export function offline(command, pins = null) {
+  return build(command, pins, null)
+}
+
+// Only the separate witness caller may request the longer response. Never
+// interpolate untrusted text in the guest program.
+export function heldCommand(command, pins, result) {
+  check(pins && ["R548.ONE.63.60", "R548.TWO.63.60"].includes(result))
+  return build(command, pins, result)
+}
+
+function heldCall(result) {
+  return `try:
+        data = witness(shared, header["pins"], frame, root, header["digest"], expected="${result}")
+        check(type(data) is bytes and 0 < len(data) <= 1024)
+    except Exception:
+        terms = "C552.20"
+    else:
+        output.write(data)
+        return`
+}
+
+function build(command, pins, result) {
+  const operation = result ? "witness" : "rehearse"
   const args = command("restore")
   check(args.includes("--net") && args.at(-3) === "-c" && args.at(-1) === "restore")
-  const code = pins ? loader(pins) : ["difference.py", "rate.py"].map(name =>
+  const code = pins ? loader(pins, operation) : ["difference.py", "rate.py"].map(name =>
     readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n")).join("\n")
   args[args.length - 2] = "__name__='aegis_rate'\n" + args.at(-2) + "\n" + code + `
 def run(root, action, pipe, output):
@@ -88,13 +111,13 @@ def run(root, action, pipe, output):
     header = json.loads(exact(pipe, int.from_bytes(exact(pipe, 2))), object_pairs_hook=unique_keys)
     check(header.keys() == {"pins", "digest"} and header["pins"].keys() == {"shared_sha256","lineage","close"})
     check(header["pins"]["close"] == "2026-12-30" and re.fullmatch(r"[a-f0-9]{64}", header["digest"]))
-    ${pins ? "rehearse = load_replay(root, pipe)" : ""}
+    ${pins ? operation + " = load_replay(root, pipe)" : ""}
     budget = [2 << 30]
     shared = receive(pipe, root / "shared", OBJECT.fullmatch, budget)
     budget[0] = min(budget[0], LIMIT)
     frame = receive(pipe, root / "day", DAY.__contains__, budget)
     check({p.name for p in frame.iterdir()} == DAY and not pipe.read(1))
-    ${pins ? `try:
+    ${result ? heldCall(result) : pins ? `try:
         terms = rehearse(shared, header["pins"], frame, root, header["digest"])
         check(type(terms) is str and re.fullmatch(r"${replayCode}", terms))
     except Exception:

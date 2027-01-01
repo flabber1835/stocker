@@ -1,0 +1,64 @@
+"""Linux-only synthetic input for handoff.test.mjs, outside Python test discovery."""
+
+from inspect import unwrap
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+import pytest
+
+
+os.umask(0o077)
+source = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(source), str(source / "tests")]
+from aegis_backup import portable
+
+sys.addaudithook(portable._offline)
+
+
+def exercise(run, actual):
+    """Use the trial's simulated market and independent store through the real guest pipe."""
+    receive = run.__globals__["receive"]
+    with TemporaryDirectory() as temp, pytest.MonkeyPatch.context() as patch:
+        root = Path(temp)
+        cases = []
+
+        def load(*args):
+            folder = receive(*args)
+            if folder == root / "day":
+                # Import the fixture only after the verified helpers are in place.
+                import test_roth_rate_replay as sample
+
+                assert Path(sample.probe.__file__) == root / "reviewed/aegis_capture/replay.py"
+                original = Path.cwd() / "original"
+                pins = json.loads(Path("guest/inputs/pins.json").read_bytes())
+                guest = SimpleNamespace(shared=root / "shared", pins=pins, original=original)
+                # Use exactly what the guest received instead of generating another day.
+                patch.setattr(sample, "_frame", lambda path, day: path)
+                trial = unwrap(sample.trial)(guest, patch, Path.cwd())
+                trial.dual = actual == "R548.TWO.63.60"
+                cases.append(trial)
+            return folder
+
+        patch.setitem(run.__globals__, "receive", load)
+        try:
+            run(root, "restore", sys.stdin.buffer, sys.stdout.buffer)
+        except ValueError:
+            # A mismatched helper is refused before importing or receiving market data.
+            assert (root / "reviewed/aegis_capture/replay.py").is_file()
+            assert "aegis_capture" not in sys.modules and not (root / "shared").exists()
+            raise SystemExit(3) from None
+        case, = cases
+        assert case.stages == ["strict", "build", "dual", "restore", "dual"]
+        assert all(not path.exists() for path in case.scratch)
+
+
+if __name__ == "__main__":
+    from test_aegis_roth_guest import guest_home
+
+    assert not any(Path.cwd().iterdir())
+    with pytest.MonkeyPatch.context() as patch:
+        unwrap(guest_home)(Path.cwd(), patch)

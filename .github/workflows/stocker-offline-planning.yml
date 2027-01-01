@@ -51,6 +51,8 @@ jobs:
           python -IB tools/offline_ci.py preflight "$STOCKER_TEST_PG_BIN"
           python -m pip install --no-deps --only-binary=:all: --require-hashes -r requirements.txt
           python -m pip check
+      - name: Verify the held close exchange between Node and isolated Python
+        run: node --test aegis_capture/handoff.test.mjs
       - name: Verify plan parity, input rejection and idempotency
         id: suite
         env: &test-database
