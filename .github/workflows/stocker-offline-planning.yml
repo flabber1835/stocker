@@ -123,7 +123,7 @@ jobs:
       - name: Verify isolated dashboard routing offline
         run: node --test aegis_backup/test_support_route.mjs
       - name: Verify the held Roth display, archive transport and interrupted replay
-        run: node --test aegis_roth/display.test.mjs aegis_roth/store.test.mjs aegis_roth/stream.test.mjs
+        run: node --test aegis_roth/display.test.mjs aegis_roth/store.test.mjs aegis_roth/stream.test.mjs aegis_roth/retention.test.mjs
       - name: Verify held IRA isolation and generation checks
         run: node --test aegis_ira/runner.test.mjs
       - name: Verify Roth dashboard, session clock, reels and offline model evidence

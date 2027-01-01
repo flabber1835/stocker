@@ -1,6 +1,8 @@
 """One bounded pipe transaction in a disposable working directory of the held guest."""
 from datetime import date, timedelta, timezone, datetime
+from functools import partial
 import gzip
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -48,6 +50,18 @@ def receive(pipe, folder, allowed, budget):
     return folder
 
 
+def checkpoint(output, stage, row, payload):
+    limit = {"native": 256 << 20, "context": 16 << 20}
+    check(stage in limit and 0 < len(payload) <= limit[stage])
+    header = dict(stage=stage, session=row["session"], receipt_sha256=row["receipt_sha256"], digest=row["digest"],
+                  size=len(payload), sha256=sha256(payload).hexdigest())
+    raw = json.dumps(header, allow_nan=False, separators=(",", ":")).encode("ascii")
+    check(0 < len(raw) <= 1024)
+    for block in (len(raw).to_bytes(4), raw, payload):
+        check(output.write(block) == len(block))
+    output.flush()
+
+
 def send(output, result, folder, names, *, labels=None):
     raw = json.dumps(result, allow_nan=False, separators=(",", ":")).encode("ascii")
     output.write(len(raw).to_bytes(4))
@@ -88,8 +102,7 @@ def describe(receipt):
     return dict(receipt, next=day, deadline=deadline)
 
 
-def acquire(root, shared, pins, frame, due, provider, *, pending=None):
-    from functools import partial
+def acquire(root, shared, pins, frame, due, provider, *, pending=None, retain=None):
     from aegis_backup import archive, archive_days, archive_store as store, portable
     from deploy import aegis_ownership, aegis_context
     from stocker_batch.planning import closing_calendar
@@ -133,7 +146,7 @@ def acquire(root, shared, pins, frame, due, provider, *, pending=None):
     offline = False
     digest = collect(record, state, due, frame, provider=MarketProvider(provider["key"], provider["secret"]),
                      unheld=unheld, issuer=issuer if issuer.exists() else None, prior_reference=prior,
-                     warnings=warnings, labels=labels)
+                     warnings=warnings, labels=labels, **({"retain": retain} if retain is not None else {}))
     check({p.name for p in frame.iterdir()} == DAY)
     after, deadline = following(due)
     data = json.dumps(labels, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
@@ -194,6 +207,11 @@ def _run(root, action, pipe, output):
     from stocker_batch.json_fields import unique_keys
 
     header = json.loads(exact(pipe, int.from_bytes(exact(pipe, 2))), object_pairs_hook=unique_keys)
+    options = {}
+    if "retention" in header:
+        version = header.pop("retention")
+        check(action == "collect" and header.get("probe") is False and type(version) is int and version == 1)
+        options["retain"] = partial(checkpoint, output)
     paged = action == "seed" and header.keys() == {"pins", "offset"}
     check(paged or header.keys() == ({"pins", "provider", "probe"} if action == "collect" else {"pins"}))
     pins = header["pins"]
@@ -247,7 +265,7 @@ def _run(root, action, pipe, output):
             frame.mkdir(mode=0o700)
         else:
             check(due == current)
-        result, labels = acquire(root, shared, pins, frame, current, header["provider"], pending=pending)
+        result, labels = acquire(root, shared, pins, frame, current, header["provider"], pending=pending, **options)
         if pending is not None:
             result["predecessor"] = envelope.frame_digest(pending)
         send(output, result, frame, DAY, labels=labels)

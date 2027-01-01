@@ -23,7 +23,7 @@ function Get-RothSupportSettings($Proof,$Registration,$Build,$Destination,$View)
 function Get-RothSupportFiles {
     $files=[ordered]@{}
     foreach ($name in 'worker.ps1','display.mjs','service.mjs','store.mjs','pipe.mjs',
-                      'guest.py','advance.py','collect.py','provider.py') {
+                      'guest.py','advance.py','collect.py','provider.py','retention.mjs') {
         $files[$name]=Join-Path $PSScriptRoot $name
     }
     $files['network.mjs']=[IO.Path]::GetFullPath("$PSScriptRoot\..\aegis_watch\network.mjs")

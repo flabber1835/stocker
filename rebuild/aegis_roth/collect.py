@@ -291,7 +291,8 @@ def _warnings(state, cross, source):
 
 def collect(previous: evidence.Record, state: dict | None, day: date, destination: Path, *,
             provider: Provider, unheld: Callable[[date, str, str], bool] | None,
-            issuer=None, prior_reference=None, warnings=None, labels=None) -> str:
+            issuer=None, prior_reference=None, warnings=None, labels=None,
+            retain: Callable[[str, dict[str, str], bytes], None] | None = None) -> str:
     """Caller supplies the verified tip and exclusively owns an empty, private scratch destination."""
     envelope._private(destination)
     require(not any(destination.iterdir()) and type(day) is date and day > archive_days.daily.FIRST)
@@ -312,6 +313,9 @@ def collect(previous: evidence.Record, state: dict | None, day: date, destinatio
     pairs = dict(raw={}, split={})
     with TemporaryDirectory(dir=destination) as work:
         record, packed = _native(Path(work), catalog, provider, start, pairs=pairs)
+        row = dict(session=str(day), receipt_sha256=record.receipt_sha256, digest=record.digest)
+        if retain is not None:
+            retain("native", row.copy(), packed)
         reference, source = _reference(issuer, prior_reference, record.receipt.captured_at)
         tracked = _tracked(state, previous)
         try:
@@ -320,6 +324,8 @@ def collect(previous: evidence.Record, state: dict | None, day: date, destinatio
             if state is None:
                 _queued_scope(record, tracked)
             raise
+        if retain is not None:
+            retain("context", row.copy(), payload)
     # A pending frame is replayed verbatim. Reject missing equity evidence while we can still retry.
     market, yields, terms = context.decode(payload, day, record)
     cross = None
@@ -335,7 +341,6 @@ def collect(previous: evidence.Record, state: dict | None, day: date, destinatio
     if warnings is not None:
         warnings.update(health)
     rc1_daily._ready(day, context._clock())
-    row = dict(session=str(day), receipt_sha256=record.receipt_sha256, digest=record.digest)
     log.write(destination / "observation.gz", packed)
     log.write(destination / "context.json", payload)
     log.write(destination / "day.json", canonical_json(row))

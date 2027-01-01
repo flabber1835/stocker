@@ -1,5 +1,8 @@
 # Independent Roth market continuity
 
+The [review copy protocol](aegis-roth-retention.md) separates preservation
+of original observations from normal pending and published frames.
+
 These acquisition checks extend [held support](aegis-roth-support.md).
 They confer no account, funding or trading authority. Existing published
 frames, price domains, strategy rules, ownership and NAS receipts stay

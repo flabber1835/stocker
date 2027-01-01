@@ -2,7 +2,10 @@
 
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 import gzip
+from hashlib import sha256
+from io import BytesIO
 import json
 from types import SimpleNamespace
 from urllib.parse import parse_qs
@@ -11,7 +14,7 @@ from uuid import UUID
 import pytest
 
 from aegis_backup import archive_days, envelope
-from aegis_roth import collect as job, provider as https
+from aegis_roth import collect as job, guest, provider as https
 from deploy import aegis_context as context
 from stocker_batch import figi, figi_cache, testudo_evidence as evidence
 from stocker_batch import rc1_issuer_cache, rc1_issuer_reference
@@ -118,6 +121,60 @@ def test_next_native_session_and_supplement_round_trip(setup):
     assert feed.mapped == ["NEW"] and digest == envelope.frame_digest(stage)
 
 
+class Captured(BytesIO):
+    def __init__(self):
+        super().__init__()
+        self.flushes = []
+
+    def flush(self):
+        self.flushes.append(self.tell())
+        super().flush()
+
+    def read_packets(self):
+        self.seek(0)
+        packets = {}
+        identity = {}
+        for stage, boundary in zip(("native", "context"), self.flushes, strict=True):
+            size = int.from_bytes(self.read(4))
+            assert 0 < size <= 1024
+            raw = self.read(size)
+            header = json.loads(raw.decode("ascii"))
+            if not identity:
+                identity = {k: header[k] for k in ("session", "receipt_sha256", "digest")}
+            body = self.read(header["size"])
+            expected = dict(stage=stage, **identity, size=len(body), sha256=sha256(body).hexdigest())
+            assert raw == json.dumps(expected, separators=(",", ":")).encode("ascii")
+            assert self.tell() == boundary
+            packets[stage] = body
+        assert not self.read()
+        return identity, packets
+
+
+@pytest.mark.parametrize("failure", ["issuer", "supplement", "native_pipe", "context_pipe"])
+def test_checkpoints_precede_review_and_pipe_failure_aborts(setup, monkeypatch, failure):
+    previous, state, stage, feed = setup
+    output = Captured()
+
+    def fail(*args):
+        raise OSError("synthetic interruption")
+
+    if failure in ("issuer", "supplement"):
+        monkeypatch.setattr(job, "_reference" if failure == "issuer" else "_supplement", fail)
+    else:
+        def flush():
+            if failure == "native_pipe" or output.flushes:
+                fail()
+            Captured.flush(output)
+        monkeypatch.setattr(output, "flush", flush)
+    with pytest.raises(OSError, match="synthetic interruption"):
+        job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld,
+                    retain=partial(guest.checkpoint, output))
+    assert not list(stage.iterdir())
+    assert len(output.flushes) == (0 if failure == "native_pipe" else 1)
+    if failure in ("issuer", "supplement"):
+        assert output.tell() == output.flushes[0]
+
+
 @pytest.mark.parametrize("fault", ["missing_mark", "changed_action"])
 def test_incomplete_equity_evidence_can_retry_before_pending(setup, monkeypatch, fault):
     previous, state, stage, feed = setup
@@ -138,13 +195,21 @@ def test_incomplete_equity_evidence_can_retry_before_pending(setup, monkeypatch,
                 row["symbol"] = "ABC"
         return canonical_json(data)
 
+    output = Captured()
     with monkeypatch.context() as patch:
         patch.setattr(feed, "market", incomplete)
         with pytest.raises(ValueError):
-            job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld)
+            job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld,
+                        retain=partial(guest.checkpoint, output))
+    identity, saved = output.read_packets()
+    assert identity["session"] == str(DAY)
+    observation = evidence._decode(DAY, identity["receipt_sha256"], identity["digest"],
+                                   gzip.decompress(saved["native"]))
+    context.decode(saved["context"], DAY, observation)
     assert not list(stage.iterdir())
     digest = job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld)
     assert digest == envelope.frame_digest(stage)
+    assert saved["native"] != (stage / "observation.gz").read_bytes()
 
 
 def test_rename_and_unresolved_identity_have_distinct_continuity(setup):
@@ -420,7 +485,7 @@ def test_held_backlog_captures_by_the_adjacent_native_catalog_without_inventing_
 
 
 def test_queued_guest_reads_only_the_immediately_previous_native_frame(setup, tmp_path, monkeypatch):
-    from aegis_roth import guest, provider
+    from aegis_roth import provider
 
     previous, state, stage, feed = setup
     job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld)
@@ -454,7 +519,12 @@ def test_queued_guest_reads_only_the_immediately_previous_native_frame(setup, tm
     with pytest.raises(ValueError):
         guest.acquire(*args, today + timedelta(days=1), auth, pending=stage)
     assert not list(target.iterdir())
-    result, labels = guest.acquire(*args, today, auth, pending=stage)
+    output = Captured()
+    result, labels = guest.acquire(*args, today, auth, pending=stage, retain=partial(guest.checkpoint, output))
+    identity, saved = output.read_packets()
+    assert canonical_json(identity) == (target / "day.json").read_bytes()
+    assert saved == {"native": (target / "observation.gz").read_bytes(),
+                     "context": (target / "context.json").read_bytes()}
     assert result["captured"] == str(today) and result["after"] == "2026-12-31"
     assert result["digest"] == envelope.frame_digest(target)
     assert json.loads(labels) == {str(UUID(int=1)): ["ABC", "ABC example"]}
