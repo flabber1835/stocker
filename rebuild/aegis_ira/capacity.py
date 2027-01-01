@@ -1,0 +1,49 @@
+"""Admission budget for the disarmed compound journal, never a filter on incoming receipts."""
+
+from . import guard_recovery
+from .guard import Plan
+from .guard_journal import Intent, _require
+
+
+# A single snapshot including the provisional Stage and its empty delivery rows.
+# The journal contains bounded ASCII records. PostgreSQL JSON text includes
+# spacing absent from the canonical image. An incident requires a stopped ledger.
+_USAGE = """
+    SELECT h.events, h.used, d.orders, d.observations,
+           (SELECT count(*) FROM roth_execution.confirmed),
+           EXISTS (SELECT 1 FROM roth_execution.incidents)
+      FROM (SELECT count(*) AS events, sum(octet_length(event::text)) AS used
+              FROM roth_execution.history WHERE account = %s) h
+     CROSS JOIN (SELECT count(*) AS orders,
+                        coalesce(sum(octet_length(seen::text)), 0) AS observations
+                   FROM roth_execution.delivery) d
+"""
+
+
+def require_room(ledger, plan: Plan, group: tuple[Intent, ...]) -> None:
+    """Check the current transaction before committing an opening or rotation leg."""
+    from . import execution_recovery, vault
+
+    events, used, deliveries, observed, confirmed, incident = ledger.execute(_USAGE, (plan.account,)).fetchone()
+    _require(events > 0 and deliveries >= len(group) and not incident)
+
+    # Only the sale leg needs a future Stage. At the purchase claim the
+    # sale observations, receipts and confirmation are already in the counts.
+    replacements = sum(line.buy > 0 for line in plan.lines) if group and group[0].side == "sell" else 0
+    second = int(replacements > 0)
+    pending = len(group) + replacements
+    receipts = 2 * pending  # One cumulative partial and one terminal receipt per order.
+    total = events + receipts + second
+    # Include array delimiters and the inner account, state digest and version.
+    inner = used + 512 * receipts + (64 << 10) * second + total + 512
+    _require(total <= guard_recovery._MAX_EVENTS and inner <= guard_recovery._LIMIT)
+
+    # Each delivery has a request digest, bounded client ID, flags and two
+    # timestamps. Charge existing observations by size and reserve 1 KiB per
+    # pending observation. Include confirmation proofs for all remaining legs.
+    orders = deliveries + replacements
+    proofs = confirmed + 1 + second
+    _require(max(orders, proofs) <= guard_recovery._MAX_EVENTS)
+    outer = inner + 1024 + 512 * orders + observed + 1024 * pending + 256 * proofs
+    _require(outer <= execution_recovery._LIMIT)
+    _require(outer + len(vault.MAGIC) + 1024 + 1 <= vault.LIMIT)

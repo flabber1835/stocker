@@ -1,5 +1,6 @@
 """Advance a disarmed stage one durable delivery at a time, on a disposable database only."""
-from datetime import datetime
+from datetime import datetime, timedelta
+from time import monotonic_ns
 from typing import Callable
 from uuid import UUID
 
@@ -38,30 +39,37 @@ def _permitted(binding, plan, earliest, now, value):
         return False
 
 
+def _sale_hold(binding, plan, evidence, now, eligible, *, sale_cutoff=None):
+    """Identify a funding or capacity stop before the first sale of a rotation."""
+    if not _rotation(plan):
+        return None
+    ex._bound(binding, plan)
+    try:
+        guard._window(plan, evidence, now)
+    except guard._Hold:
+        raise ValueError("Outside fresh rotation window") from None
+    decision = guard.evaluate(plan, evidence, now)
+    if decision.reason in ("funding", "funds", "capital", "minimum", "posting") or (
+            decision.stage == "sell" and plan.reuse_posted
+            and not _permitted(binding, plan, evidence.observed, now, eligible)):
+        return "proceeds_review"
+    _require(decision.stage == "sell")
+    limit = sale_cutoff if sale_cutoff is not None else pacing.rotation_cutoff(plan)
+    return "rotation_capacity" if now >= limit else None
+
+
 def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, now: datetime,
-          *, recovery: journal.Recovery | None = None, eligible: Permission | None = None,
-          checkpoint_source=None):
-    """Commit UNKNOWN identities separately from sending. Never reissue a committed claim."""
+          *, recovery: journal.Recovery | None = None, eligible: Permission | None = None):
+    """Claim formation, a same-day replacement or a fixed-cap exercise. Never send here."""
     with ex._writer(db, binding) as owned, ex._locked(db, binding, fixture=True, sending=True) as ledger:
         _require(owned)
         row = ledger.execute("SELECT stage FROM roth_execution.openings WHERE account=%s AND opening=%s",
                              (binding.account, plan.opening)).fetchone()
-        if row is None and _rotation(plan):
-            # Do not create a sale group if the planned replacement already requires review.
-            ex._bound(binding, plan)
-            try:
-                guard._window(plan, evidence, now)
-            except guard._Hold:
-                raise ValueError("Outside fresh rotation window") from None
-            decision = guard.evaluate(plan, evidence, now)
-            if decision.reason in ("funding", "funds", "capital", "minimum", "posting") or (
-                    decision.stage == "sell" and plan.reuse_posted
-                    and not _permitted(binding, plan, evidence.observed, now, eligible)):
-                ex._stop(ledger, "proceeds_review")
-                return None
-            _require(decision.stage == "sell")
-            if now >= pacing.rotation_cutoff(plan):
-                ex._stop(ledger, "rotation_capacity")
+        if row is None:
+            _require(not binding.compound or plan.opening == binding.first)
+            reason = _sale_hold(binding, plan, evidence, now, eligible)
+            if reason:
+                ex._stop(ledger, reason)
                 return None
         if row == ("rotation",):
             # The independent inventory confirmation must precede the purchase claim.
@@ -72,7 +80,60 @@ def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, n
                     or guard.evaluate(plan, evidence, now).stage != "buy"):
                 ex._stop(ledger, "proceeds_review")
                 return None
-        return ex._claim(ledger, binding, plan, evidence, now, recovery, checkpoint_source=checkpoint_source)
+        return ex._claim(ledger, binding, plan, evidence, now, recovery)
+
+
+def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], guard.Evidence],
+               clock: Callable[[], datetime], *, checkpoint_source, eligible: Callable[[], Permission] | None = None):
+    """First claim of a later compound session. No proof survives the writer transaction."""
+    from . import recheck, reentry
+
+    plan = guard.Plan.model_validate(plan)
+    _require(binding.compound and callable(read) and callable(clock))
+    with ex._writer(db, binding) as owned, ex._locked(db, binding, fixture=True, sending=True, probe=True) as ledger:
+        _require(owned)
+        before = recheck.snapshot(ledger)
+        images = ((ledger, before),)
+        anchor, archive = ex._predecessor(ledger, binding, plan, checkpoint_source)
+        reentry._unchanged(checkpoint_source, anchor, archive, images)
+        start, cutoff = guard.opening_window(plan.close, plan.opening)
+        sale_cutoff = pacing.rotation_cutoff(plan) if _rotation(plan) else None
+        started = monotonic_ns()
+        earliest = _time(clock)
+        _require(earliest is not None and start <= earliest < cutoff)
+        evidence = guard.Evidence.model_validate(read())
+        received = _time(clock)
+        _require(received is not None and earliest <= received <= earliest + guard.EVIDENCE_AGE)
+        _require(guard._utc(evidence.observed) and all(guard._utc(p.observed) for p in evidence.inventory))
+        ex._after_observation(earliest, evidence, received)
+        permission = _permission(eligible) if sale_cutoff is not None and plan.reuse_posted else None
+
+        # Leave a manual stop available while the reader runs. Serialize the commit with it.
+        _require(ex._gate(db, binding) is None)
+        reentry._unchanged(checkpoint_source, anchor, archive, images)
+        issued = _time(clock)
+        _require(issued is not None and received <= issued <= earliest + guard.EVIDENCE_AGE and issued < cutoff)
+        ex._after_delivery(ledger, plan.close, evidence, issued)
+        reason = _sale_hold(binding, plan, evidence, issued, permission, sale_cutoff=sale_cutoff)
+        if reason:
+            ex._stop(ledger, reason)
+            return None
+
+        group = ex._record_stage(ledger, binding, plan, evidence, issued, None)
+        provisional = recheck.after_claim(ledger, before, len(group))
+        end = _time(clock)
+        _require(end is not None and issued <= end)
+        reentry._unchanged(checkpoint_source, anchor, archive, ((ledger, provisional),))
+        # The caller's clock cannot account for work after its own final sample.
+        elapsed = monotonic_ns() - started
+        _require(elapsed >= 0)
+        final = max(end, earliest + timedelta(microseconds=(elapsed + 999) // 1000))
+        _require(final <= earliest + guard.EVIDENCE_AGE and final < cutoff)
+        if sale_cutoff is not None:
+            _require(final < sale_cutoff)
+            if plan.reuse_posted:
+                _require(_permitted(binding, plan, evidence.observed, final, permission))
+        return group
 
 
 def _current(ledger, binding, plan):

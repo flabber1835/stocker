@@ -119,6 +119,8 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_income::test_preserve",
     "tests.test_ira_uncertain::test_preserve",
     "tests.test_ira_recheck::test_preserve",
+    "tests.test_ira_admission::test_preserve",
+    "tests.test_ira_capacity::test_preserve",
     "tests.test_ira_dispatch::test_preserve",
     "tests.test_ira_offline_package::test_preserve",
     "tests.test_roth_rate_rollover::test_preserve",
@@ -140,6 +142,13 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_roundtrip::test_bill_sale_without_fee_evidence_stays_unknown",
     "tests.test_ira_roundtrip::test_exact_formation_cannot_claim_twenty_buys_without_rounding_reserve",
     "tests.test_ira_roundtrip::test_exact_return_blocks_before_selling_bill",
+    "tests.test_ira_admission::test_full_capture_before_read_and_exact_two_second_admission",
+    "tests.test_ira_admission::test_final_clock_cannot_rewrite_a_provisional_row_in_place",
+    "tests.test_ira_admission::test_final_readback_time_cannot_extend_the_two_second_budget",
+    "tests.test_ira_capacity::test_next_idle_opening_rolls_back_before_outgrowing_the_prior_image",
+    "tests.test_ira_capacity::test_rotation_must_fit_before_any_sale_and_recheck_at_the_purchase",
+    "tests.test_ira_capacity::test_quiet_continuation_retains_prior_image_and_stops",
+    "tests.test_ira_roundtrip::test_rotation_cutoff_during_provisional_sale_leaves_no_identities",
     "tests.test_ira_checkpoint::test_preserve",
     "tests.test_ira_inventory::test_preserve",
     "tests.test_ira_acquisition::test_preserve",
@@ -150,7 +159,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 85
+    assert len(offline_ci.REQUIRED) == 92
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
@@ -212,7 +221,7 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
                    "aegis_ira/checkpoint.py", "aegis_ira/acquisition.py",
                    "aegis_ira/reentry.py", "aegis_ira/reentry_reads.py", "aegis_ira/reentry_orders.py",
                    "aegis_ira/quiet.py", "aegis_ira/quiet_source.py", "aegis_ira/income.py", "aegis_ira/uncertain.py",
-                   "aegis_ira/recheck.py",
+                   "aegis_ira/recheck.py", "aegis_ira/capacity.py",
                    "aegis_ira/directory.py", "aegis_ira/pacing.py",
                    "aegis_backup/archive.py", "aegis_backup/portable.py", "aegis_backup/publish.py",
                    "tools/aegis_preserve_epoch.py"):

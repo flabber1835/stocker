@@ -93,6 +93,13 @@ REQUIRED = frozenset({
     "tests.test_ira_roundtrip::test_bill_sale_without_fee_evidence_stays_unknown",
     "tests.test_ira_roundtrip::test_exact_formation_cannot_claim_twenty_buys_without_rounding_reserve",
     "tests.test_ira_roundtrip::test_exact_return_blocks_before_selling_bill",
+    "tests.test_ira_admission::test_full_capture_before_read_and_exact_two_second_admission",
+    "tests.test_ira_admission::test_final_clock_cannot_rewrite_a_provisional_row_in_place",
+    "tests.test_ira_admission::test_final_readback_time_cannot_extend_the_two_second_budget",
+    "tests.test_ira_capacity::test_next_idle_opening_rolls_back_before_outgrowing_the_prior_image",
+    "tests.test_ira_capacity::test_rotation_must_fit_before_any_sale_and_recheck_at_the_purchase",
+    "tests.test_ira_capacity::test_quiet_continuation_retains_prior_image_and_stops",
+    "tests.test_ira_roundtrip::test_rotation_cutoff_during_provisional_sale_leaves_no_identities",
 })
 
 ARCHIVE_MODULES = frozenset({
@@ -144,6 +151,8 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_income",
     "tests.test_ira_uncertain",
     "tests.test_ira_recheck",
+    "tests.test_ira_admission",
+    "tests.test_ira_capacity",
     "tests.test_ira_inventory",
     "tests.test_ira_acquisition",
     "tests.test_ira_directory",
@@ -224,7 +233,7 @@ def coverage(report: Path) -> None:
                    "aegis_ira/dispatch", "aegis_ira/capital", "aegis_ira/inventory", "aegis_ira/checkpoint",
                    "aegis_ira/reentry", "aegis_ira/reentry_reads", "aegis_ira/reentry_orders",
                    "aegis_ira/quiet", "aegis_ira/quiet_source", "aegis_ira/income", "aegis_ira/uncertain",
-                   "aegis_ira/recheck",
+                   "aegis_ira/recheck", "aegis_ira/capacity",
                    "aegis_ira/acquisition", "aegis_ira/directory", "aegis_ira/pacing",
                    "aegis_ira/sizing", "aegis_ira/projection", "aegis_ira/guard_journal", "aegis_ira/guard_recovery"):
         supporting.append(backup.parent / f"{module}.py")

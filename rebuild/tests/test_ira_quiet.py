@@ -72,14 +72,16 @@ def test_missed_opening_proves_empty_without_backdating_and_compounds_after_rest
     evidence = evidence.model_copy(update=dict(plan_hash=guard.fingerprint(next_plan)))
     for missing_or_stale in (None, x.source):
         with pytest.raises(ValueError):
-            dispatch.begin(x.db, x.binding, next_plan, evidence, stamp, checkpoint_source=missing_or_stale)
+            dispatch.begin_next(x.db, x.binding, next_plan, lambda: evidence, lambda: stamp,
+                                checkpoint_source=missing_or_stale)
         assert ex.capture(x.db, x.binding) == image
     pin(x, x.market)
     assert ex.capture(x.cold, x.binding) == image and ex.previous(x.cold, x.binding) == current
     assert record(x) == "existing"
     with pytest.raises(ValueError):
         record(x, db=x.cold)
-    assert dispatch.begin(x.db, x.binding, next_plan, evidence, stamp, checkpoint_source=x.source) == ()
+    assert dispatch.begin_next(x.db, x.binding, next_plan, lambda: evidence, lambda: stamp,
+                               checkpoint_source=x.source) == ()
     assert dispatch.step(x.db, x.binding, next_plan, x.peer.adapter, lambda: evidence, lambda: stamp) == "confirmed"
     assert ex.previous(x.db, x.binding) == next_plan
     pin(x, vault.Market(close=next_plan.close, lineage=next_plan.lineage, shared_sha256="f"*64))

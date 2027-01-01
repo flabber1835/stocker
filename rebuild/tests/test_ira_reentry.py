@@ -151,7 +151,7 @@ def test_recovered_confirmation_must_reach_the_independent_checkpoint(exercise, 
 
     def refuse(source, db):
         with pytest.raises(ValueError):
-            dispatch.begin(db, x.binding, plan, evidence, stamp, checkpoint_source=source)
+            dispatch.begin_next(db, x.binding, plan, lambda: evidence, lambda: stamp, checkpoint_source=source)
         assert ex.capture(db, x.binding) == image and x.peer.calls == calls
 
     # Even the actual latest pin is insufficient if it predates confirmation.
@@ -165,7 +165,8 @@ def test_recovered_confirmation_must_reach_the_independent_checkpoint(exercise, 
     corrupt = Objects()
     corrupt.put_if_absent(x.source.expected.digest, b"damaged")
     refuse(replace(x.source, objects=corrupt), x.db)
-    commands = dispatch.begin(x.db, x.binding, plan, evidence, stamp, checkpoint_source=x.source)
+    commands = dispatch.begin_next(x.db, x.binding, plan, lambda: evidence, lambda: stamp,
+                                   checkpoint_source=x.source)
     assert len(commands) == int(sale) and x.peer.calls == calls
     assert ex.capture(x.cold, x.binding) == image
 
@@ -173,7 +174,8 @@ def test_recovered_confirmation_must_reach_the_independent_checkpoint(exercise, 
 def test_confirm_idle_after_an_invested_opening_without_reusing_yesterdays_orders(exercise):
     x = exercise(3)
     x.plan, ev, stamp = following(x.plan, x.evidence, D("2.10"))
-    assert dispatch.begin(x.db, x.binding, x.plan, ev, stamp, checkpoint_source=x.source) == ()
+    assert dispatch.begin_next(x.db, x.binding, x.plan, lambda: ev, lambda: stamp,
+                               checkpoint_source=x.source) == ()
     x.pair = observations(x.plan, [])
     pin(x, vault.Market(close=x.plan.close, lineage=x.plan.lineage, shared_sha256="e"*64))
     assert dispatch.step(x.db, x.binding, x.plan, x.peer.adapter, forbidden,
@@ -353,8 +355,10 @@ def test_two_stage_invested_rotation_needs_both_days_and_the_fee(exercise, fault
                              eligible=permission)
 
     def claim(evidence):
-        return dispatch.begin(x.db, x.binding, plan, evidence, start, eligible=permission(),
-                              checkpoint_source=x.source if not evidence.sales else None)
+        if evidence.sales:
+            return dispatch.begin(x.db, x.binding, plan, evidence, start, eligible=permission())
+        return dispatch.begin_next(x.db, x.binding, plan, lambda: evidence, lambda: start,
+                                   checkpoint_source=x.source, eligible=permission)
 
     assert len(claim(before)) == 1 and advance(before) == "filled"
     sale = guard.Sale(asset=stock.asset, broker=UUID(int=9801), quantity=stock.start,
