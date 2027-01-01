@@ -1,7 +1,8 @@
 // Offline comparison only. The caller authenticates custody and the prior 5.48 job.
-import { decode, hash } from "../aegis_roth/pipe.mjs"
+import { base } from "./review.mjs"
 import { verify } from "./vault.mjs"
 
+const { decode, hash } = await import(new URL("pipe.mjs", base))
 const report = "Q533.CONFLICT.OK|ESLT:cash_dividends:2026-12-21:changed:rate"
 const json = value => Buffer.from(JSON.stringify(value))
 const pin = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value) && value !== "0".repeat(64)
@@ -10,8 +11,12 @@ function check(ok) {
   if (!ok) throw Error("Invalid held witness")
 }
 
-export function checkedDay({ wire, receipt, receiptSha256, claim, selected, result }) {
-  check(["R548.ONE.63.60", "R548.TWO.63.60"].includes(result))
+export function checkedDay(custody) {
+  check(["R548.ONE.63.60", "R548.TWO.63.60"].includes(custody.result))
+  return checkedCapture(custody)
+}
+
+export function checkedCapture({ wire, receipt, receiptSha256, claim, selected }) {
   check(Buffer.isBuffer(receipt) && receipt.length > 0 && receipt.length < 4096 &&
     pin(receiptSha256) && hash(receipt) === receiptSha256 &&
     typeof claim === "string" && /^[a-f0-9]{32}$/.test(claim))
@@ -57,4 +62,62 @@ function match(response, custody) {
 export function verifyWitness(response, custody) {
   try { return match(response, custody) }
   catch { throw Error("Invalid held witness") }
+}
+
+// Independent output allowlist. Keep the frozen 5.33 vault unchanged.
+const families = new Set([
+  "capital_gains_distributions", "cash_dividends", "forward_splits", "stock_dividends", "reverse_splits",
+  "spin_offs", "rights_distributions", "unit_splits", "cash_mergers", "stock_mergers", "stock_and_cash_mergers",
+  "reorganizations", "redemptions", "partial_calls", "worthless_removals", "name_changes", "unknown"
+])
+const dates = new Set(["process_date", "ex_date", "payable_date", "record_date", "effective_date"])
+const rates = new Set(["rate", "old_rate", "new_rate"])
+
+function day(value) {
+  return /^(?:19|20)\d{2}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value
+}
+
+function changes(text) {
+  if (text === "none") return
+  let last = ""
+  for (const item of text.split(",")) {
+    const [name, pair, ...rest] = item.split("=")
+    check(!rest.length && last < name)
+    last = name
+    if (["other", "symbol", "cusip"].includes(name)) {
+      check(pair === undefined)
+      continue
+    }
+    check(rates.has(name) || dates.has(name) || ["special", "foreign", "currency"].includes(name))
+    if (pair === undefined) continue
+    const values = pair.split(">")
+    check(values.length === 2)
+    for (const value of values) {
+      if (value === "X" || value === "N") continue
+      if (rates.has(name)) check(/^(?:0|[1-9]\d{0,7})(?:\.\d{1,18})?$/.test(value))
+      else if (dates.has(name)) check(day(value))
+      else if (name === "currency") check(/^[A-Z]{3}$/.test(value))
+      else check(value === "T" || value === "F")
+    }
+  }
+}
+
+export function checkedNotices(response) {
+  check(Buffer.isBuffer(response) && response.length > 0 && response.length <= 8192)
+  const text = response.toString("latin1")
+  if (/^C553\.2[0-9]$/.test(text)) return text
+  const [prefix, ...rows] = text.split("|")
+  if (rows.at(-1) === "MORE") rows.pop()
+  check(prefix === "R553" && rows.length > 0 && rows.length <= 32)
+  for (const row of rows) {
+    const fields = row.split(":")
+    const [symbol, family, due, source, kind, flags, terms] = fields
+    check(fields.length === 7 && /^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol) && families.has(family) &&
+      day(due) && due > "2026-12-30" && ["P", "C", "B"].includes(source) &&
+      ["CHANGED", "MISSING", "FILTERED", "CARRIED"].includes(kind) &&
+      (flags === "????" || /^[01]{4}$/.test(flags)))
+    changes(terms)
+  }
+  return text
 }

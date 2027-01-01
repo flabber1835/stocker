@@ -1,13 +1,14 @@
 #requires -Version 5.1
 # No Windows scheduler, credentials, service, filesystem state or outbound calls.
-param([switch]$Rate,[switch]$Replay)
+param([switch]$Rate,[switch]$Replay,[switch]$Notices)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\..\aegis_backup\smb.ps1"
 . "$PSScriptRoot\..\aegis_backup\rehearsal_task.ps1"
 . "$PSScriptRoot\task.ps1"
+if ($Notices) { $Replay=$true }
 if ($Replay) { $Rate=$true }
-if ($Rate) { . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay }
+if ($Rate) { . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay -Notices:$Notices }
 
 function Expect-Capture([bool]$Condition) {
     if (!$Condition) { throw "Capture assertion failed at line $($MyInvocation.ScriptLineNumber)" }
@@ -26,6 +27,10 @@ if ($Rate) {
     if ($Replay) {
         $expectedName='Aegis 5.48 Roth Paired Replay'
         $expectedRelease='548'
+        if ($Notices) {
+            $expectedName='Aegis 5.53 Roth Announcement Review'
+            $expectedRelease='553'
+        }
     }
 }
 function Get-RothCaptureClock { return $clock533 }
@@ -250,5 +255,6 @@ foreach ($fault533 in '','collision','old','principal','password','pin','writer'
     Test-CaptureTask $fault533
 }
 if ($Rate) { Test-CaptureTask 'old533'; Test-CaptureTask 'old544'; Test-CaptureTask 'old546' }
+if ($Notices) { Test-CaptureTask 'old548' }
 if ($Replay) { Test-CaptureTask 'old540' } elseif ($Rate) { Test-CaptureTask 'old548' }
 Write-Output "Held $expectedRelease task synthetic guards passed."

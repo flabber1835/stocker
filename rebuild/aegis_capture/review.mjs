@@ -7,7 +7,9 @@ import { verify } from "./vault.mjs"
 const file = fileURLToPath(import.meta.url)
 const rehearsal = file === "C:\\ProgramData\\AegisMaxRoth548\\review.mjs"
 const installed = rehearsal || file === "C:\\ProgramData\\AegisMaxRoth540\\review.mjs"
-const base = new URL(installed ? "../AegisMaxRoth55/" : "../aegis_roth/", import.meta.url)
+// 5.53 imports this file as a library only. It has no 5.40 or 5.48 entry point.
+const staged = installed || file === "C:\\ProgramData\\AegisMaxRoth553\\review.mjs"
+export const base = new URL(staged ? "../AegisMaxRoth55/" : "../aegis_roth/", import.meta.url).href
 const local = "C:\\Users\\AegisSvc\\AppData\\Local"
 const report = "Q533.CONFLICT.OK|ESLT:cash_dividends:2026-12-21:changed:rate"
 const bytes = value => Buffer.from(JSON.stringify(value))
@@ -27,18 +29,19 @@ export function raw(dir, name, limit) {
 }
 
 const helpers = ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advance.py"]
+const noticeHelpers = [...helpers, "notices.py"]
 // Keep the Python guest and Node host on one closed, ASCII-only protocol.
 const replayCode = "(?:R548[.](?:ONE|TWO)[.]63[.]60|C548[.]2(?:[0-357-9]|[46][.][0-9]{2}[.][0-9]{2}))"
 const replayResult = new RegExp("^" + replayCode + "$")
 
-export function sources(pkg, hash) {
+export function sources(pkg, hash, notices = false) {
   const code = new Map()
   const pins = {}
-  for (const name of helpers) {
-    const dir = !installed && name === "advance.py" ? base : new URL(".", import.meta.url)
+  for (const name of notices ? noticeHelpers : helpers) {
+    const dir = !staged && name === "advance.py" ? base : new URL(".", import.meta.url)
     const data = raw(fileURLToPath(dir), name, 1 << 20)
     const pin = hash(data)
-    check(typeof pkg.files[name] === "string" && pkg.files[name].toLowerCase() === pin)
+    check(typeof pkg.files[name] === "string" && (notices ? pkg.files[name] : pkg.files[name].toLowerCase()) === pin)
     code.set(name, data)
     pins[name] = pin
   }
@@ -46,15 +49,16 @@ export function sources(pkg, hash) {
 }
 
 function loader(pins, operation) {
-  check(Object.keys(pins).length === helpers.length &&
-    helpers.every(name => typeof pins[name] === "string" && /^[a-f0-9]{64}$/.test(pins[name])))
+  const names = operation === "announcements" ? noticeHelpers : helpers
+  check(Object.keys(pins).length === names.length &&
+    names.every(name => typeof pins[name] === "string" && /^[a-f0-9]{64}$/.test(pins[name])))
   return `
 def load_replay(root, pipe):
     from hashlib import sha256
-    expected = ${JSON.stringify(Object.fromEntries(helpers.map(name => [name, pins[name]])))}
+    expected = ${JSON.stringify(Object.fromEntries(names.map(name => [name, pins[name]])))}
     trusted = root / "reviewed"
     trusted.mkdir(mode=0o700)
-    modules = receive(pipe, trusted / "aegis_capture", expected.__contains__, [5 << 20])
+    modules = receive(pipe, trusted / "aegis_capture", expected.__contains__, [${names.length} << 20])
     check({item.name for item in modules.iterdir()} == set(expected))
     for name, digest in expected.items():
         path = modules / name
@@ -87,6 +91,11 @@ export function heldCommand(command, pins, result) {
   return build(command, pins, result)
 }
 
+export function noticeCommand(command, pins) {
+  check(pins)
+  return build(command, pins, null, true)
+}
+
 function heldCall(result) {
   return `try:
         data = witness(shared, header["pins"], frame, root, header["digest"], expected="${result}")
@@ -98,8 +107,19 @@ function heldCall(result) {
         return`
 }
 
-function build(command, pins, result) {
-  const operation = result ? "witness" : "rehearse"
+function noticeCall() {
+  return `try:
+        data = announcements(shared, header["pins"], frame, root, header["digest"])
+        check(type(data) is bytes and 0 < len(data) <= 8192)
+    except Exception:
+        terms = "C553.20"
+    else:
+        output.write(data)
+        return`
+}
+
+function build(command, pins, result, notices = false) {
+  const operation = notices ? "announcements" : result ? "witness" : "rehearse"
   const args = command("restore")
   check(args.includes("--net") && args.at(-3) === "-c" && args.at(-1) === "restore")
   const code = pins ? loader(pins, operation) : ["difference.py", "rate.py"].map(name =>
@@ -117,7 +137,7 @@ def run(root, action, pipe, output):
     budget[0] = min(budget[0], LIMIT)
     frame = receive(pipe, root / "day", DAY.__contains__, budget)
     check({p.name for p in frame.iterdir()} == DAY and not pipe.read(1))
-    ${result ? heldCall(result) : pins ? `try:
+    ${notices ? noticeCall() : result ? heldCall(result) : pins ? `try:
         terms = rehearse(shared, header["pins"], frame, root, header["digest"])
         check(type(terms) is str and re.fullmatch(r"${replayCode}", terms))
     except Exception:
