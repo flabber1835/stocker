@@ -1,4 +1,4 @@
-// Offline comparison only. The caller authenticates custody and the prior 5.48 job.
+// Offline comparison only. The caller authenticates custody and the prior job.
 import { base } from "./review.mjs"
 import { verify } from "./vault.mjs"
 
@@ -11,8 +11,12 @@ function check(ok) {
   if (!ok) throw Error("Invalid held witness")
 }
 
+function rateResult(result) {
+  check(["R548.ONE.63.60", "R548.TWO.63.60"].includes(result))
+}
+
 export function checkedDay(custody) {
-  check(["R548.ONE.63.60", "R548.TWO.63.60"].includes(custody.result))
+  rateResult(custody.result)
   return checkedCapture(custody)
 }
 
@@ -41,10 +45,11 @@ export function checkedCapture({ wire, receipt, receiptSha256, claim, selected }
   return { captured, digest, files, day, supplement }
 }
 
-function match(response, custody) {
+function match(response, custody, requireResult) {
   check(Buffer.isBuffer(response) && response.length > 0 && response.length <= 1024)
   const { selected: { lineage, shared_sha256 }, result } = custody
-  const { captured, digest, day, supplement } = checkedDay(custody)
+  requireResult(result)
+  const { captured, digest, day, supplement } = checkedCapture(custody)
   // Only an independent rebuild can corroborate the three guest output pins.
   const output = JSON.parse(response)
   check(pin(output.reviews) && pin(output.lineage) && output.lineage !== lineage &&
@@ -60,7 +65,7 @@ function match(response, custody) {
 }
 
 export function verifyWitness(response, custody) {
-  try { return match(response, custody) }
+  try { return match(response, custody, rateResult) }
   catch { throw Error("Invalid held witness") }
 }
 
@@ -140,4 +145,14 @@ export function checkedSpin(response) {
       ("AW".includes(prior[2]) || prior[3] === "Y") && prior.slice(4) === current.slice(4) && changed === mask)
   }
   return text
+}
+
+function spinResult(result) {
+  check(typeof result === "string" && result.length <= 128 && result.startsWith("R554|MATCH|") &&
+    checkedSpin(Buffer.from(result)) === result)
+}
+
+export function verifySpinWitness(response, custody) {
+  try { return match(response, custody, spinResult) }
+  catch { throw Error("Invalid held witness") }
 }

@@ -120,8 +120,12 @@ def test_import_requires_isolated_source_and_single_catalog_read(archive, tmp_pa
             evidence.append(db, source, tmp_path, DAY, receipt_sha256=pin)
         assert evidence.sessions(db) == {}
         inventory.assert_not_called()
-    evidence.append(db, source, tmp_path, DAY, receipt_sha256=pin)
-    inventory.assert_called_once_with(source, DAY)
+        # Closing the client can return before its backend releases session locks.
+        # Keep the connection open so an unsuccessful unlock cannot pass by teardown.
+        unlocked = competing.execute("SELECT pg_advisory_unlock(721503, 1)").fetchone()
+        assert unlocked == (True,)
+        evidence.append(db, source, tmp_path, DAY, receipt_sha256=pin)
+        inventory.assert_called_once_with(source, DAY)
 
 
 def test_offline_quote_checks_reject_malformed_or_missing_marks(archive, tmp_path):

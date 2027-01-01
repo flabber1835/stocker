@@ -232,13 +232,18 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
         if describe:
             require(diagnostic and proof is None)
         if proof is not None:
-            require(not diagnostic and not evidence and expected is None)
+            require(not diagnostic)
+            if evidence:
+                from . import spin
+                require(type(expected) is spin.Review and type(proof) is spin.Proof and proof is expected.proof)
+            else:
+                require(expected is None)
             _unapproved()
         if diagnostic:
             require(not evidence and expected is None)
             _unapproved()
             guards = aegis_amendments.screen, getattr(log, "_ordinary_audit", None)
-        if evidence:
+        if evidence and proof is None:
             require(type(expected) is str and expected in _SUCCESS)
             _unapproved()
         envelope._private(root)
@@ -299,6 +304,11 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
         if proof is not None:
             _unapproved()
             require(not lexists(work) and len(first) == 2 and first[1]["rule"] == "spin-identity")
+            if evidence:
+                require(not lexists(detached) and first[0]["rule"] == "unowned-rate" and first[0]["symbol"] == "ESLT"
+                        and first[1] == dict(rule="spin-identity", symbol="FLEX", ex_date="2027-01-04",
+                                            prior=proof.prior, current=proof.current))
+                return _evidence(expected.status("MATCH").decode("ascii"), selected, digest, original[0], key, first)
             return "MATCH"
         status = _SUCCESS[len(first) - 1]
         if evidence:
@@ -371,3 +381,25 @@ def witness(shared, pins, frame, root, digest, *, expected):
     if type(result) is not bytes:
         raise ValueError(result)
     return result
+
+
+def spin_witness(shared, pins, frame, root, digest, *, expected):
+    """Offline only. Require an independently authenticated prior MATCH and a fresh proof."""
+    stage = "C557.20"
+    try:
+        from . import spin
+
+        spin.Review.check_match(expected)
+        args = (shared, pins, frame, root, digest)
+        guards = aegis_amendments.screen, getattr(log, "_ordinary_audit", None)
+        stage = "C557.21"
+        review = _run(*args, diagnostic=True, describe=True)
+        require(type(review) is spin.Review and type(review.proof) is spin.Proof
+                and review.status("MATCH") == expected.encode("ascii"))
+        stage = "C557.22"
+        result = _run(*args, proof=review.proof, evidence=True, expected=review)
+        require(type(result) is bytes and (aegis_amendments.screen, getattr(log, "_ordinary_audit", None)) == guards)
+        _unapproved()
+        return result
+    except Exception:
+        raise ValueError(stage) from None

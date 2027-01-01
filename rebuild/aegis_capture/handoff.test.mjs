@@ -10,10 +10,11 @@ import { command, decode, encode, hash } from "../aegis_roth/pipe.mjs"
 import { heldCommand, noticeCommand, spinCommand } from "./review.mjs"
 import { wire } from "./synthetic.mjs"
 import { seal } from "./vault.mjs"
-import { checkedNotices, checkedSpin, verifyWitness } from "./witness.mjs"
+import { checkedNotices, checkedSpin, verifySpinWitness, verifyWitness } from "./witness.mjs"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
 const one = "R548.ONE.63.60", two = "R548.TWO.63.60"
+const match = "R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000"
 
 test("held wire crosses the staged Python loader and returns exact verifiable evidence", t => {
   const cwd = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "held-wire-")))
@@ -50,8 +51,17 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
     const build = result === "spin" ? spinCommand : result === "notices" ? noticeCommand : heldCommand
     const args = build(command, hashes, result)
     assert.ok(args.includes("--net"))
-    const source = args.at(-2)
-    // Replace only the WSL entry point. Exercise the generated run and loader verbatim.
+    let source = args.at(-2)
+    if (actual === "spin-witness") {
+      // The larger proof has no installed caller. Keep the seven-file loader unchanged.
+      const call = `data = spin_review(shared, header["pins"], frame, root, header["digest"])
+        check(type(data) is bytes and 0 < len(data) <= 128)`
+      assert.ok(source.includes(call))
+      source = source.replace(call, `from aegis_capture.replay import spin_witness
+        data = spin_witness(shared, header["pins"], frame, root, header["digest"], expected="${match}")
+        check(type(data) is bytes and 0 < len(data) <= 1024)`)
+    }
+    // Replace the WSL entry point with the synthetic guest fixture.
     const tail = "\ntry:\n    main()\nexcept (Exception, KeyboardInterrupt):\n    sys.exit(1)\n"
     assert.ok(source.endsWith(tail))
     const program = source.slice(0, -tail.length) +
@@ -61,6 +71,7 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
   for (const result of [one, two]) {
     const response = exchange(result)
     assert.deepEqual(verifyWitness(response, { ...custody, result }), response)
+    assert.throws(() => verifySpinWitness(response, { ...custody, result }))
   }
   assert.equal(exchange(one, two).toString(), "C552.20")
   // Still valid Python. Only the loader's hash check should reject this substitution.
@@ -78,7 +89,13 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
   const spin = fs.readFileSync(join(here, "spin.py"))
   code.set("spin.py", spin)
   hashes["spin.py"] = hash(spin)
-  assert.equal(checkedSpin(exchange("spin")), "R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000")
+  const status = exchange("spin")
+  assert.equal(checkedSpin(status), match)
+  const proof = exchange("spin", "spin-witness")
+  assert.deepEqual(verifySpinWitness(proof, { ...custody, result: match }), proof)
+  assert.throws(() => verifySpinWitness(status, { ...custody, result: match }))
+  assert.throws(() => verifyWitness(proof, { ...custody, result: match }))
+  assert.throws(() => checkedSpin(proof))
   code.set("spin.py", Buffer.concat([spin, Buffer.from("\n")]))
   assert.equal(exchange("spin", "spin", 3).length, 0)
 })

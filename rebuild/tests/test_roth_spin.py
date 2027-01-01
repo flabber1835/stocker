@@ -1,4 +1,4 @@
-"""Synthetic dual market panels behind a disposable 5.53/5.54 transfer."""
+"""Synthetic dual market panels for the held announcement, comparison and evidence protocols."""
 
 from copy import deepcopy
 from dataclasses import replace
@@ -11,7 +11,9 @@ import pytest
 
 from aegis_capture import rate_rule, replay, spin
 from stocker_batch import aegis_amendments, aegis_journal as log, testudo_collection
+from stocker_batch import aegis_reviewed as reviewed
 from stocker_batch.planning import PlanningRefused
+from stocker_batch.postgres import canonical_json
 from test_aegis_amendments import NATIVE
 from test_roth_rate_replay import DAY, PRIOR, guest_home, trial
 import test_roth_rate_replay as wire
@@ -19,6 +21,7 @@ import test_roth_rate_rollover as market
 
 
 MATCH = b"R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000"
+EXPECTED = MATCH.decode("ascii")
 KEY, SID = str(UUID(int=25)), "S24"
 FAMILY = "spin_offs"
 
@@ -285,3 +288,102 @@ def test_failed_conditional_replay_never_reports_a_match(trial, monkeypatch, cap
     assert replay.spin_review(*trial.args) == MATCH.replace(b"MATCH", b"STEP" + stage.encode())
     assert all(not path.exists() for path in trial.scratch)
     assert aegis_amendments.screen is trial.original and capsys.readouterr() == ("", "")
+
+
+def _refused(trial, expected, capsys, stage):
+    with pytest.raises(ValueError) as error:
+        replay.spin_witness(*trial.args, expected=expected)
+    assert error.value.args == (f"C557.{stage}",) and error.value.__suppress_context__
+    assert capsys.readouterr() == ("", "")
+    assert aegis_amendments.screen is trial.original
+    assert all(not folder.exists() for folder in trial.scratch)
+
+
+@pytest.mark.parametrize("wrong", [
+    None, MATCH, "R548.TWO.63.60", "C554.20", EXPECTED.replace("MATCH", "HELD"),
+    EXPECTED.replace("MATCH", "STEP24"), EXPECTED.replace("FYWY", "FYVY"),
+    EXPECTED.replace("FYWY", "FYAY"), EXPECTED.replace("0010", "0001"), EXPECTED + "\n",
+    EXPECTED + "|extra", EXPECTED.replace("R554", "R557"), EXPECTED + "０", "x" * 129,
+])
+def test_refuse_unrelated_status_before_work(trial, capsys, wrong):
+    _refused(trial, wrong, capsys, 20)
+    assert trial.stages == []
+
+
+@pytest.mark.parametrize("fault", ["different-match", "held", "unrelated", "approved"])
+def test_fresh_diagnosis_must_match(trial, monkeypatch, capsys, fault):
+    _, observation, _ = install_spin(trial, monkeypatch)
+    expected = EXPECTED
+    if fault == "different-match":
+        # Well-formed child ticker completion with a known CUSIP, different prior.
+        expected = expected.replace("FYWY", "FYMY")
+        spin.Review.check_match(expected)
+    elif fault == "held":
+        observation.actions.groups["spin_offs"][0]["new_symbol"] = "OTHER"
+    elif fault == "unrelated":
+        trial.report = "unrelated"
+    else:
+        monkeypatch.setattr(reviewed, "CLOSES", (object(),))
+    _refused(trial, expected, capsys, 21)
+    assert not trial.advances and not trial.audits
+    assert trial.stages == {"approved": [], "unrelated": ["strict"]}.get(fault, ["strict", "build"])
+
+
+@pytest.mark.parametrize("fault", ["baseline", "missing-book", "changed-state", "different-epoch",
+                                   "changed-frame", "changed-source", "approval", "hold", "cleanup",
+                                   "other-fingerprint", "wrong-symbol", "reordered"])
+def test_no_evidence_if_either_build_or_final_check_disagrees(trial, monkeypatch, capsys, fault):
+    install_spin(trial, monkeypatch)
+    if fault in ("approval", "hold", "cleanup"):
+        def after():
+            if not trial.audits:
+                return
+            if fault == "approval":
+                monkeypatch.setattr(reviewed, "CLOSES", (object(),))
+            elif fault == "hold":
+                log.write(trial.args[3] / "HOLD", b"changed", cache=True)
+            else:
+                raise OSError("private cleanup detail")
+
+        wire._after_cleanup(trial, monkeypatch, after)
+    elif fault in ("other-fingerprint", "wrong-symbol"):
+        compare = spin.Proof.compare
+
+        def drift(self, comparison, state, observation, previous, terms, unheld, witnessed):
+            result = compare(self, comparison, state, observation, previous, terms, unheld, witnessed)
+            # Identical corrupted audits in both rebuilds cannot override the independent proof.
+            change = dict(current="a" * 64) if fault == "other-fingerprint" else dict(symbol="OTHER")
+            for rows in witnessed, result[2]:
+                rows[1].update(change)
+            return result
+
+        monkeypatch.setattr(spin.Proof, "compare", drift)
+    elif fault == "reordered":
+        encode = log.encode
+
+        def rearrange(value):
+            if isinstance(value, dict) and "action_reviews" in value:
+                rows = [dict(reversed(list(row.items()))) for row in value["action_reviews"]]
+                value = dict(value, action_reviews=rows)
+            return encode(value)
+
+        monkeypatch.setattr(log, "encode", rearrange)
+    else:
+        trial.fault = fault
+    _refused(trial, EXPECTED, capsys, 22)
+    if fault in ("approval", "hold", "cleanup", "other-fingerprint", "wrong-symbol", "reordered"):
+        assert len(trial.audits) == 2
+
+
+def test_plain_cash_and_spin_evidence_cannot_cross(trial, monkeypatch, capsys):
+    install_spin(trial, monkeypatch)
+    with pytest.raises(ValueError, match=r"^C548\.20$"):
+        replay.witness(*trial.args, expected=EXPECTED)
+    assert trial.stages == []
+    proof = replay.spin_witness(*trial.args, expected=EXPECTED)
+    assert trial.stages == ["strict", "build", "strict", "build", "restore"]
+    assert trial.audits[0] == trial.audits[1] and len(trial.audits) == 2
+    assert len(proof) <= 1024 and proof.isascii() and proof == canonical_json(json.loads(proof))
+    assert json.loads(proof)["reviews"] == log.digest(log.encode(trial.audits[0]))
+    assert reviewed.CLOSES == () and aegis_amendments.screen is trial.original
+    assert capsys.readouterr() == ("", "")
