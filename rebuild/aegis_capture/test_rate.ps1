@@ -402,6 +402,133 @@ try {
         }
         Expect-Rate ($fault.calls -eq 6 -and (Read-RateResult $check) -ceq $priorCode)
         Confirm-RothRateHost 'synthetic' $rehearsal
+
+        # The separate proof consumes the chain just verified and the original
+        # fixture job. No new installer, registration or invocation of Node.
+        & {
+            . "$PSScriptRoot\paired_proof.ps1"
+            $original548=$rehearsal.Clone()
+            $original548.build='2b99cf621e3b5470918117c94202f169de60c571'
+            $fixture=New-RothRatePackage $original548
+            $manifest="$($job.root)\release.json"
+            $codePath="$($job.private)\rate.code"
+            $claimPath="$($job.private)\rate.claim"
+            [IO.File]::WriteAllBytes($manifest,$fixture['release.json'])
+            $later=$rehearsal.Clone()
+            $later.run='8'*32
+            $later.latest+=600000L
+            $pins548=Get-RothPairedPins
+            # Independently hashed compact ordered file map from #1252 LF blobs.
+            Expect-Rate (($pins548.Keys -join '|') -ceq ((@('HOLD')+@(Get-RateFiles -Replay)) -join '|') -and
+                (Get-RateDigest ($pins548|ConvertTo-Json -Compress)) -ceq 'a92f841ccbb0d988f028c453bf0f7c4019cbf1b0961c750312616e352b27cc9b')
+            function Test-PairedProof($Chain,$Completion=$success,$ExpectedPin=$original548.pin) {
+                return Confirm-RothPairedProof $job.root $job.private $Chain $Completion $ExpectedPin
+            }
+            # Today's sources cannot masquerade as that original build.
+            Reject-Rate { Test-PairedProof $later }
+            Expect-Rate (!$later.ContainsKey('paired'))
+            # Substitute only the synthetic files' digests. Use the ordinary
+            # packager's output as the independent manifest oracle.
+            foreach ($leaf in @($pins548.Keys)) {
+                Expect-Rate ($pins548[$leaf] -cmatch '\A[a-f0-9]{64}\z')
+                $pins548[$leaf]=Get-RothFundingDigest $fixture[$leaf]
+            }
+            function Get-RothPairedPins { return $pins548 }
+            foreach ($wrong in $null,'R548.TWO.63.60','C548.24.41.00',($success+[char]10),@($success)) {
+                Reject-Rate { Test-PairedProof $later $wrong }
+            }
+            [IO.File]::WriteAllText($codePath,'C548.10')
+            Reject-Rate { Test-PairedProof $later 'C548.10' }
+            [IO.File]::WriteAllText($codePath,$success)
+            Expect-Rate (!$later.ContainsKey('paired'))
+            $bound=$later.Clone()
+            Reject-Rate { Test-PairedProof $later $success $null }
+            Reject-Rate { Test-PairedProof $later $success ('a'*64) }
+            Reject-Rate { Test-PairedProof $later $success @($original548.pin) }
+            $proof=Test-PairedProof $bound
+            Expect-Rate (($proof.Keys -join '|') -ceq 'paired|pairedRun|result' -and
+                $proof.paired -ceq $original548.pin -and $proof.pairedRun -ceq $original548.run -and
+                $proof.result -ceq $success -and (Test-PairedProof $bound).paired -ceq $proof.paired)
+            foreach ($key in $proof.Keys) {
+                $bad=$bound.Clone()
+                $bad[$key]='0'*$proof[$key].Length
+                Reject-Rate { Test-PairedProof $bad }
+                $bad.Remove($key)
+                Reject-Rate { Test-PairedProof $bad }
+            }
+            $two='R548.TWO.63.60'
+            [IO.File]::WriteAllText($codePath,$two)
+            Reject-Rate { Test-PairedProof $later }
+            Reject-Rate { Test-PairedProof $bound $two }
+            Expect-Rate ((Test-PairedProof ($later.Clone()) $two).result -ceq $two)
+            [IO.File]::WriteAllText($codePath,$success)
+            foreach ($file in $manifest,"$($job.root)\review.mjs",$claimPath,$codePath,$diagPath) {
+                $fault.acl=$file
+                Reject-Rate { Test-PairedProof $later }
+                $fault.acl=''
+                $saved=[IO.File]::ReadAllBytes($file)
+                [IO.File]::AppendAllText($file,'x')
+                Reject-Rate { Test-PairedProof $later }
+                [IO.File]::WriteAllBytes($file,$saved)
+            }
+            # Even coordinated changes to a file and its local hash fail.
+            $substitute=[Text.Encoding]::ASCII.GetBytes('substitute')
+            $altered=[IO.File]::ReadAllText($manifest).Replace($pins548['review.mjs'],(Get-RothFundingDigest $substitute))
+            [IO.File]::WriteAllBytes("$($job.root)\review.mjs",$substitute)
+            [IO.File]::WriteAllText($manifest,$altered)
+            Reject-Rate { Test-PairedProof $later }
+            [IO.File]::WriteAllBytes("$($job.root)\review.mjs",$fixture['review.mjs'])
+            foreach ($field in 'build','sid','prior','ops','capture','claim','receipt','selection',
+                                'review','reviewRun','replay','replayRun','diagnostic','diagnosticRun',
+                                'modules','engine','boot','latest') {
+                $bad=$original548.Clone()
+                $bad[$field]=switch ($field) {
+                    'modules' { @{other='0'*64} }
+                    'boot' { $later.boot+1L }
+                    'latest' { $later.latest+1L }
+                    default { '0'*$bad[$field].Length }
+                }
+                $bytes=New-RothRatePackage $bad
+                [IO.File]::WriteAllBytes($manifest,$bytes['release.json'])
+                Reject-Rate { Test-PairedProof $later }
+            }
+            # A chain and package that both misidentify the diagnostic run.
+            $bad=$original548.Clone()
+            $bad.diagnosticRun='9'*32
+            $bytes=New-RothRatePackage $bad
+            [IO.File]::WriteAllBytes($manifest,$bytes['release.json'])
+            $wrongRun=$later.Clone()
+            $wrongRun.diagnosticRun=$bad.diagnosticRun
+            Reject-Rate { Test-PairedProof $wrongRun }
+            # An otherwise valid window that precedes the comparisons it cites.
+            $bad=$original548.Clone()
+            $bad.latest=$diag.latest-1L
+            $bytes=New-RothRatePackage $bad
+            [IO.File]::WriteAllBytes($manifest,$bytes['release.json'])
+            Reject-Rate { Test-PairedProof $later }
+            $bad=$original548.Clone()
+            $bad.boot=[datetimeoffset]::FromUnixTimeMilliseconds($bad.latest).UtcDateTime.Ticks
+            $future=$later.Clone()
+            $future.boot=$bad.boot
+            $bytes=New-RothRatePackage $bad
+            [IO.File]::WriteAllBytes($manifest,$bytes['release.json'])
+            Reject-Rate { Test-PairedProof $future }
+            $bad=$original548.Clone()
+            $bad.run='9'*32
+            $bytes=New-RothRatePackage $bad
+            [IO.File]::WriteAllBytes($manifest,$bytes['release.json'])
+            [IO.File]::WriteAllText($claimPath,$bad.run)
+            Reject-Rate { Test-PairedProof $later }
+            Reject-Rate { Test-PairedProof $bound $success $bad.pin }
+            [IO.File]::WriteAllText($claimPath,$original548.run)
+            [IO.File]::WriteAllBytes($manifest,$fixture['release.json'])
+            foreach ($reuse in $original548.run,$original548.diagnosticRun) {
+                $bad=$later.Clone()
+                $bad.run=$reuse
+                Reject-Rate { Test-PairedProof $bad }
+            }
+            Expect-Rate (!$later.ContainsKey('paired') -and (Test-PairedProof $bound).paired -ceq $original548.pin)
+        }
     }
     [IO.File]::WriteAllText("$root\valid\rate.claim",$legacy.run)
     Reject-Rate { Read-RateResult $check }
