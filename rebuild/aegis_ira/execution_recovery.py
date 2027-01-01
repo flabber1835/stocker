@@ -4,7 +4,7 @@ from datetime import date
 from hashlib import sha256
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from psycopg.types.json import Jsonb
 
 from stocker_batch.postgres import canonical_json
@@ -31,6 +31,12 @@ class _Archive(Record):
     delivery: Annotated[tuple[ex._Delivery, ...], Field(max_length=replay._MAX_EVENTS)]
     confirmed: Annotated[tuple[_Confirmation, ...], Field(max_length=replay._MAX_EVENTS)]
     incidents: Annotated[tuple[ex.Incident, ...], Field(max_length=replay._MAX_EVENTS)]
+
+    @model_validator(mode="after")
+    def no_generic_recovery(self):
+        if self.binding.compound and self.history is not None:
+            _require(all(v.recovery is None for v in self.history.history if isinstance(v, journal.Stage)))
+        return self
 
 
 def _parse(data, digest):

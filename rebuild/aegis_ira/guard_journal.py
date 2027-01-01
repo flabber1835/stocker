@@ -442,14 +442,15 @@ def _claim(db, plan, evidence, now, recovery):
     return group
 
 
-def _original(db, intent):
+def _original(db, intent, *, read_only_probe=False):
     _require(type(intent) is Intent and type(intent.request) is str and type(intent.size) is Decimal
              and intent.size.is_finite() and type(intent.asset) is UUID and type(intent.symbol) is str
              and type(intent.opening) is date and type(intent.side) is str)
-    row = db.execute("""
+    query = """
         SELECT account, opening, asset, symbol, side, size, outcome, broker, quantity, gross, fee, filled, issued
-        FROM roth_sim.intents WHERE request=%s FOR UPDATE
-    """, (intent.request,)).fetchone()
+        FROM roth_sim.intents WHERE request=%s
+    """
+    row = db.execute(query if read_only_probe else query + " FOR UPDATE", (intent.request,)).fetchone()
     _require(row and Intent(intent.request, *row[:6]) == intent)
     return row[6:-1], row[-1]
 

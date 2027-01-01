@@ -199,6 +199,25 @@ def test_fresh_disagreement_stops_even_after_confirmation_and_survives_replay(ex
     assert state(x.db) == ("reentry", False, 1) and x.peer.calls.count("POST") == 2
 
 
+@pytest.mark.parametrize("fault", ["pin", "object"])
+def test_final_clock_pin_loss_rolls_back_tentative_confirmation(exercise, fault):
+    x = exercise(2)
+    t = x.pair.window.start
+    ticks = iter((t, t + 1500*MS, t + 1700*MS))
+
+    def clock():
+        now = next(ticks)
+        if now == t + 1700*MS:
+            if fault == "pin":
+                x.source.pins.anchor = None
+            else:
+                x.source.objects.data[x.source.expected.digest] = b"replaced"
+        return now
+
+    assert reentry.reconcile(x.db, x.binding, x.plan, x.source, lambda: x.pair, clock) == "held"
+    assert state(x.db) == ("reentry", False, 0)
+
+
 def test_expired_tentative_proof_is_rolled_back_before_durable_stop(exercise):
     x = exercise()
     assert run(x, end=x.pair.window.end + US) == "held"

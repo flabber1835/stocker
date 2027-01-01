@@ -232,10 +232,13 @@ def _activity(row, account, read):
     order = None if row.get("order_id") is None else _id(row["order_id"])
     if kind == "FILL":
         _check(row.get("asset_class", "us_equity") == "us_equity" and guard.valid_paper_symbol(row["symbol"]))
+        expected = "filled" if row["type"] == "fill" else "partially_filled"
+        _check(row.get("status", "executed") == "executed" and row.get("order_status", expected) == expected)
         if "client_order_id" in row:
             _check(row["client_order_id"] is not None)
             values["client"] = row["client_order_id"]
         executed, offset = guard.fill_time(row["transaction_time"])
+        _check(created is None or (executed, offset) <= (created, remainder))
         fill = Fill(**values, order=order, symbol=row["symbol"], side=row["side"], event=row["type"],
                     executed=executed, offset_ns=offset, price=_amount(row["price"]),
                     quantity=_amount(row["qty"]), cumulative=_amount(row["cum_qty"]),
@@ -446,7 +449,7 @@ def verify_fills(snapshot: Snapshot, orders: tuple[FilledOrder, ...]) -> None:
             keys = set()
             for row in snapshot.activities:
                 _activity_key(row.key)
-                _check(row.created is None or snapshot.since < _utc(row.created) <= snapshot.received)
+                _check(row.created is None or snapshot.since < row.executed <= _utc(row.created) <= observed)
                 _check(row.kind == "FILL" and row.key not in keys and row.order in groups)
                 keys.add(row.key)
                 groups[row.order].append(row)

@@ -52,8 +52,12 @@ class Incident(Record):
 class _Ledger:
     """Reuse the guarded journal's fixed SQL in an independent schema. Never interpolate values."""
 
-    def __init__(self, db):
+    def __init__(self, db, *, read_only_probe=False):
         self.db = db
+        self.read_only_probe = read_only_probe
+
+    def original(self, command):
+        return journal._original(self, command, read_only_probe=self.read_only_probe)
 
     def execute(self, sql, args=None):
         return self.db.execute(sql.replace("roth_sim", "roth_execution"), args)
@@ -71,7 +75,7 @@ def _gate(db, binding, *, probe=False):
 
 
 @contextmanager
-def _locked(db, binding, *, fresh=False, fixture=False, sending=False, readonly=False, probe=False):
+def _transaction(db, binding, *, fresh=False, fixture=False, sending=False, readonly=False, probe=False):
     binding = Binding.model_validate(binding)
     _require(binding.account.int and int(binding.mandate, 16) and binding.capital > 0)
     test = re.fullmatch("stocker_offline_test_[a-f0-9]{32}", db.info.dbname)
@@ -80,6 +84,8 @@ def _locked(db, binding, *, fresh=False, fixture=False, sending=False, readonly=
     with db.transaction(), localcontext() as ctx:
         ctx.prec = 64
         db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        if probe and readonly:
+            db.execute("SET TRANSACTION READ ONLY")
         db.execute("SET LOCAL synchronous_commit = on")
         db.execute("SET LOCAL TIME ZONE 'UTC'")
         db.execute("SET LOCAL search_path = pg_catalog")
@@ -89,13 +95,27 @@ def _locked(db, binding, *, fresh=False, fixture=False, sending=False, readonly=
                 _require(not db.execute("SELECT 1 FROM roth_execution.fence").fetchone())
             if sending:
                 _require(halt is None)
-        yield _Ledger(db)
+        yield _Ledger(db, read_only_probe=probe and readonly)
+
+
+@contextmanager
+def _locked(db, binding, *, fixture=False, sending=False, readonly=False, probe=False):
+    """Do not continue an old compound ledger on the strength of a caller's digest."""
+    with _transaction(db, binding, fixture=fixture, sending=sending, readonly=readonly, probe=probe) as ledger:
+        if binding.compound:
+            _require(not ledger.execute("""
+                SELECT 1 FROM roth_execution.recoveries
+                UNION ALL SELECT 1 FROM roth_execution.activities
+                UNION ALL SELECT 1 FROM roth_execution.history WHERE event->>'recovery' IS NOT NULL
+                LIMIT 1
+            """).fetchone())
+        yield ledger
 
 
 @contextmanager
 def _writer(db, binding):
     """Own the entire fixture operation, including the gap between durable transactions."""
-    with _locked(db, binding, fixture=True, fresh=True) as ledger:
+    with _transaction(db, binding, fixture=True, fresh=True) as ledger:
         gate = ledger.execute("SELECT binding::text,armed FROM roth_execution.gate").fetchall()
         _require(len(gate) == 1 and Binding.model_validate_json(gate[0][0]) == binding and gate[0][1] is False)
         _require(not ledger.execute("SELECT 1 FROM roth_execution.fence").fetchone())
@@ -108,8 +128,11 @@ def _writer(db, binding):
 
 
 def initialize(db, binding: Binding):
-    with _locked(db, binding, fresh=True) as ledger:
+    with _transaction(db, binding, fresh=True) as ledger:
         journal._create(ledger)
+        if binding.compound:
+            db.execute("""CREATE INDEX ON roth_execution.history (sequence)
+                          WHERE event->>'recovery' IS NOT NULL""")
         db.execute("""
             CREATE TABLE roth_execution.gate (
                 singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
@@ -162,12 +185,12 @@ def _incident(db, delivery, reason, *, incoming=None, raw=None):
 def halt(db, binding, reason="manual"):
     """A restart cannot lift this stop. In-flight orders still require reconciliation."""
     _require(reason not in ("invalid_order", "conflict", "invalid_fill", "unexpected_order"))
-    with _locked(db, binding):
+    with _transaction(db, binding):
         _stop(db, reason)
 
 
 def halted(db, binding):
-    with _locked(db, binding, readonly=True):
+    with _transaction(db, binding, readonly=True):
         return db.execute("SELECT halt FROM roth_execution.gate").fetchone()[0]
 
 
@@ -231,7 +254,7 @@ def _previous(ledger, binding, *, for_claim=False, checkpoint_source=None):
         for command, result in receipts.items():
             delivery = _delivery(ledger, command)
             _require(delivery.attempted_at and delivery.seen_at and delivery.seen)
-            _observation(command, delivery, result, journal._original(ledger, command)[1])
+            _observation(command, delivery, result, ledger.original(command)[1])
     cash, balances, _, _ = journal._inventory(plan, receipts, issued)
     _require(ledger.execute("""
         SELECT proof FROM roth_execution.confirmed WHERE account=%s AND opening=%s AND stage=%s
@@ -284,6 +307,7 @@ def _after_delivery(db, opening, evidence, now):
 
 def _claim(db, binding, plan, evidence, now, recovery, *, checkpoint_source=None):
     _bound(binding, plan)
+    _require(not binding.compound or recovery is None)
     prior = db.execute("""
         SELECT opening,stage FROM roth_execution.openings ORDER BY opening DESC LIMIT 1
     """).fetchone()

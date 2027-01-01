@@ -94,6 +94,12 @@ def test_partial_cancellation_and_proof_backed_nontrade_activity_survive_replay(
     current, e, stamp = _held_next(cash=D("5002.10"))
     payment = j.Activity(identity=UUID(int=12), kind="dividend", amount=D(1), effective=stamp)
     j.claim(src, current, e, stamp, recovery=_review(plan, current, payment))
+    # The exact same simulation archive must be refused by the compound replay.
+    original = recovery.capture(src, plan.account)
+    with pytest.raises(ValueError, match="^Held Roth rehearsal blocked$"), j._write(dst, plan.account):
+        recovery._restore_locked(dst, plan.account, recovery._Image.model_validate_json(original),
+                                 original, sha256(original).hexdigest(), compound=True)
+    assert not dst.execute("SELECT 1 FROM roth_sim.openings").fetchone()
     data, digest = _restore(pair, current)
     assert [r.get("outcome") for r in json.loads(data)["history"]] == [None, "partial", "canceled", "filled", None]
     assert dst.execute("SELECT identity FROM roth_sim.activities").fetchone() == (payment.identity,)

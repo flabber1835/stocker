@@ -40,3 +40,7 @@ capital figure alone cannot admit a transfer. An unmatched deposit or
 withdrawal blocks the claim, even if the plan and observed cash agree.
 External flows require a stop and a separate owner-reviewed capital
 decision. This exercise has no automatic transfer admission or restart.
+
+The [income evidence exercise](aegis-roth-income.md) supersedes the
+synthetic compound journal's use of generic recovery adjustments.
+Keep unmatched cash on hold until the source is independently proved.

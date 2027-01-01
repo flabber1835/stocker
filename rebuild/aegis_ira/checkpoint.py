@@ -100,6 +100,6 @@ def publish(source, target, binding: ex.Binding, market: vault.Market, *, object
         try:
             return _publish(source, target, binding, market, objects, pins, expected)
         except BaseException:
-            with ex._locked(source, binding, fixture=True) as ledger:
+            with ex._transaction(source, binding, fixture=True) as ledger:
                 ex._stop(ledger, "checkpoint")
             raise

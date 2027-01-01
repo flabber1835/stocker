@@ -62,6 +62,9 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_quiet_source",
     "tests.test_ira_rotation",
     "tests.test_ira_capital",
+    "tests.test_ira_income",
+    "tests.test_ira_uncertain",
+    "tests.test_ira_recheck",
     "tests.test_ira_inventory",
     "tests.test_ira_acquisition",
     "tests.test_ira_directory",
@@ -139,7 +142,8 @@ def coverage(report: Path) -> None:
                    "aegis_ira/evidence", "aegis_ira/execution", "aegis_ira/execution_recovery", "aegis_ira/broker",
                    "aegis_ira/dispatch", "aegis_ira/capital", "aegis_ira/inventory", "aegis_ira/checkpoint",
                    "aegis_ira/reentry", "aegis_ira/reentry_reads", "aegis_ira/reentry_orders",
-                   "aegis_ira/quiet", "aegis_ira/quiet_source",
+                   "aegis_ira/quiet", "aegis_ira/quiet_source", "aegis_ira/income", "aegis_ira/uncertain",
+                   "aegis_ira/recheck",
                    "aegis_ira/acquisition", "aegis_ira/directory", "aegis_ira/pacing",
                    "aegis_ira/sizing", "aegis_ira/projection", "aegis_ira/guard_journal", "aegis_ira/guard_recovery"):
         supporting.append(backup.parent / f"{module}.py")

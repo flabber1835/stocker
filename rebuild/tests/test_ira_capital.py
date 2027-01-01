@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal as D, localcontext
 from hashlib import sha256
+import json
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -10,6 +11,8 @@ import psycopg
 import pytest
 
 from aegis_ira import capital, dispatch, execution as ex, guard, guard_journal as journal, transition
+from aegis_ira import execution_recovery
+from stocker_batch.postgres import canonical_json
 from test_ira_dispatch import snapshot
 from stocker_batch.planning import closing_calendar
 import test_ira_execution as wire
@@ -127,7 +130,7 @@ def following(first, evidence, cash):
     return plan, seen, stamp
 
 
-def test_only_reviewed_cash_can_compound_and_restore(disposable_databases):
+def test_compound_rejects_unlinked_income_and_restores_unchanged_cash(disposable_databases):
     b, first, evidence = formation()
     peer = wire.Fixture()
     with psycopg.connect(disposable_databases(), autocommit=True) as db:
@@ -175,12 +178,52 @@ def test_only_reviewed_cash_can_compound_and_restore(disposable_databases):
         review = journal.Recovery(previous=guard.fingerprint(first), current=guard.fingerprint(p),
                                   proof="f" * 64, cash=p.cash, settled=p.settled, activities=(paid,))
         count = len(peer.calls)
-        assert dispatch.begin(db, b, p, e, stamp, recovery=review) == ()
+        with pytest.raises(ValueError):
+            dispatch.begin(db, b, p, e, stamp, recovery=review)
+        assert ex.capture(db, b) == before
+        assert not db.execute("SELECT 1 FROM roth_execution.recoveries").fetchone()
+        p, e, stamp = following(first, evidence, D("2.10"))
+        assert dispatch.begin(db, b, p, e, stamp) == ()
         assert dispatch.step(db, b, p, peer.adapter, lambda: e, lambda: stamp) == "confirmed"
         assert len(peer.calls) == count
-        assert ex.previous(db, b).capital == D("10501.00")
+        assert ex.previous(db, b).capital == D("10500.00")
         archive = ex.capture(db, b)
+        # An obsolete adjustment on an earlier stage, even with a new outer digest.
+        altered = json.loads(archive)
+        altered["history"]["history"][0]["recovery"] = review.model_dump(mode="json")
+        invalid = canonical_json(altered)
+        with pytest.raises(ValueError):
+            execution_recovery.inspect(invalid, sha256(invalid).hexdigest())
+        # The latest opening is clean. An older, structurally valid adjustment still blocks it.
+        old = altered["history"]["history"][0]
+        assert journal.Stage.model_validate_json(canonical_json(old)).recovery == review
+        db.execute("""UPDATE roth_execution.history SET event=%s::jsonb
+                      WHERE sequence=(SELECT min(sequence) FROM roth_execution.history)""", (json.dumps(old),))
+        with pytest.raises(ValueError):
+            ex.previous(db, b)
     with psycopg.connect(disposable_databases(), autocommit=True) as fresh:
         ex.initialize(fresh, b)
+        with pytest.raises(ValueError):
+            ex.restore(fresh, b, invalid, sha256(invalid).hexdigest())
+        assert not fresh.execute("SELECT 1 FROM roth_execution.history").fetchone()
         assert ex.restore(fresh, b, archive, sha256(archive).hexdigest())["held"]
         assert ex.capture(fresh, b) == archive
+
+
+def test_reject_preexisting_compound_adjustment_before_io_but_allow_stops(disposable_databases):
+    b, p, e = formation()
+    peer = wire.Fixture()
+    with psycopg.connect(disposable_databases(), autocommit=True) as db:
+        ex.initialize(db, b)
+        assert dispatch.begin(db, b, p, e, wire.NOW)
+        # Only the side table survived, while all request identities are still valid.
+        db.execute("""INSERT INTO roth_execution.recoveries VALUES (%s,%s,%s,'{}')""",
+                   ("f"*64, b.account, p.opening))
+        with pytest.raises(ValueError):
+            ex.capture(db, b)
+        with pytest.raises(ValueError):
+            dispatch.step(db, b, p, peer.adapter, lambda: pytest.fail("reader"), lambda: wire.NOW)
+        assert not peer.calls and ex.halted(db, b) == "stage_integrity"
+        ex.halt(db, b)
+        assert ex.halted(db, b) == "stage_integrity"
+        assert db.execute("SELECT count(*) FROM roth_execution.history").fetchone() == (1,)
