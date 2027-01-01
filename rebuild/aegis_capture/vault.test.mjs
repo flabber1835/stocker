@@ -7,7 +7,7 @@ import test from "node:test"
 import { wire } from "./synthetic.mjs"
 import { decode, hash } from "../aegis_roth/pipe.mjs"
 import { seal } from "./vault.mjs"
-import { verifyWitness } from "./witness.mjs"
+import { verifySpinWitness, verifyWitness } from "./witness.mjs"
 
 const selected = { close: "2026-12-30", lineage: "e".repeat(64), shared_sha256: "a".repeat(64) }
 const claim = "b".repeat(32)
@@ -135,6 +135,8 @@ test("corrupted writes cannot report success or seal a damaged payload, and cann
 
 const rate = conflict + "ESLT:cash_dividends:2026-12-21:changed:rate"
 const one = "R548.ONE.63.60", two = "R548.TWO.63.60"
+const spin = "R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000"
+const completion = "R554|MATCH|FYMY11DDDDM|FYAY11DDDDM|001000000000"
 const zero = "0".repeat(64)
 
 function witness(t, result = two, data = wire(rate), prior = selected) {
@@ -153,8 +155,8 @@ function witness(t, result = two, data = wire(rate), prior = selected) {
   return { custody, record, response: json(record) }
 }
 
-function refuse(response, custody) {
-  assert.throws(() => verifyWitness(response, custody), { message: "Invalid held witness" })
+function refuse(response, custody, verifier = verifyWitness) {
+  assert.throws(() => verifier(response, custody), { message: "Invalid held witness" })
 }
 
 test("verify canonical single and paired held witnesses against the original capture", t => {
@@ -167,14 +169,40 @@ test("verify canonical single and paired held witnesses against the original cap
     proof.fill(0)
     assert.deepEqual(response, json(record))
     refuse(response, { ...custody, result: result === one ? two : one })
+    refuse(response, custody, verifySpinWitness)
   }
 })
 
-test("witness refuses alternate encodings, extra fields, authority, mismatched pins and stale results", t => {
-  const { response, custody, record } = witness(t)
-  const reject = body => refuse(body, custody)
+test("spin evidence requires the exact independently supplied MATCH and belongs only to its verifier", t => {
+  for (const result of [spin, completion]) {
+    const { response, custody, record } = witness(t, result)
+    const proof = verifySpinWitness(response, custody)
+    assert.ok(Buffer.isBuffer(proof) && proof.length <= 1024)
+    assert.deepEqual(proof, response)
+    proof.fill(0)
+    assert.deepEqual(response, json(record))
+    refuse(response, custody)
+    refuse(response, { ...custody, result: result === spin ? completion : spin }, verifySpinWitness)
+  }
+})
+
+test("even matching guest and prior reports cannot turn an invalid or incomplete spin into evidence", t => {
+  const { custody, record } = witness(t, spin)
+  for (const result of ["C554.24", spin.replace("MATCH", "HELD"), spin.replace("MATCH", "STEP28"),
+    spin.replace("001000000000", "000100000000"), spin.replace("FYWY", "FYVY"),
+    spin.replace("FYAY", "FYWY"), spin.replace("11DDDDM", "11DDDDN"),
+    spin.replace("FYWY", "FYMM").replace("001000000000", "001100000000"),
+    spin + "\n", spin + "\0", spin.replace("F", "\u0146"), [spin], null]) {
+    refuse(json({ ...record, result }), { ...custody, result }, verifySpinWitness)
+  }
+})
+
+function rejectChanges(t, success, verifier) {
+  const { response, custody, record } = witness(t, success)
+  const reject = body => refuse(body, custody, verifier)
   const text = response.toString()
   for (const data of [text, Buffer.from(text + "\n"), Buffer.from(text.replace("63", "63.0")),
+    Buffer.from(text.replace(success, "\\u0052" + success.slice(1))),
     Buffer.from('{"admitted":true,' + text.slice(1)), Buffer.from('{"private":"sensitive",'),
     json(Object.fromEntries(Object.entries(record).reverse())), json(null), Buffer.alloc(1025)]) reject(data)
   for (const patch of [{ extra: "secret" }, { held: 1 }, { admitted: true }, { trading: true },
@@ -189,13 +217,13 @@ test("witness refuses alternate encodings, extra fields, authority, mismatched p
     }
   }
   for (const result of ["R548.TWO.64.60", "C548.24.41.00", [two], two + "\n"]) {
-    refuse(json({ ...record, result }), { ...custody, result })
+    refuse(json({ ...record, result }), { ...custody, result }, verifier)
   }
-})
+}
 
-test("witness verifies wire, receipt bytes, claim and selected generation independently", t => {
-  const { response, custody } = witness(t)
-  const reject = patch => refuse(response, { ...custody, ...patch })
+function rejectCustodyChanges(t, success, verifier) {
+  const { response, custody } = witness(t, success)
+  const reject = patch => refuse(response, { ...custody, ...patch }, verifier)
   reject({ receiptSha256: hash(response) })
   reject({ claim: "d".repeat(32) })
   reject({ wire: wire(rate, { context: { other: true } }) })
@@ -212,10 +240,17 @@ test("witness verifies wire, receipt bytes, claim and selected generation indepe
   const receipt = json({ ...original, sha256: hash(damaged) })
   reject({ wire: damaged, receipt, receiptSha256: hash(receipt) })
   for (const example of [
-    witness(t, one, wire(conflict + row)), witness(t, two, wire("Q533.CLEAR.OK")),
-    witness(t, two, wire(rate), { ...selected, lineage: zero }),
-    witness(t, two, wire(rate), { ...selected, shared_sha256: zero }),
-    witness(t, one, wire(rate, { day: { digest: zero }, context: { observation: zero } })),
-    witness(t, one, wire(rate, { day: { receipt_sha256: zero }, context: { receipt: zero } }))
-  ]) refuse(example.response, example.custody)
-})
+    witness(t, success, wire(conflict + row)), witness(t, success, wire("Q533.CLEAR.OK")),
+    witness(t, success, wire(rate), { ...selected, lineage: zero }),
+    witness(t, success, wire(rate), { ...selected, shared_sha256: zero }),
+    witness(t, success, wire(rate, { day: { digest: zero }, context: { observation: zero } })),
+    witness(t, success, wire(rate, { day: { receipt_sha256: zero }, context: { receipt: zero } }))
+  ]) refuse(example.response, example.custody, verifier)
+}
+
+for (const [name, result, verifier] of [["rate", two, verifyWitness], ["spin", spin, verifySpinWitness]]) {
+  test(name + " witness refuses alternate encodings, extra fields, authority, mismatched pins and stale results",
+    t => rejectChanges(t, result, verifier))
+  test(name + " witness verifies wire, receipt bytes, claim and selected generation independently",
+    t => rejectCustodyChanges(t, result, verifier))
+}

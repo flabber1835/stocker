@@ -72,12 +72,11 @@ class Review:
     changes: str
     proof: "Proof | None"
 
-    def status(self, status):
+    def _validate(self, status):
         for code in self.old, self.new:
             require(re.fullmatch(r"(?:[MNEOFVWA][MNEOY]){2}[MNEO1]{2}[MNEOD]{5}", code))
         require(re.fullmatch("[01]{12}", self.changes) and "1" in self.changes
-                and re.fullmatch("HELD|MATCH|STEP2[0-9]", status)
-                and (self.proof is None) == (status == "HELD"))
+                and re.fullmatch("HELD|MATCH|STEP2[0-9]", status))
         if status != "HELD":
             require(re.fullmatch("F[YEMN][WAEMN][YEMN]11DDDD[MND]", self.old)
                     and (self.old[2] in "AW" or self.old[3] == "Y")
@@ -85,6 +84,18 @@ class Review:
                     and self.old[4:] == self.new[4:]
                     and self.changes == "".join("1" if a != b else "0"
                                                 for a, b in zip(self.old, self.new, strict=True)) + "0")
+
+    @staticmethod
+    def check_match(text):
+        """Validate the expected wire shape only. Never derive a proof from it."""
+        require(type(text) is str and 0 < len(text) <= 128 and text.isascii())
+        tag, status, old, new, changes = text.split("|")
+        require((tag, status) == ("R554", "MATCH"))
+        Review(old, new, changes, None)._validate(status)
+
+    def status(self, status):
+        require((self.proof is None) == (status == "HELD"))
+        self._validate(status)
         result = f"R554|{status}|{self.old}|{self.new}|{self.changes}".encode("ascii")
         require(len(result) <= 128)
         return result

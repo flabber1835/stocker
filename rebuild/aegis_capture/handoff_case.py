@@ -22,6 +22,7 @@ sys.addaudithook(portable._offline)
 def exercise(run, actual):
     """Use the trial's simulated market and independent store through the real guest pipe."""
     receive = run.__globals__["receive"]
+    spin = actual in ("spin", "spin-witness")
     with TemporaryDirectory() as temp, pytest.MonkeyPatch.context() as patch:
         root = Path(temp)
         cases = []
@@ -43,7 +44,7 @@ def exercise(run, actual):
                 if actual == "notices":
                     from test_roth_announcements import install_notice
                     install_notice(trial, patch)
-                elif actual == "spin":
+                elif spin:
                     from test_roth_spin import install_spin
                     install_spin(trial, patch)
                 cases.append(trial)
@@ -58,15 +59,17 @@ def exercise(run, actual):
             assert "aegis_capture" not in sys.modules and not (root / "shared").exists()
             raise SystemExit(3) from None
         case, = cases
-        if actual in ("notices", "spin"):
+        if actual == "notices" or spin:
             assert case.stages == (["strict", "build", "strict", "build", "restore"]
-                                   if actual == "spin" else ["strict", "build"])
+                                   if spin else ["strict", "build"])
             assert Path(sys.modules["aegis_capture.notices"].__file__) == root / "reviewed/aegis_capture/notices.py"
         else:
             assert case.stages == ["strict", "build", "dual", "restore", "dual"]
             assert "aegis_capture.notices" not in sys.modules
-        if actual == "spin":
+        if spin:
             assert Path(sys.modules["aegis_capture.spin"].__file__) == root / "reviewed/aegis_capture/spin.py"
+            assert len(case.audits) == 2 and case.audits[0] == case.audits[1]
+            assert [row["rule"] for row in case.audits[0]] == ["unowned-rate", "spin-identity"]
         else:
             assert "aegis_capture.spin" not in sys.modules
         assert all(not path.exists() for path in case.scratch)

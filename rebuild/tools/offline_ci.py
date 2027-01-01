@@ -119,6 +119,7 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_roth_reviewed",
     "tests.test_roth_reviewed_restore",
     "tests.test_roth_spin",
+    "tests.test_roth_spin_witness",
     "tests.test_roth_pipe",
     "tests.test_roth_bells",
     "tests.test_roth_corona",

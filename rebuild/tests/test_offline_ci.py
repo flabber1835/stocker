@@ -111,6 +111,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_roth_reviewed::test_preserve",
     "tests.test_roth_reviewed_restore::test_preserve",
     "tests.test_roth_spin::test_preserve",
+    "tests.test_roth_spin_witness::test_preserve",
     "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history",
     "tests.test_aegis_archive_days::test_day[True]",
     "tests.test_aegis_preserve_epoch::test_preserve",
