@@ -70,6 +70,26 @@ function Read-FundingHistory($Ctx) {
     return $seen
 }
 
+function Assert-FundingTargets($Verified,$Selected) {
+    # Windows PowerShell 5.1 reads ordinary JSON fractions as Decimal.
+    foreach ($number in $Verified,$Selected) {
+        Assert-AegisTransport (($number -is [int] -or $number -is [decimal] -or $number -is [double]) -and
+            $number -ge 0 -and $number -le 1)
+    }
+    # Python can write 1.0 for the same number that JSON.stringify renders as 1.
+    Assert-AegisTransport ([double]$Verified -eq [double]$Selected)
+    if ($Verified -isnot [decimal] -and $Selected -isnot [decimal]) { return }
+    # An exponent can decode as Double. Check its round-trip form as well:
+    # distinct decimal fractions can collapse to one Double.
+    $culture=[cultureinfo]::InvariantCulture
+    $pair=foreach ($number in $Verified,$Selected) {
+        if ($number -is [double]) {
+            [decimal]::Parse($number.ToString('R',$culture),[Globalization.NumberStyles]::Float,$culture)
+        } else { [decimal]$number }
+    }
+    Assert-AegisTransport ($pair[0] -eq $pair[1])
+}
+
 function Assert-FundingMarket($Ctx,$Seed,$Proof) {
     $dir=$Ctx.dir
     $key=$Proof.shared_sha256
@@ -109,11 +129,7 @@ function Assert-FundingMarket($Ctx,$Seed,$Proof) {
     Assert-AegisTransport ($verified.status -ceq 'verified' -and $verified.close -ceq $cp.close -and
         $verified.shared_sha256 -ceq $key -and $verified.lineage -ceq $Proof.lineage -and
         $verified.recovery_hold -and !$verified.trading_enabled -and $verified.books -eq 63 -and $verified.voters -eq 60)
-    # Python can write 1.0 for the same number that JSON.stringify renders as 1.
-    foreach ($number in $verified.target,$result.target) {
-        Assert-AegisTransport (($number -is [int] -or $number -is [double]) -and $number -ge 0 -and $number -le 1)
-    }
-    Assert-AegisTransport ([double]$verified.target -eq [double]$result.target)
+    Assert-FundingTargets $verified.target $result.target
     foreach ($field in $fields) {
         if ($field -cne 'target') { Assert-AegisTransport ($verified.$field.Equals($result.$field)) }
     }
