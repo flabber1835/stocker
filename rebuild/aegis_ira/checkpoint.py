@@ -2,7 +2,7 @@
 from hashlib import sha256
 from typing import Protocol
 
-from . import execution as ex, vault
+from . import execution as ex, execution_recovery, vault
 from .guard_journal import _require
 
 
@@ -46,12 +46,12 @@ def _blank(target, binding):
         """).fetchone())
 
 
-def _cold(target, binding, market, anchor, data):
-    result = vault.recover(target, binding, market, anchor, data)
+def _verified_target(target, binding, anchor):
+    # Storage callbacks can outlive the initial cold readback. Verify again under the gate lock.
     with ex._locked(target, binding, fixture=True, readonly=True) as ledger:
         _require(ledger.execute("SELECT account,digest FROM roth_execution.fence").fetchall()
                  == [(binding.account, anchor.tip.journal)])
-    return result
+        _require(sha256(execution_recovery._capture(ledger, binding)).hexdigest() == anchor.tip.journal)
 
 
 def recover(target, binding: ex.Binding, market: vault.Market, *, objects: Objects,
@@ -61,9 +61,11 @@ def recover(target, binding: ex.Binding, market: vault.Market, *, objects: Objec
     anchor = _latest(objects, pins, expected)
     _require(anchor is not None)
     data = _read(objects, anchor)
-    result = _cold(target, binding, market, anchor, data)
+    result = vault.recover(target, binding, market, anchor, data)
+    _verified_target(target, binding, anchor)
     _require(_read(objects, anchor) == data)
     _latest(objects, pins, anchor)
+    _verified_target(target, binding, anchor)
     return result
 
 
@@ -77,10 +79,11 @@ def _publish(source, target, binding, market, objects, pins, expected):
         objects.put_if_absent(anchor.digest, data)
     stored = _read(objects, anchor)
     _require(stored == data)
-    _cold(target, binding, market, anchor, stored)
+    vault.recover(target, binding, market, anchor, stored)
     # Evidence may change during replay, including a manual hold or an additional fill.
     _require(sha256(ex.capture(source, binding)).hexdigest() == anchor.tip.journal)
     _latest(objects, pins, prior)
+    _verified_target(target, binding, anchor)
     if prior != anchor:
         _require(pins.compare_and_swap(prior, anchor) is True)
     # Never undo a swap, even when a competing writer or lost acknowledgment makes it ambiguous.
@@ -88,6 +91,7 @@ def _publish(source, target, binding, market, objects, pins, expected):
     if prior is not None:
         _require(_read(objects, prior) == previous[1])
     _latest(objects, pins, anchor)
+    _verified_target(target, binding, anchor)
     _require(sha256(ex.capture(source, binding)).hexdigest() == anchor.tip.journal)
     return anchor
 
