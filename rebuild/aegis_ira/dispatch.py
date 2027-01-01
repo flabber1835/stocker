@@ -39,7 +39,8 @@ def _permitted(binding, plan, earliest, now, value):
 
 
 def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, now: datetime,
-          *, recovery: journal.Recovery | None = None, eligible: Permission | None = None):
+          *, recovery: journal.Recovery | None = None, eligible: Permission | None = None,
+          checkpoint_source=None):
     """Commit UNKNOWN identities separately from sending. Never reissue a committed claim."""
     with ex._writer(db, binding) as owned, ex._locked(db, binding, fixture=True, sending=True) as ledger:
         _require(owned)
@@ -71,7 +72,7 @@ def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, n
                     or guard.evaluate(plan, evidence, now).stage != "buy"):
                 ex._stop(ledger, "proceeds_review")
                 return None
-        return ex._claim(ledger, binding, plan, evidence, now, recovery)
+        return ex._claim(ledger, binding, plan, evidence, now, recovery, checkpoint_source=checkpoint_source)
 
 
 def _current(ledger, binding, plan):
@@ -82,7 +83,11 @@ def _current(ledger, binding, plan):
     """).fetchone()
     event = journal.Stage.model_validate_json(raw)
     _require(event.plan == plan and event.issued == issued)
-    side = guard.evaluate(plan, event.evidence, event.issued).stage
+    if event.quiet is not None:
+        _require(ex._previous(ledger, binding) == plan and binding.compound and not commands)
+        side = "idle"
+    else:
+        side = guard.evaluate(plan, event.evidence, event.issued).stage
     _require(side in ("buy", "sell", "idle"))
     group = tuple(c for c in commands if c.request in event.requests)
     _require(tuple(c.request for c in group) == event.requests

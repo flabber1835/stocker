@@ -1,10 +1,12 @@
 #requires -Version 5.1
 # No Windows scheduler, credentials, service, filesystem state or outbound calls.
+param([switch]$Rate)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\..\aegis_backup\smb.ps1"
 . "$PSScriptRoot\..\aegis_backup\rehearsal_task.ps1"
 . "$PSScriptRoot\task.ps1"
+if ($Rate) { . "$PSScriptRoot\rate_task.ps1" }
 
 function Expect-Capture([bool]$Condition) {
     if (!$Condition) { throw "Capture assertion failed at line $($MyInvocation.ScriptLineNumber)" }
@@ -14,6 +16,13 @@ function Reject-Capture([scriptblock]$Body) {
     throw "Unexpected acceptance at line $($MyInvocation.ScriptLineNumber)"
 }
 $clock533=[datetimeoffset]::Parse('2026-12-31T22:35:00Z').ToUnixTimeMilliseconds()
+$expectedName='Aegis 5.33 Roth Capture'
+$expectedRelease='533'
+if ($Rate) {
+    $clock533=[datetimeoffset]::Parse('2027-01-01T00:35:00Z').ToUnixTimeMilliseconds()
+    $expectedName='Aegis 5.40 Roth Rate Review'
+    $expectedRelease='540'
+}
 function Get-RothCaptureClock { return $clock533 }
 function Get-LocalUser { return @{SID=@{Value=$sample533.sid}} }
 function Assert-AegisServiceUser($User,$Sid) { Expect-Capture ($Sid -ceq $sample533.sid -and $User.SID.Value -ceq $Sid) }
@@ -34,11 +43,11 @@ $machine533 | Add-Member ScriptMethod NewTask {
 }
 $definition533=New-RothCaptureDefinition $machine533 $sample533
 Assert-RothCaptureDefinition $definition533 $sample533 $false
-Expect-Capture ((Get-RothCaptureTaskName) -ceq 'Aegis 5.33 Roth Capture' -and
-    (Get-RothCaptureProgram) -ceq 'C:\ProgramData\AegisMaxRoth533' -and
-    (Get-RothCapturePrivateRoot) -ceq 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth533')
+Expect-Capture ((Get-RothCaptureTaskName) -ceq $expectedName -and
+    (Get-RothCaptureProgram) -ceq "C:\ProgramData\AegisMaxRoth$expectedRelease" -and
+    (Get-RothCapturePrivateRoot) -ceq "C:\Users\AegisSvc\AppData\Local\AegisMaxRoth$expectedRelease")
 Expect-Capture ($definition533.Settings.ExecutionTimeLimit -ceq 'PT22M' -and $definition533.Actions.Entry.Arguments -ceq
-    ('-NoLogo -NonInteractive -NoProfile -File "C:\ProgramData\AegisMaxRoth533\worker.ps1" -CapturePin '+$sample533.pin))
+    ('-NoLogo -NonInteractive -NoProfile -File "C:\ProgramData\AegisMaxRoth'+$expectedRelease+'\worker.ps1" -CapturePin '+$sample533.pin))
 foreach ($change533 in @(
     { $definition533.Triggers.Count=1 },{ $definition533.Settings.ExecutionTimeLimit='PT0S' },
     { $definition533.Principal.UserId+='9' },{ $definition533.Principal.LogonType=2 },
@@ -46,7 +55,7 @@ foreach ($change533 in @(
     { $definition533.Settings.MultipleInstances=1 },{ $definition533.Actions.Count++ },
     { $definition533.Settings.RestartCount=1 },{ $definition533.Settings.Enabled=$true },
     { $definition533.Actions.Entry.Arguments+=' opening' },{ $definition533.Actions.Entry.Path='other' },
-    { $definition533.Actions.Entry.Arguments=$definition533.Actions.Entry.Arguments.Replace('Roth533','Roth526') },
+    { $definition533.Actions.Entry.Arguments=$definition533.Actions.Entry.Arguments.Replace("Roth$expectedRelease",'Roth526') },
     { $definition533.Actions.Entry.WorkingDirectory+='x' },{ $definition533.RegistrationInfo.Description+='x' }
 )) {
     $definition533=New-RothCaptureDefinition $machine533 $sample533
@@ -56,6 +65,7 @@ foreach ($change533 in @(
 
 function New-TestWriter($Role) {
     $last=[datetimeoffset]::Parse('2026-12-31T22:20:00Z').LocalDateTime
+    if ($Rate) { $last=$last.AddHours(2) }
     $writer=[pscustomobject]@{Enabled=$true;State=3;LastTaskResult=55386;LastRunTime=$last;Instances=0
         NextRunTime=$last.AddHours(2)}
     if ($Role -ceq 'Backup') {
@@ -121,6 +131,12 @@ function Test-CaptureSlot {
     $clock533=[datetimeoffset]::Parse('2027-01-01T04:34:59.999Z').ToUnixTimeMilliseconds()
     $check=$sample533.Clone()
     Assert-RothCaptureSlot 'fixture' $check
+    if ($Rate) {
+        Expect-Capture ($check.latest -gt 1798778100000L)
+        $clock533=$check.latest
+        Reject-Capture { Assert-RothCaptureSlot 'fixture' }
+        return
+    }
     Expect-Capture ($check.latest -eq 1798778100000L)
     $clock533++
     Reject-Capture { Assert-RothCaptureSlot 'fixture' }
@@ -140,16 +156,17 @@ function Test-CaptureTask($Fault) {
         if ($Fault -eq 'old' -or ($Fault -eq 'lateOld' -and $tracker.item -and $tracker.item.Enabled)) {
             [pscustomobject]@{Name='Aegis 5.32 Roth Capture'}
         }
-        if ($Fault -eq 'collision') { return @{Name='Aegis 5.33 Roth Capture'} }
+        if ($Fault -eq 'collision') { return @{Name=$expectedName} }
+        if ($Fault -eq 'old533') { return @{Name='Aegis 5.33 Roth Capture'} }
         [pscustomobject]@{Name='Aegis 5.29 Roth Directory'}
         if ($tracker.item) { return $tracker.item }
     }
     $folder | Add-Member ScriptMethod GetTask {
-        Expect-Capture ($args[0] -ceq 'Aegis 5.33 Roth Capture')
+        Expect-Capture ($args[0] -ceq $expectedName)
         return $tracker.item
     }
     $folder | Add-Member ScriptMethod RegisterTaskDefinition {
-        Expect-Capture ($args[0] -ceq 'Aegis 5.33 Roth Capture' -and $args[2] -eq 50 -and
+        Expect-Capture ($args[0] -ceq $expectedName -and $args[2] -eq 50 -and
             $args[3] -ceq "$env:COMPUTERNAME\AegisSvc" -and $args[4] -ceq 'synthetic' -and
             $args[5] -eq 1 -and $args[6] -ceq 'D:P(A;;GA;;;SY)(A;;GA;;;BA)')
         $item=[pscustomobject]@{Name=$args[0];Path='\'+$args[0];Definition=$args[1];LastTaskResult=267011
@@ -165,19 +182,19 @@ function Test-CaptureTask($Fault) {
             if ($Fault -eq 'lost') { throw 'No response' }
             $this.LastRunTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock533).LocalDateTime
             if ($Fault -eq 'stale') { $this.LastRunTime=$this.LastRunTime.AddSeconds(-10) }
-            $this.LastTaskResult=if ($Fault -eq 'failed') { 533 } elseif ($Fault -eq 'ambiguous') { 267011 } else { 0 }
+            $this.LastTaskResult=if ($Fault -eq 'failed') { [int]$expectedRelease } elseif ($Fault -eq 'ambiguous') { 267011 } else { 0 }
         }
         $tracker.registered++
         $tracker.item=$item
     }
     $folder | Add-Member ScriptMethod DeleteTask {
-        Expect-Capture (!$tracker.item.Enabled -and $args[0] -ceq 'Aegis 5.33 Roth Capture' -and $args[1] -eq 0)
+        Expect-Capture (!$tracker.item.Enabled -and $args[0] -ceq $expectedName -and $args[1] -eq 0)
         $tracker.removed++
         $tracker.item=$null
     }
     $cred=[pscustomobject]@{UserName="$env:COMPUTERNAME\AegisSvc";Password='synthetic'}
     $cred | Add-Member ScriptMethod GetNetworkCredential { return $this }
-    if ($Fault -in 'old','collision','principal','password','pin','writer') {
+    if ($Fault -in 'old','old533','collision','principal','password','pin','writer') {
         if ($Fault -eq 'principal') { $cred.UserName='other' }
         if ($Fault -eq 'password') { $cred.Password='' }
         if ($Fault -eq 'pin') { $check.pin+='x' }
@@ -223,4 +240,5 @@ foreach ($fault533 in '','collision','old','principal','password','pin','writer'
          'lost','stale','failed','ambiguous','replacement','rerun','result') {
     Test-CaptureTask $fault533
 }
-Write-Output 'Held capture task synthetic guards passed.'
+if ($Rate) { Test-CaptureTask 'old533' }
+Write-Output "Held $expectedRelease task synthetic guards passed."

@@ -3,6 +3,7 @@
 function Get-RothCaptureTaskName { return 'Aegis 5.33 Roth Capture' }
 function Get-RothCaptureProgram { return 'C:\ProgramData\AegisMaxRoth533' }
 function Get-RothCapturePrivateRoot { return 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth533' }
+function Get-RothCaptureFailure { return 533 }
 
 function Get-RothCaptureArguments($Check) {
     Assert-AegisTransport ($Check.build -is [string] -and $Check.build -cmatch '\A[a-f0-9]{40}\z' -and
@@ -93,14 +94,23 @@ function Get-RothCaptureClock {
 }
 
 function Assert-RothCaptureSlot($Folder,$Check=$null,[switch]$Completed) {
+    Assert-RothWriterWindow $Folder $Check -Completed:$Completed
+}
+
+function Assert-RothWriterWindow($Folder,$Check,[switch]$Completed,[switch]$Rate) {
     $user=Get-LocalUser -Name AegisSvc
     $sid=if ($Check) { $Check.sid } else { $user.SID.Value }
     Assert-AegisServiceUser $user $sid
     Assert-AegisTransport ((Get-RothSupportZone) -ceq 'Pacific Standard Time')
     $build='698a09879769dff2d45e26c62bd887c09c031582'
-    $retry=[datetimeoffset]::Parse('2026-12-31T22:20:00Z').ToUnixTimeMilliseconds()
-    $midnight=[datetimeoffset]::Parse('2027-01-01T05:00:00Z').ToUnixTimeMilliseconds()
-    $deadline=$midnight
+    if ($Rate) {
+        # A later offline comparison, independent of the collection's midnight cutoff.
+        $retry=[datetimeoffset]::Parse('2027-01-01T00:20:00Z').ToUnixTimeMilliseconds()
+        $deadline=[long]::MaxValue
+    } else {
+        $retry=[datetimeoffset]::Parse('2026-12-31T22:20:00Z').ToUnixTimeMilliseconds()
+        $deadline=[datetimeoffset]::Parse('2027-01-01T05:00:00Z').ToUnixTimeMilliseconds()
+    }
     $anchor=@()
     foreach ($role in 'Market','Backup') {
         $job=Get-RothSupportJob $Folder $role $sid $build $true
@@ -166,7 +176,7 @@ function Start-RothCaptureJob($Folder,$Check) {
         $when=[datetimeoffset]::new($Check.stamp.ToUniversalTime()).ToUnixTimeMilliseconds()
         Assert-AegisTransport ($job.State -eq 3 -and !$job.GetInstances(0).Count -and
             $Check.stamp -gt $prior -and $when -ge $Check.started-2000 -and $when -le (Get-RothCaptureClock) -and
-            $job.LastTaskResult -in 0,533) # Only the two known worker exits.
+            $job.LastTaskResult -in 0,(Get-RothCaptureFailure)) # Only the two known worker exits.
         $Check.retireTime=$Check.stamp
         $Check.retireResult=$job.LastTaskResult
         Assert-AegisTransport ($job.LastTaskResult -eq 0)

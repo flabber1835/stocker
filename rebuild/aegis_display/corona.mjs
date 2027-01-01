@@ -201,10 +201,14 @@ function backdrop(seed) {
   return { base: b.canvas, stars }
 }
 
-// The only inputs are the history, a fixed angle-to-sample lookup and
-// elapsed animation time. All random values are seeded and generated once.
+// With no current portrait the Roth display uses a decorative gold ring.
+// No dates, stress scores or warning counts are synthesized for it.
 export function createCorona(canvas, rows, slot) {
-  const { heat, color, trend, consensus, warnings } = sensorField(rows)
+  const { heat, color, trend, consensus, warnings } = rows === null ? {
+    heat: new Float32Array(LANES).fill(0.44), color: [237, 147, 51],
+    trend: 0, consensus: [0], warnings: [0]
+  } : sensorField(rows)
+  if (rows === null) slot = () => 0
   const flareStrength = 1 + 0.45 * trend
   const flareLength = 1 + 0.25 * trend
   const heart = consensus.at(-1)

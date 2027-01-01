@@ -116,15 +116,19 @@ export async function* chunks(data) {
 
 // The worker owns its WSL child, enforces the same timeout, and signals
 // completion only after the full verified input and a clean output EOF.
-async function streamRun({ args, data, options, review }) {
+async function streamRun(job) {
   // Display imports this module with a restricted file list. Only the Market
   // worker can load the checkpoint writer or receive a local review path.
-  const retain = review && (await import("./retention.mjs")).retain
-  if (review) check(typeof retain === "function")
+  if (!job.review) return exchange(job)
+  const { retain } = await import("./retention.mjs")
+  return retain(receive => exchange(job, receive), job.review, decode, job.options.maxBuffer)
+}
+
+async function exchange({ args, data, options }, checkpoint) {
   const child = spawn(wsl, args, options)
   try {
     const receive = async () => {
-      if (review) return retain(child.stdout, review, decode, options.maxBuffer)
+      if (checkpoint) return checkpoint(child.stdout)
       const output = []
       let count = 0
       for await (const part of child.stdout) {

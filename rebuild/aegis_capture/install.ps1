@@ -1,9 +1,10 @@
 #requires -Version 5.1
 # Only dot-source from the owner launcher after its source manifest was verified.
-function New-RothCapturePackage($Check) {
+function New-RothCapturePackage($Check,[switch]$OriginalVault) {
     $payload=[ordered]@{HOLD=[Text.Encoding]::ASCII.GetBytes('HELD')}
     foreach ($leaf in 'worker.ps1','capture.mjs','vault.mjs','diagnose.py','difference.py','preserve.py','transport.ps1') {
         $path=if ($leaf -ceq 'transport.ps1') { "$PSScriptRoot\..\aegis_timing\worker.ps1" }
+            elseif ($OriginalVault -and $leaf -ceq 'vault.mjs') { "$PSScriptRoot\prior\vault.mjs" }
             else { Join-Path $PSScriptRoot $leaf }
         Assert-AegisRegular $path $false
         $length=[IO.FileInfo]::new($path).Length
@@ -28,7 +29,7 @@ function Publish-RothCapturePackage($Check,$Payload) {
     $parent=[IO.Path]::GetDirectoryName($target)
     Assert-AegisRegular $parent $true
     Assert-AegisTransport (!(Test-Path -LiteralPath $target -ErrorAction Stop))
-    $qualificationRoot=Join-Path $parent ('AegisMaxRoth533.stage-'+$Check.run)
+    $qualificationRoot=$target+'.stage-'+$Check.run
     New-AegisQualificationFolder $Check.sid
     foreach ($leaf in $Payload.Keys) { Write-AegisQualificationFile $leaf $Payload[$leaf] }
     Assert-RothFundingPackage $qualificationRoot $Payload $Check.sid

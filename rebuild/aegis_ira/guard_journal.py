@@ -15,9 +15,11 @@ from psycopg.errors import UniqueViolation
 from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
+from stocker_batch.postgres import canonical_json
 from stocker_batch.rc1_fractional_funding import HEADROOM_CENTS
 from stocker_batch.planning import closing_calendar
 
+from . import guard
 from .guard import Digest, Evidence, Money, Plan, Record, Shares, evaluate, fingerprint, fixed
 
 
@@ -60,6 +62,19 @@ class Recovery(Record):
     activities: Annotated[tuple[Activity, ...], Field(max_length=500)]
 
 
+class Quiet(Record):
+    """The two all-status sweeps were empty. Raw account responses stay private."""
+    prior: Digest
+    anchor: Digest
+    shared: Digest
+    inputs: Digest
+    issuers: Digest
+    first: tuple[datetime, datetime]
+    second: tuple[datetime, datetime]
+    received: datetime
+    binding: Digest
+
+
 class Stage(Record):
     kind: Literal["stage"] = "stage"
     plan: Plan
@@ -67,6 +82,7 @@ class Stage(Record):
     issued: datetime
     recovery: Recovery | None
     requests: tuple[Digest, ...]
+    quiet: Quiet | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Receipt(Record):
@@ -317,6 +333,82 @@ def _advance(db, plan, digest, evidence, side, recovery, now):
 def _append(db, account, event):
     db.execute("INSERT INTO roth_sim.history (account, event) VALUES (%s,%s)",
                (account, Jsonb(event.model_dump(mode="json"))))
+
+
+def _quiet_binding(event):
+    body = event.model_dump(mode="json", exclude={"quiet": {"binding"}})
+    return sha256(b"held-roth-quiet/1\0" + canonical_json(body)).hexdigest()
+
+
+def _quiet_stage(plan, evidence, issued, *, prior, anchor, shared, inputs, issuers, first, second, received):
+    proof = Quiet(prior=fingerprint(prior), anchor=anchor, shared=shared, inputs=inputs, issuers=issuers,
+                  first=first, second=second, received=received, binding="0" * 64)
+    stage = Stage(plan=plan, evidence=evidence, issued=issued, requests=(), recovery=None, quiet=proof)
+    bound = proof.model_copy(update={"binding": _quiet_binding(stage)})
+    event = stage.model_copy(update={"quiet": bound})
+    _verify_quiet(event, prior)
+    return event
+
+
+def _quiet_prior(plan, proof, prior):
+    prior = Plan.model_validate(prior)
+    _require(proof.prior == fingerprint(prior) and int(prior.lineage, 16) and prior.lineage != plan.lineage
+             and prior.account == plan.account and prior.opening == plan.close
+             and prior.exposure == plan.exposure and prior.reuse_posted == plan.reuse_posted
+             and prior.commitments == 0 and plan.power == prior.power + plan.cash - prior.cash)
+    # The previous plan determines the assets and purchase debits. For sales,
+    # _advance also requires exact proceeds, fees and positions from all receipts.
+    assets = {(line.asset, line.symbol): line for line in prior.lines if line.start > line.sell or line.buy}
+    _require(assets.keys() == {(line.asset, line.symbol) for line in plan.lines})
+    for line in plan.lines:
+        old = assets[line.asset, line.symbol]
+        retained = old.start - old.sell
+        _require(line.start > retained if old.buy else line.start == retained)
+    before_sales = prior.cash - sum(i.size for i in _intents(prior, proof.prior, "buy"))
+    _require(plan.cash > before_sales if any(line.sell for line in prior.lines) else plan.cash == before_sales)
+
+
+def _verify_quiet(event, prior=None):
+    """Validate an actual post-cutoff observation. No placement-window exceptions."""
+    event = Stage.model_validate(event)
+    p, e, q = event.plan, event.evidence, event.quiet
+    _require(q and not event.requests and event.recovery is None and not e.sales and e.market_open
+             and p.commitments == e.commitments == p.settled == e.settled == 0
+             and all(line.start > 0 and line.buy == line.sell == 0 for line in p.lines)
+             and all(int(value, 16) for value in (q.prior, q.anchor, q.shared, q.inputs, q.issuers))
+             and q.binding == _quiet_binding(event))
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 64
+            guard._preflight(p, e)
+            _, cutoff = guard.opening_window(p.close, p.opening)
+            close = closing_calendar(p.close).session_close(p.opening).to_pydatetime()
+            _require(all(guard._utc(t) for t in (e.observed, *q.first, *q.second, q.received, event.issued))
+                     and cutoff <= e.observed <= q.first[0] < q.first[1] <= q.second[0] < q.second[1]
+                     <= q.received <= event.issued < close
+                     and all(guard._utc(h.observed) and cutoff <= h.observed <= e.observed
+                             and event.issued - h.observed <= guard.EVIDENCE_AGE for h in e.inventory))
+            _require(guard._group(p, e, *guard._inventory(p, e, cutoff)) == "idle")
+            if prior is not None:
+                _quiet_prior(p, q, prior)
+    except guard._Hold:
+        raise ValueError("Held Roth rehearsal blocked") from None
+
+
+def _quiet(db, event):
+    """Append only an idle continuation in the caller's confirmation transaction."""
+    with localcontext() as ctx:
+        ctx.prec = 64
+        event = Stage.model_validate(event)
+        plan = event.plan
+        row = db.execute("""
+            SELECT body::text FROM roth_sim.openings WHERE account=%s ORDER BY opening DESC LIMIT 1
+        """, (plan.account,)).fetchone()
+        _require(row)
+        _verify_quiet(event, Plan.model_validate_json(row[0]))
+        _advance(db, plan, fingerprint(plan), event.evidence, "idle", None, event.issued)
+        _append(db, plan.account, event)
+        return ()
 
 
 def claim(db, plan: Plan, evidence: Evidence, now: datetime, *, recovery: Recovery | None = None) -> tuple[Intent, ...]:

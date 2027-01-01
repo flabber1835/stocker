@@ -83,7 +83,7 @@ function Assert-CoronaDirectory($Path,$Payload,$Sid,$Gate=$null) {
 }
 
 function Publish-CoronaDirectory($Root,$Name,$Payload,$Sid) {
-    Assert-AegisTransport ($Name -cin 'corona','corona-rollback','corona-59','corona-515','corona-519','corona-523')
+    Assert-AegisTransport ($Name -cin 'corona','corona-rollback','corona-59','corona-515','corona-519','corona-523','corona-539')
     $destination=Join-Path $Root $Name
     if (!(Test-Path -LiteralPath $destination)) {
         # Shared writers require a dynamically scoped destination.
@@ -115,15 +115,110 @@ function Get-CoronaJob($C,[bool]$Enabled) {
     return Get-RothSupportJob $C.folder Display $C.sid $C.build $Enabled
 }
 
+function Assert-CoronaSupportPins($Reviewed,$Manifest) {
+    # The 5.23 support release predates retention.mjs. Never select newer
+    # support dependencies implicitly from a checkout or the installed host.
+    $files=Get-RothSupportFiles
+    $expected='worker.ps1','display.mjs','service.mjs','store.mjs','pipe.mjs',
+        'guest.py','advance.py','collect.py','provider.py','network.mjs'
+    Assert-AegisTransport ($files.Count -eq $expected.Count)
+    foreach ($leaf in $expected) {
+        $dir=if ($leaf -ceq 'network.mjs') { 'aegis_watch' } else { 'aegis_roth' }
+        $relative="rebuild/$dir/$leaf"
+        Assert-AegisTransport ($leaf -cin $files.Keys -and $files[$leaf] -is [string] -and
+            $files[$leaf] -ceq [IO.Path]::GetFullPath((Join-Path $Reviewed $relative)))
+        $null=Read-CoronaBytes $Reviewed $Manifest $relative
+    }
+}
+
+function Assert-CoronaObservation($Row,$Boot) {
+    $now=[datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()
+    Assert-AegisTransport ($Row -isnot [array] -and $Row.version -is [int] -and $Row.version -eq 1 -and
+        $Row.boot -is [long] -and $Row.boot -eq $Boot -and $Row.boot -gt 0 -and
+        $Row.observed -is [long] -and $Row.observed -ge $Boot -and $Row.observed -le $now -and
+        $Row.observed -gt ($now-150000) -and $Row.nonce -is [string] -and $Row.nonce -cmatch '\A[a-f0-9]{32}\z' -and
+        $Row.close -is [string] -and $Row.close -cmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z')
+}
+
+function Read-CoronaHeldSample($C) {
+    # The administrator reads AegisSvc's files. Check the service SID, not the caller's.
+    $root='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55'
+    $type=[Security.Principal.SecurityIdentifier]
+    foreach ($path in $root,"$root\status.json","$root\monitor.json") {
+        $dir=$path -ceq $root
+        Assert-AegisRegular $path $dir
+        $acl=Get-Acl -LiteralPath $path
+        Assert-AegisTransport ($acl.GetOwner($type).Value -ceq $C.sid -and (!$dir -or $acl.AreAccessRulesProtected))
+        $access=$false
+        $read=[Security.AccessControl.FileSystemRights]::Read
+        foreach ($rule in $acl.GetAccessRules($true,$true,$type)) {
+            Assert-AegisTransport ($rule.AccessControlType -eq 'Allow' -and
+                $rule.IdentityReference.Value -cin $C.sid,'S-1-5-18','S-1-5-32-544')
+            if ($rule.IdentityReference.Value -ceq $C.sid -and
+                !($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
+                ($rule.FileSystemRights -band $read) -eq $read) { $access=$true }
+        }
+        Assert-AegisTransport $access
+    }
+    $status=Read-RothRetirementRecord "$root\status.json"
+    $monitor=Read-RothRetirementRecord "$root\monitor.json"
+    Assert-CoronaObservation $status $C.boot
+    Assert-CoronaObservation $monitor $C.boot
+    Assert-AegisTransport ($status.held -is [bool] -and $status.held -and $status.bound -is [bool] -and !$status.bound -and
+        $status.trading -is [bool] -and !$status.trading -and
+        $status.due -is [string] -and $status.due -cmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z' -and
+        $status.close -clt $status.due -and $monitor.blocked -is [bool] -and $monitor.blocked -and
+        $monitor.observed -eq $status.observed -and
+        $monitor.nonce -ceq $status.nonce -and $monitor.close -ceq $status.close)
+    foreach ($day in $status.close,$status.due) {
+        $parsed=[datetime]::ParseExact($day,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+        Assert-AegisTransport ($parsed -le [datetimeoffset]::FromUnixTimeMilliseconds($status.observed).UtcDateTime.Date)
+    }
+    return $status
+}
+
+function Confirm-CoronaHeldHost($C) {
+    # Only the 5.23 <-> 5.39 display may verify during a known overdue hold.
+    # Never use a failed Observe exit as a substitute for the two fresh records.
+    $pin='C:\ProgramData\AegisMaxRoth54\proof.json'
+    Assert-AegisRegular $pin $false
+    Assert-AegisTransport ($C['overdue'] -and (Get-RothSupportZone) -ceq 'Pacific Standard Time' -and
+        (Get-FileHash -LiteralPath $pin).Hash -ieq $C.proof -and $C.engineProof.sid -ceq $C.sid)
+    Assert-AegisServiceUser (Get-LocalUser -Name AegisSvc) $C.sid
+    $null=Assert-AegisRothEngine $C.folder $C.engineProof $true
+    $engine=Read-AegisRothServiceRecord $C.engineProof Engine
+    $boot=[datetimeoffset]::new([datetime]::new([long]$engine.boot,[DateTimeKind]::Utc)).ToUnixTimeMilliseconds()
+    $saved=Confirm-RothSupportBytes $C.root $C.sid $C.build
+    Assert-AegisTransport ($boot -eq $C.boot -and $saved.guid -is [string] -and $saved.guid -ceq $engine.guid -and
+        $saved.image -is [string] -and $saved.image -ceq $C.engineProof.image -and
+        $saved.engine -is [string] -and $saved.engine -ceq $C.engineProof.build -and
+        $saved.seed.shared_sha256 -is [string] -and $saved.seed.shared_sha256 -ceq $C.engineProof.shared_sha256)
+    foreach ($name in 'market.bin','checks.bin') {
+        $path=Join-Path $C.root $name
+        Assert-AegisRegular $path $false
+        Assert-AegisProbeAcl (Get-Acl -LiteralPath $path) $C.sid
+    }
+    $display=Get-CoronaJob $C $true
+    $observe=Get-RothSupportJob $C.folder Observe $C.sid $C.build $true
+    $status=Read-CoronaHeldSample $C
+    $at=[datetimeoffset]::FromUnixTimeMilliseconds($status.observed).UtcDateTime
+    $start=$observe.LastRunTime.ToUniversalTime()
+    Assert-AegisTransport ($status.nonce -ceq $C.heldSample.nonce -and $status.observed -eq $C.heldSample.observed -and
+        $status.close -ceq $C.heldSample.close -and $status.due -ceq $C.heldSample.due -and $status.close -cge $engine.close -and
+        $display.State -eq 4 -and $display.GetInstances(0).Count -eq 1 -and $observe.State -eq 3 -and
+        $observe.LastTaskResult -eq 55125 -and $start -gt [datetime]::UtcNow.AddSeconds(-150) -and
+        $start -le $at -and $at -le $start.AddSeconds(90))
+}
+
 function Confirm-CoronaHost($C,[bool]$New) {
-    # Use exactly the 5.5 verifier for both states, changing only its two source
-    # references for the previous release. No service or schedule operations.
+    # Preserve the full 5.5 verifier outside the explicit display-only overdue case.
     $coronaSources=Get-RothSupportFiles
     if (!$New) {
         foreach ($leaf in $C.package.old.Keys) { $coronaSources[$leaf]="$($C.reviewed)\original\$leaf" }
         function Get-RothSupportFiles { return $coronaSources }
     }
-    $null=Invoke-RothSetup Verify $C.build $C.proof
+    if ($New -and $C['overdue'] -and $C['heldSample']) { Confirm-CoronaHeldHost $C }
+    else { $null=Invoke-RothSetup Verify $C.build $C.proof }
     foreach ($roleName in $C.others.Keys) {
         $job=Get-RothSupportJob $C.folder $roleName $C.sid $C.build ($roleName -cne 'Drill')
         Assert-AegisTransport ($job.Xml -ceq $C.others[$roleName])
@@ -240,7 +335,7 @@ function Read-CoronaResponse($Origin,$Leaf,$Type) {
 
 function Confirm-CoronaPalace($C,$Page) {
     $name='Aegis Max'
-    if (!$C.previous) {
+    if (!$C.previous -or $C['overdue']) {
         $name="Caesar's Palace"
         $start=$Page.IndexOf('<head>',[StringComparison]::Ordinal)
         $end=$Page.IndexOf('</head>',[StringComparison]::Ordinal)
@@ -260,12 +355,52 @@ function Confirm-CoronaPalace($C,$Page) {
     Assert-AegisTransport ($expected.Equals($actual,[StringComparison]::Ordinal))
 }
 
+function Assert-CoronaHeldPage($C,$Page,$View,$Status) {
+    $state=if ($C.previous) { 'stale' } else { 'suspended' }
+    $embedded=[regex]::Matches($Page,'\)\((\{"version":515,[^\r\n]+), art, wire\)')
+    Assert-AegisTransport ($embedded.Count -eq 1 -and
+        $Page.Contains('<section class="cp-screen" data-state="'+$state+'" data-model="missing">') -and
+        ([regex]::Matches($Page,'<dt>Monitor</dt>')).Count -eq 1 -and
+        $Page.Contains('<div><dt>Monitor</dt><dd>Review required</dd></div>') -and
+        $Page.Contains('<div class="cp-grid" hidden></div>') -and $Page.Contains('<p class="rx-note">Market data overdue</p>'))
+    $initial=$embedded[0].Groups[1].Value | ConvertFrom-Json
+    foreach ($item in $initial,$View) {
+        Assert-AegisTransport ($item.version -is [int] -and $item.version -eq 515 -and $item.pending -is [bool] -and
+            $item.overdue -is [bool] -and $item.overdue -and $null -eq $item.model -and
+            $null -eq $item.result -and $null -eq $item.sessionDate -and $item.ttl -is [int] -and
+            $item.ttl -gt 0 -and $item.ttl -le 150000 -and $item.lines -is [array] -and $item.lines.Count -eq 18)
+        for ($index=0; $index -lt $item.lines.Count; $index++) {
+            $line=$item.lines[$index]
+            Assert-AegisTransport ($line -is [array] -and $line.Count -eq 2 -and $line[0] -is [string] -and
+                ($line[0] -ceq 'Monitor') -eq ($index -eq 15) -and
+                ($index -notin 2,3,4,15 -or $line[1] -is [string]))
+        }
+        Assert-AegisTransport ($item.lines[15][1] -ceq 'Review required' -and $item.lines[2][0] -ceq 'Market data' -and
+            $item.lines[2][1] -ceq 'Overdue' -and $item.lines[3][0] -ceq 'Verified close' -and
+            $item.lines[3][1] -ceq $Status.close -and $item.lines[4][0] -ceq 'Required close' -and
+            $item.lines[4][1] -ceq $Status.due)
+    }
+    Assert-AegisTransport ($initial.pending -eq $View.pending -and $initial.ttl -ge $View.ttl -and
+        ($initial.lines | ConvertTo-Json -Compress -Depth 4) -ceq ($View.lines | ConvertTo-Json -Compress -Depth 4))
+}
+
 function Confirm-CoronaPage($C,[bool]$New) {
+    $C.heldSample=$null
+    $held=$false
+    $path='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55\status.json'
+    if ($C['overdue']) {
+        $before=Read-RothRetirementRecord $path
+        Assert-CoronaObservation $before $C.boot
+        Assert-AegisTransport ($before.due -is [string])
+        if ($before.close -cne $before.due) { $before=Read-CoronaHeldSample $C }
+    }
     $page=Read-CoronaResponse $C.origin '/' 'text/html; charset=utf-8'
     Assert-AegisTransport ($page.Contains('data-corona="58"') -eq $New -and
         ($New -or ($page.Contains('Target exposure') -and $page.Contains('Trading disabled'))))
     if ($C['pricing']) {
-        $expected=if ($C['palace']) {
+        $expected=if ($C['overdue']) {
+            if ($C.previous) { '523' } else { '539' }
+        } elseif ($C['palace']) {
             if ($C.previous) { '519' } else { '523' }
         } elseif ($C['casino']) {
             if ($C.previous) { '515' } else { '519' }
@@ -281,20 +416,34 @@ function Confirm-CoronaPage($C,[bool]$New) {
                 $view=Read-CoronaResponse $C.origin '/' 'application/json' | ConvertFrom-Json
                 Assert-AegisTransport ($view.version -is [int] -and $view.version -eq 515 -and
                     $view.ttl -is [int] -and $view.ttl -gt 0 -and $view.ttl -le 150000 -and
-                    $view.overdue -is [bool] -and !$view.overdue -and $view.pending -is [bool])
+                    $view.overdue -is [bool] -and (!$view.overdue -or $C['overdue']) -and $view.pending -is [bool])
+                $held=$view.overdue
             } catch { throw 'Invalid held display refresh' }
         }
     } elseif ($New -and $C.ContainsKey('previous')) {
         Assert-AegisTransport ($page.Contains('data-reels="59"') -ne $C.previous)
     }
-    $status=Read-RothRetirementRecord 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55\status.json'
+    if ($held) {
+        $status=Read-CoronaHeldSample $C
+        Assert-CoronaHeldPage $C $page $view $status
+    } else {
+        $status=Read-RothRetirementRecord $path
+        Assert-AegisTransport ($status.close -ceq $status.due)
+    }
+    if ($C['overdue']) {
+        Assert-CoronaObservation $status $C.boot
+        Assert-AegisTransport ($status.due -is [string] -and $status.due -ceq $before.due -and
+            $status.close -ceq $before.close -and $status.observed -eq $before.observed -and
+            $status.nonce -ceq $before.nonce)
+    }
     $health=Read-CoronaResponse $C.origin '/health.json' 'application/json'
     $now=[datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()
     Assert-AegisTransport ($status.version -eq 1 -and $status.boot -eq $C.boot -and $status.observed -le $now -and
         $status.observed -gt ($now-150000) -and $status.nonce -cmatch '\A[a-f0-9]{32}\z' -and
         $status.held -is [bool] -and $status.held -and $status.trading -is [bool] -and !$status.trading -and
         $status.bound -is [bool] -and !$status.bound -and
-        $status.close -ceq $status.due -and $health -ceq ('{"version":1,"observed":'+$status.observed+',"nonce":"'+$status.nonce+'"}'))
+        $health -ceq ('{"version":1,"observed":'+$status.observed+',"nonce":"'+$status.nonce+'"}'))
+    if ($held) { $C.heldSample=$status }
 }
 
 function Wait-CoronaHealthy($C,$New) {
@@ -348,6 +497,10 @@ function Suspend-CoronaRetry($C,$New) {
 }
 
 function Get-CoronaLayout($C) {
+    if ($C['overdue']) {
+        Assert-AegisTransport ($C['pricing'] -eq $true -and $C['casino'] -eq $true -and $C['palace'] -eq $true)
+        return @{prior='5b87343a4140cf7bc4ba6017d6c7e222ab1556f5';save='corona-523';stage='corona-539'}
+    }
     if ($C['palace']) {
         Assert-AegisTransport ($C['pricing'] -eq $true -and $C['casino'] -eq $true)
         return @{prior='c6e4f27414f18ce0ad27278e4428474e695deb89';save='corona-519';stage='corona-523'}
@@ -370,7 +523,9 @@ function Get-CoronaPrevious($C,$Manifest) {
         $older[$leaf]=Read-CoronaBytes $C.reviewed $Manifest "previous/$leaf"
         if ($full) {
             $same=$Manifest."previous/$leaf" -ieq $Manifest."rebuild/aegis_corona/$leaf"
-            if ($C['palace']) {
+            if ($C['overdue']) {
+                Assert-AegisTransport ($same -eq ($leaf -cnotin 'face.mjs','face.css','corona.mjs'))
+            } elseif ($C['palace']) {
                 if ($leaf -cin 'face.mjs','serve.mjs') { Assert-AegisTransport (!$same) }
                 elseif ($leaf -cnotin 'face.css','reels.css') { Assert-AegisTransport $same }
             } else {
@@ -530,6 +685,9 @@ function Invoke-CoronaTransition($C,$Older,$Step) {
                 else { Switch-CoronaDisplay $C ($Step -ceq 'Install') }
                 Set-CoronaPhase $C verified
             } catch {
+                # A failed rollback already tried and drained both versions.
+                # Retain the authenticated journal for explicit Recover.
+                if ($C['rollbackFailed']) { throw }
                 Restore-CoronaTransition $C $Older
                 $null=Read-CoronaRecord $C
                 [IO.File]::Delete($path)
@@ -538,7 +696,7 @@ function Invoke-CoronaTransition($C,$Older,$Step) {
         }
         $null=Read-CoronaRecord $C
         [IO.File]::Delete($path)
-    } finally { $guard.Dispose(); $C.Remove('transition') }
+    } finally { $guard.Dispose(); $C.Remove('transition'); $C.Remove('rollbackFailed') }
 }
 
 function Switch-CoronaDisplay($C,[bool]$Install) {
@@ -635,12 +793,16 @@ function Switch-CoronaVersion($C,$Older,[bool]$Forward) {
             Assert-CoronaDirectory $save $from $C.sid
             [IO.Directory]::Move($save,$active)
         }
-        Start-CoronaVersion $C $from $Forward
+        try { Start-CoronaVersion $C $from $Forward }
+        catch {
+            if ($C['overdue']) { $C.rollbackFailed=$true }
+            throw
+        }
         throw 'Dashboard upgrade failed. Original version restored.'
     }
 }
 
-function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58,[switch]$Pricing,[switch]$Casino,[switch]$Palace) {
+function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58,[switch]$Pricing,[switch]$Casino,[switch]$Palace,[switch]$Overdue) {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
     . "$PSScriptRoot\..\aegis_roth\install.ps1"
@@ -653,6 +815,7 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58,[
         $Step58 -is [string] -and $Step58 -cin 'Check','Install','Verify','Rollback','Upgrade','Backout','CheckPrevious','Recover')
     $reviewed=[IO.Path]::GetFullPath("$PSScriptRoot\..\..")
     Assert-AegisTransport ((!$Casino -or $Pricing) -and (!$Palace -or ($Pricing -and $Casino)) -and
+        (!$Overdue -or $Palace) -and
         (!$Pricing -or $Step58 -cin 'Upgrade','Backout','Verify','CheckPrevious','Recover'))
     $pkg=Get-CoronaPayload $reviewed $Manifest $Build58 -Pricing:$Pricing
     $scheduler=Get-AegisRecoveryScheduler
@@ -667,9 +830,14 @@ function Invoke-RothCoronaInstall($Build58,$Build55,$Proof54,$Manifest,$Step58,[
     $root='C:\ProgramData\AegisMaxRoth55'
     Assert-CoronaAccess $root $true $proof.sid
     Assert-CoronaAccess "$root\settings.json" $false $proof.sid
+    if ($Overdue) {
+        Assert-CoronaSupportPins $reviewed $Manifest
+        $null=Confirm-RothSupportBytes $root $proof.sid $Build55
+    }
     $config=[IO.File]::ReadAllText("$root\settings.json") | ConvertFrom-Json
     $context=@{reviewed=$reviewed;package=$pkg;root=$root;sid=$proof.sid;boot=$boot;origin=$config.origin
-        folder=$folder;others=@{};build=$Build55;proof=$Proof54;pricing=[bool]$Pricing;casino=[bool]$Casino;palace=[bool]$Palace}
+        folder=$folder;others=@{};build=$Build55;proof=$Proof54;pricing=[bool]$Pricing;casino=[bool]$Casino
+        palace=[bool]$Palace;overdue=[bool]$Overdue;engineProof=$proof}
     $layout=Get-CoronaLayout $context
     Assert-AegisTransport (!$Pricing -or $layout.prior -cne $Build58)
     foreach ($roleName in 'Market','Observe','Backup','Drill') {

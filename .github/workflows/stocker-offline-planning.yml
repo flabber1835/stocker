@@ -116,6 +116,7 @@ jobs:
           .\aegis_timing\test_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_capture\test_task.ps1
           .\aegis_capture\test_capture.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_capture\test_rate.ps1
           .\aegis_backup\test_support_jobs.ps1
           .\aegis_backup\test_bridge.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_files.ps1 -TemporaryRoot $env:RUNNER_TEMP

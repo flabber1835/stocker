@@ -71,16 +71,22 @@ def _compare(ledger, binding, plan, source, read, clock, *, restored):
 def reconcile(db, binding: ex.Binding, plan: guard.Plan, source: Source,
               read: Callable[[], reentry_reads.Pair], clock: Callable[[], datetime]) -> str:
     """Verify a completed stage on the unfenced exercise ledger. Never release a stop."""
+    return _guarded(db, binding, "reentry",
+                    lambda ledger: _compare(ledger, binding, plan, source, read, clock, restored=False))
+
+
+def _guarded(db, binding, reason, verify):
+    """Serialize no-send checks and preserve the first stop across transaction rollback."""
     with ex._writer(db, binding) as owned:
         if not owned:
             return "busy"
         try:
             with ex._locked(db, binding, fixture=True, probe=True) as ledger:
-                return _compare(ledger, binding, plan, source, read, clock, restored=False)
+                return verify(ledger)
         except BaseException as exc:
             # Roll back any provisional confirmation first. Never return private reader errors.
             with ex._locked(db, binding, fixture=True) as ledger:
-                ex._stop(ledger, "reentry")
+                ex._stop(ledger, reason)
             if not isinstance(exc, Exception):
                 raise
             return "held"
