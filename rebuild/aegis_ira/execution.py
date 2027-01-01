@@ -243,12 +243,6 @@ def _previous(ledger, binding, *, for_claim=False, checkpoint_source=None):
                 """, (plan.close,)).fetchone()
                 _require(prior and plan.opening > binding.first)
                 journal._verify_quiet(event, Plan.model_validate_json(prior[0]))
-                if for_claim:
-                    # The quiet proof must be the only addition to its checkpoint.
-                    # Never append the next opening until we have read that pin back.
-                    from . import reentry
-                    _require(type(checkpoint_source) is reentry.Source)
-                    reentry._pinned(ledger, binding, plan, checkpoint_source, False)
             else:
                 _require(evaluate(plan, event.evidence, issued).stage == "idle")
         for command, result in receipts.items():
@@ -259,6 +253,12 @@ def _previous(ledger, binding, *, for_claim=False, checkpoint_source=None):
     _require(ledger.execute("""
         SELECT proof FROM roth_execution.confirmed WHERE account=%s AND opening=%s AND stage=%s
     """, (binding.account, plan.opening, stage)).fetchone() == (_proof(plan, stage, cash, balances),))
+    if for_claim and binding.compound:
+        # Ordinary and recovered confirmations have the same durable form.
+        # Verify the whole predecessor before recording a new opening.
+        from . import reentry
+        _require(type(checkpoint_source) is reentry.Source)
+        reentry._pinned(ledger, binding, plan, checkpoint_source, False)
     return plan
 
 

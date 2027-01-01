@@ -7,12 +7,14 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from aegis_ira import broker, dispatch, execution as ex, guard, pacing, transition
+from aegis_ira import broker, checkpoint, dispatch, execution as ex, guard, pacing, transition, vault
 from aegis_ira.guard_exercise import sample
 from aegis_timing import EMPIRICAL
 from stocker_batch import aegis_paper, rc1_posted
 from stocker_batch.postgres import canonical_json
 import test_ira_mandate as mandate
+from test_ira_capital import checkpoint_source
+from test_ira_checkpoint import Objects, Pins
 
 
 NAMES = tuple("ABCDEFGHIJKLMNOPQRST")
@@ -26,8 +28,11 @@ POSTING = timedelta(seconds=4)
 class Rotation:
     """One account and durable ledger. The wire and normalized evidence are entirely synthetic."""
 
-    def __init__(self, db):
+    def __init__(self, db, disposable_databases):
         self.db = db
+        self.disposable_databases = disposable_databases
+        self.stores = dict(objects=Objects(), pins=Pins())
+        self.source = None
         _, self.base, _ = sample("formation")
         self.cash = D(125000)
         self.binding = ex.Binding(account=self.base.account, first=mandate.FIRST, capital=self.cash,
@@ -35,6 +40,14 @@ class Rotation:
         ex.initialize(db, self.binding)
         self.positions, self.orders = {}, {}
         self.calls = []
+
+    def _checkpoint(self):
+        prior = self.source.expected if self.source else None
+        with psycopg.connect(self.disposable_databases(), autocommit=True) as cold:
+            ex.initialize(cold, self.binding)
+            anchor = checkpoint.publish(self.db, cold, self.binding, self.market, expected=prior, **self.stores)
+            assert ex.previous(cold, self.binding) == self.plan
+        self.source = checkpoint_source(self.market, anchor, self.stores, bill=self.bill)
 
     def opening(self, index, *, exact=False, missing_fee=False):
         day = mandate.FIRST + timedelta(days=index)
@@ -52,6 +65,10 @@ class Rotation:
 
     def prepare(self, data, previous_exposure, *, missing_fee=False):
         close, day = date.fromisoformat(data["close"]), date.fromisoformat(data["next"])
+        if day != self.binding.first:
+            self._checkpoint()
+        self.market = vault.Market(close=close, lineage=data["lineage"], shared_sha256=data["shared_sha256"])
+        self.bill = UUID(data["marks"]["BIL"]["asset_id"])
         owned = tuple(transition.Position(asset=UUID(m["asset_id"]), symbol=m["symbol"], security=sid,
                                           quantity=self.positions[m["symbol"]])
                       for sid, m in data["marks"].items() if m["symbol"] in self.positions)
@@ -109,7 +126,8 @@ class Rotation:
 
     def claim(self):
         self.now = self.pacer.reserve(self.now, READ_COST, READ) + READ
-        return dispatch.begin(self.db, self.binding, self.plan, self.evidence(), self.now, eligible=self.permit())
+        return dispatch.begin(self.db, self.binding, self.plan, self.evidence(), self.now, eligible=self.permit(),
+                              checkpoint_source=None if self.sales else self.source)
 
     def step(self, end):
         return dispatch.step(self.db, self.binding, self.plan, self.peer, self.evidence, lambda: self.now,
@@ -185,10 +203,10 @@ class Rotation:
 
 
 @pytest.fixture
-def account(disposable_database, monkeypatch):
+def account(disposable_database, disposable_databases, monkeypatch):
     monkeypatch.setattr(mandate, "NAMES", NAMES)
     with psycopg.connect(disposable_database, autocommit=True) as db:
-        yield Rotation(db)
+        yield Rotation(db, disposable_databases)
 
 
 @pytest.fixture
@@ -320,7 +338,8 @@ def test_exact_basket_rotates_to_bill_and_back_without_resizing_orders(exact_ret
 def test_exact_return_needs_permission_before_selling_bill(exact_return):
     r, sealed = exact_return
     assert guard.evaluate(r.plan, r.evidence(), r.now).stage == "sell"
-    assert dispatch.begin(r.db, r.binding, r.plan, r.evidence(), r.now, eligible=None) is None
+    assert dispatch.begin(r.db, r.binding, r.plan, r.evidence(), r.now, eligible=None,
+                          checkpoint_source=r.source) is None
     assert ex.halted(r.db, r.binding) == "proceeds_review"
     assert r.positions == {"BIL": D("1249.99")} and guard.fingerprint(r.plan) == sealed
     assert len(r.orders) == r.calls.count("POST") == 41

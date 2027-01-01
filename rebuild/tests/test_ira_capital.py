@@ -10,12 +10,14 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from aegis_ira import capital, dispatch, execution as ex, guard, guard_journal as journal, transition
-from aegis_ira import execution_recovery
-from stocker_batch.postgres import canonical_json
-from test_ira_dispatch import snapshot
+from aegis_ira import capital, checkpoint, dispatch, execution as ex, execution_recovery
+from aegis_ira import guard, guard_journal as journal, reentry, transition
 from stocker_batch.planning import closing_calendar
+from stocker_batch.postgres import canonical_json
+from test_ira_checkpoint import MARKET, Objects, Pins
+from test_ira_dispatch import snapshot
 import test_ira_execution as wire
+from test_ira_inventory import NUMBER
 from test_ira_sizing import model
 from test_ira_transition import ACCOUNT, BILL, DAY, OWNED, inventory, orders
 
@@ -101,6 +103,11 @@ def formation():
     return b, first, evidence
 
 
+def checkpoint_source(market, anchor, stores, *, bill=UUID(int=103)):
+    """Use the independent synthetic stores read back by checkpoint.publish."""
+    return reentry.Source(market, anchor, number=NUMBER, bill=guard.Asset(asset=bill, symbol=guard.BILL), **stores)
+
+
 def test_initial_cap_and_reservations_are_pinned_independently():
     b, p, evidence = formation()
     ex._bound(b, p)
@@ -167,11 +174,17 @@ def test_compound_rejects_unlinked_income_and_restores_unchanged_cash(disposable
         finally:
             db.execute("UPDATE roth_execution.delivery SET seen=%s::jsonb WHERE request=%s", (saved, key))
         assert ex.capture(db, b) == before
+        stores = dict(objects=Objects(), pins=Pins())
+        with psycopg.connect(disposable_databases(), autocommit=True) as cold:
+            ex.initialize(cold, b)
+            anchor = checkpoint.publish(db, cold, b, MARKET, expected=None, **stores)
+            assert ex.capture(cold, b) == before
+        source = checkpoint_source(MARKET, anchor, stores)
         for cash in (D("1.10"), D("3.10")):
             p, e, stamp = following(first, evidence, cash)
             capital.verify(b, p)
             with pytest.raises(ValueError):
-                dispatch.begin(db, b, p, e, stamp)
+                dispatch.begin(db, b, p, e, stamp, checkpoint_source=source)
             assert ex.capture(db, b) == before
         p, e, stamp = following(first, evidence, D("3.10"))
         paid = journal.Activity(identity=UUID(int=999), effective=stamp, kind="dividend", amount=D(1))
@@ -179,11 +192,11 @@ def test_compound_rejects_unlinked_income_and_restores_unchanged_cash(disposable
                                   proof="f" * 64, cash=p.cash, settled=p.settled, activities=(paid,))
         count = len(peer.calls)
         with pytest.raises(ValueError):
-            dispatch.begin(db, b, p, e, stamp, recovery=review)
+            dispatch.begin(db, b, p, e, stamp, recovery=review, checkpoint_source=source)
         assert ex.capture(db, b) == before
         assert not db.execute("SELECT 1 FROM roth_execution.recoveries").fetchone()
         p, e, stamp = following(first, evidence, D("2.10"))
-        assert dispatch.begin(db, b, p, e, stamp) == ()
+        assert dispatch.begin(db, b, p, e, stamp, checkpoint_source=source) == ()
         assert dispatch.step(db, b, p, peer.adapter, lambda: e, lambda: stamp) == "confirmed"
         assert len(peer.calls) == count
         assert ex.previous(db, b).capital == D("10500.00")

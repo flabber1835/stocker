@@ -17,6 +17,7 @@ from stocker_batch.aegis_max import Reading
 from stocker_batch.planning import closing_calendar
 from stocker_batch.postgres import canonical_json
 from stocker_batch.testudo_scaling import Mark
+from test_ira_capital import checkpoint_source
 from test_ira_checkpoint import Objects, Pins
 from test_testudo import position
 
@@ -109,6 +110,8 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
         assert ex.previous(db, binding) == plan
         first = checkpoint.publish(db, fresh(), binding, market, expected=None, **stores)
         assert first.tip.sequence == 1
+        bill = group[-1].asset
+        formed = checkpoint_source(market, first, stores, bill=bill)
 
         now = START + timedelta(days=1)
         data, market = model(FIRST, now.date(), 101, "c", "d")
@@ -118,7 +121,11 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
                                                      previous_exposure=plan.exposure, as_of=FIRST))
         plan = transition.bound(db, binding, data, inventory)
         assert plan.capital == D("20104.31") and not any(line.buy or line.sell for line in plan.lines)
-        assert dispatch.begin(db, binding, plan, read(), now) == ()
+        saved = ex.capture(db, binding)
+        with pytest.raises(ValueError):
+            dispatch.begin(db, binding, plan, read(), now)
+        assert ex.capture(db, binding) == saved
+        assert dispatch.begin(db, binding, plan, read(), now, checkpoint_source=formed) == ()
 
         # Interrupt after the empty claim. Neither a restart nor a cold replay may infer confirmation.
         db.close()
@@ -126,6 +133,7 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
         cold = fresh()
         pending = checkpoint.publish(db, cold, binding, market, expected=first, **stores)
         assert pending.tip.prior == first.digest and pending.tip.sequence == 2
+        incomplete = checkpoint_source(market, pending, stores, bill=bill)
         tomorrow, _ = model(plan.opening, date(2027, 1, 6), 98, "e", "f")
         carry = inventory.model_copy(update=dict(as_of=plan.opening))
         for journal in (db, cold):
@@ -135,7 +143,7 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
             with pytest.raises(ValueError):
                 transition.bound(journal, binding, tomorrow, carry)
         with pytest.raises(ValueError):
-            dispatch.begin(db, binding, plan, read(), now)
+            dispatch.begin(db, binding, plan, read(), now, checkpoint_source=incomplete)
 
         now += timedelta(seconds=3)  # The claim's original inventory has expired.
         observe = Mock(wraps=read)
@@ -144,25 +152,32 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
         assert dispatch.step(db, binding, plan, peer, observe, lambda: now) == "confirmed"
         observe.assert_called_once_with()
         assert ex.capture(db, binding) == confirmed
+
+        # The latest published image contains the idle claim but lacks the confirmation.
+        prior = plan
+        now = START + timedelta(days=2)
+        plan = transition.bound(db, binding, tomorrow, carry)
+        assert plan.capital == D("19791.38") and not any(line.buy or line.sell for line in plan.lines)
+        stale = read()
+        with pytest.raises(ValueError):
+            dispatch.begin(db, binding, plan, stale, now, checkpoint_source=incomplete)
+        assert ex.capture(db, binding) == confirmed
         final = checkpoint.publish(db, fresh(), binding, market, expected=pending, **stores)
         assert final.tip.prior == pending.digest and final.tip.sequence == 3
         assert final.tip.events == pending.tip.events and final.tip.journal != pending.tip.journal
+        complete = checkpoint_source(market, final, stores, bill=bill)
         restored = fresh()
         assert checkpoint.recover(restored, binding, market, expected=final, **stores) == {
             "restored": True, "held": True, "trading": False}
         assert ex.capture(restored, binding) == ex.capture(db, binding)
-        assert ex.previous(restored, binding) == plan
+        assert ex.previous(restored, binding) == prior
         with pytest.raises(ValueError):
             ex.halt(restored, binding)
 
-        now = START + timedelta(days=2)
-        plan = transition.bound(db, binding, tomorrow, carry)
         assert plan == transition.bound(restored, binding, tomorrow, carry)
-        assert plan.capital == D("19791.38") and not any(line.buy or line.sell for line in plan.lines)
-        stale = read()
         with pytest.raises(ValueError):
-            dispatch.begin(restored, binding, plan, stale, now)
-        assert dispatch.begin(db, binding, plan, stale, now) == ()
+            dispatch.begin(restored, binding, plan, stale, now, checkpoint_source=complete)
+        assert dispatch.begin(db, binding, plan, stale, now, checkpoint_source=complete) == ()
         now += timedelta(seconds=3)
         assert dispatch.step(db, binding, plan, peer, lambda: stale, lambda: now) == "held"
         assert ex.halted(db, binding) == "stage_evidence"

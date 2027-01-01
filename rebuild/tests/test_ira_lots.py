@@ -54,10 +54,10 @@ def begin_day(run, index):
 
 
 @pytest.fixture
-def formed(disposable_database, monkeypatch):
+def formed(disposable_database, disposable_databases, monkeypatch):
     monkeypatch.setattr(mandate, "NAMES", ("A",))
     with psycopg.connect(disposable_database, autocommit=True) as db:
-        run = Rotation(db)
+        run = Rotation(db, disposable_databases)
         data, _ = begin_day(run, 0)
         owners = episodes(data)
         assert [e["slot"] for e in owners] == [0, 6]
