@@ -11,8 +11,9 @@ function Get-RateHistoricalPins {
     }
 }
 
-function New-RothRatePackage($Check,[switch]$ReviewPinOnly) {
+function New-RothRatePackage($Check,[switch]$ReviewPinOnly,[switch]$ReplayPinOnly) {
     $replay=$Check.ContainsKey('reviewProgram') -and !$ReviewPinOnly
+    Assert-AegisTransport (!$ReplayPinOnly -or $replay)
     $payload=[ordered]@{HOLD=[Text.Encoding]::ASCII.GetBytes('HELD')}
     foreach ($leaf in (Get-RateFiles -Replay:$replay)) {
         $path=switch ($leaf) {
@@ -29,8 +30,8 @@ function New-RothRatePackage($Check,[switch]$ReviewPinOnly) {
     }
     $pins=[ordered]@{}
     foreach ($leaf in $payload.Keys) { $pins[$leaf]=Get-RothFundingDigest $payload[$leaf] }
-    if ($ReviewPinOnly) {
-        $historical=Get-RateHistoricalPins
+    if ($ReviewPinOnly -or $ReplayPinOnly) {
+        $historical=if ($ReviewPinOnly) { Get-RateHistoricalPins } else { Get-RateReplayPins }
         foreach ($leaf in $historical.Keys) { $pins[$leaf]=$historical[$leaf] }
     }
     $record=[ordered]@{version=1;build=$Check.build;sid=$Check.sid;run=$Check.run;boot=$Check.boot;engine=$Check.engine
@@ -39,31 +40,37 @@ function New-RothRatePackage($Check,[switch]$ReviewPinOnly) {
     if ($replay) {
         $record.review=$Check.review
         $record.reviewRun=$Check.reviewRun
+        if (!$ReplayPinOnly) {
+            $record.replay=$Check.replay
+            $record.replayRun=$Check.replayRun
+        }
     }
     $payload['release.json']=[Text.Encoding]::ASCII.GetBytes(($record|ConvertTo-Json -Compress -Depth 4))
     $Check.pin=Get-RothFundingDigest $payload['release.json']
-    if ($ReviewPinOnly) { return }
+    if ($ReviewPinOnly -or $ReplayPinOnly) { return }
     return $payload
 }
 
-function Confirm-RothPriorReview($Check) {
-    $root=$Check.reviewProgram
+function Confirm-RothPriorReview($Check,[switch]$PriorReplay) {
+    $key=if ($PriorReplay) { 'replay' } else { 'review' }
+    $root=$Check[$key+'Program']
+    $private=$Check[$key+'Private']
     Assert-RothReaderAccess $root $true $Check.sid
     Assert-RothReaderAccess "$root\release.json" $false $Check.sid
     Assert-AegisTransport ([IO.FileInfo]::new("$root\release.json").Length -le 8192)
     $pin=(Get-FileHash -LiteralPath "$root\release.json").Hash.ToLowerInvariant()
-    $old=Read-RateReview $root $Check.reviewPrivate $Check $pin
-    if ($Check.ContainsKey('review')) {
-        Assert-AegisTransport ($Check.review -ceq $pin -and $Check.reviewRun -ceq $old.run)
+    $old=Read-RateReview $root $private $Check $pin -PriorReplay:$PriorReplay
+    if ($Check.ContainsKey($key)) {
+        Assert-AegisTransport ($Check[$key] -ceq $pin -and $Check[$key+'Run'] -ceq $old.run)
     } else {
-        # Reconstruct the complete original manifest, including the verified
-        # 5.33 and selection pins. Only job-specific fields come from 5.40.
+        # Reconstruct each original manifest in order. Only the five job-specific
+        # values come from that generation, never the earlier evidence pins.
         $original=$Check.Clone()
         foreach ($field in 'build','run','boot','engine','latest') { $original[$field]=$old.$field }
-        New-RothRatePackage $original -ReviewPinOnly
+        New-RothRatePackage $original -ReviewPinOnly:(!$PriorReplay) -ReplayPinOnly:$PriorReplay
         Assert-AegisTransport ($original.pin -ceq $pin)
-        $Check.review=$pin
-        $Check.reviewRun=$old.run
+        $Check[$key]=$pin
+        $Check[$key+'Run']=$old.run
     }
 }
 
@@ -108,7 +115,10 @@ function Confirm-RothRateHost($Folder,$Check,[switch]$Completed) {
         $Check.selection=$selectionPin
     }
     Assert-RateCustody $root $evidence $Check $Check.seed
-    if ($Check.ContainsKey('reviewProgram')) { Confirm-RothPriorReview $Check }
+    if ($Check.ContainsKey('reviewProgram')) {
+        Confirm-RothPriorReview $Check
+        Confirm-RothPriorReview $Check -PriorReplay
+    }
     Assert-RateObservation (Read-RothTimingPrivate "$base\status.json" $sid 1024) $Check.boot (Get-RothCaptureClock)
 }
 
@@ -123,7 +133,7 @@ function Invoke-RothRateStep($Scheduler,$Check,[switch]$CheckOnly) {
     if ($CheckOnly) { return [ordered]@{held=$true;trading=$false;bound=$false;installed=$false} }
     $account="$env:COMPUTERNAME\AegisSvc"
     $replay=$Check.ContainsKey('reviewProgram')
-    $operation=if ($replay) { 'replay' } else { 'comparison' }
+    $operation=if ($replay) { 'replay diagnostic' } else { 'comparison' }
     $credential=Get-Credential -UserName $account -Message "AegisSvc password for one offline $operation of held dividend evidence. No broker access or trading."
     try {
         try {
@@ -186,6 +196,8 @@ function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly
         if ($Replay) {
             $check540.reviewProgram=Get-RateProgram
             $check540.reviewPrivate='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth540'
+            $check540.replayProgram='C:\ProgramData\AegisMaxRoth544'
+            $check540.replayPrivate='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth544'
         }
         Assert-AegisTransport ((Get-RothCaptureProgram) -ceq (Get-RateProgram -Replay:$Replay))
         return Invoke-RothRateStep (Get-AegisRecoveryScheduler) $check540 -CheckOnly:$CheckOnly

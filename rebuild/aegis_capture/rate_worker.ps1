@@ -8,7 +8,18 @@ function Get-RateFiles([switch]$Replay) {
     if ($Replay) { 'rate_rule.py','replay.py','advance.py' }
 }
 
-function Read-RatePackage($Root,$Pin,[switch]$Replay) {
+function Get-RateReplayPins {
+    # SHA-256 of the original LF blobs at b1bac6a3. The other files are unchanged.
+    return @{
+        'worker.ps1'='f7c01caa881d99e938ec64c1a4021e5717077576f0137a23b18b5cca402d0b64'
+        'review.mjs'='fca324318128270e45e89467303cd0a160528d2a0ab51a5446f2ba9f3950b807'
+        'rate_rule.py'='72ea3d5b7bd934102b88a97dd601177ee27ef23d26ad66a935efced0ae0b57a9'
+        'replay.py'='e92712e85ec7d5b87a0fe979a8c68066e2c7b86cddd71499d6ab74fe2d455290'
+    }
+}
+
+function Read-RatePackage($Root,$Pin,[switch]$Replay,[switch]$PriorReplay) {
+    if ($PriorReplay -and !$Replay) { throw 'Mode' }
     $files=@(Get-RateFiles -Replay:$Replay)+'HOLD'
     if ($Pin -isnot [string] -or $Pin -cnotmatch '\A[a-f0-9]{64}\z' -or
         @(Get-ChildItem -LiteralPath $Root -Force).Count -ne ($files.Count+1)) { throw 'Package' }
@@ -36,6 +47,15 @@ function Read-RatePackage($Root,$Pin,[switch]$Replay) {
             if ($Replay -and ($pkg.review -isnot [string] -or $pkg.review -cnotmatch '\A[a-f0-9]{64}\z' -or
                 $pkg.reviewRun -isnot [string] -or $pkg.reviewRun -cnotmatch '\A[a-f0-9]{32}\z' -or
                 $pkg.reviewRun -cin $pkg.run,$pkg.prior,$pkg.claim)) { throw 'Review' }
+            if ($Replay -and !$PriorReplay -and ($pkg.replay -isnot [string] -or $pkg.replay -cnotmatch '\A[a-f0-9]{64}\z' -or
+                $pkg.replayRun -isnot [string] -or $pkg.replayRun -cnotmatch '\A[a-f0-9]{32}\z' -or
+                $pkg.replayRun -cin $pkg.run,$pkg.prior,$pkg.claim,$pkg.reviewRun)) { throw 'Replay' }
+            if ($PriorReplay) {
+                $expected=Get-RateReplayPins
+                foreach ($leaf in $expected.Keys) {
+                    if ($pkg.files.$leaf -cne $expected[$leaf]) { throw 'Historical bytes' }
+                }
+            }
         } elseif ($pkg.files.$name -isnot [string] -or $hash -cne $pkg.files.$name) { throw 'Bytes' }
     }
     return $pkg
@@ -44,7 +64,7 @@ function Read-RatePackage($Root,$Pin,[switch]$Replay) {
 function Confirm-RateCode($Code,[switch]$Replay) {
     Assert-AegisTransport ($Code -is [string] -and $Code.Length -le 128 -and $Code -cmatch '\A[!-~]+\z')
     if ($Replay) {
-        Assert-AegisTransport ($Code -cmatch '\A(?:R544\.OK\.63\.60|C544\.[12][0-9])\z')
+        Assert-AegisTransport ($Code -cmatch '\A(?:R546\.OK\.63\.60|C546\.(?:1[0-6]|2[0-9]|2[46]\.[0-9]{2}))\z')
         return $Code
     }
     if ($Code -cmatch '\AC540\.(?:0[1-9]|[1-9][0-9])\z') { return $Code }
@@ -95,34 +115,44 @@ function Assert-RateCustody($Program,$Evidence,$Record,$Seed) {
         (Get-RateDigest (Read-CaptureText "$Evidence\review.json" 4096 $sid)) -ceq $Record.receipt)
 }
 
-function Read-RateOutcome($Private,$Sid,$Claim,[switch]$Replay) {
+function Read-RateClaimCode($Private,$Sid,$Claim) {
     Assert-RothReaderPrivate $Private $true $Sid
     Assert-AegisTransport (@(Get-ChildItem -LiteralPath $Private -Force).Count -eq 2 -and
         (Read-CaptureText "$Private\rate.claim" 32 $Sid) -ceq $Claim)
-    return Confirm-RateCode (Read-CaptureText "$Private\rate.code" 128 $Sid) -Replay:$Replay
+    return Read-CaptureText "$Private\rate.code" 128 $Sid
 }
 
-function Read-RateReview($Program,$Private,$Record,$Pin) {
+function Read-RateOutcome($Private,$Sid,$Claim,[switch]$Replay) {
+    return Confirm-RateCode (Read-RateClaimCode $Private $Sid $Claim) -Replay:$Replay
+}
+
+function Read-RateReview($Program,$Private,$Record,$Pin,[switch]$PriorReplay) {
     # This installation is evidence only. Never import code from it.
     Assert-RothReaderAccess $Program $true $Record.sid
     foreach ($item in Get-ChildItem -LiteralPath $Program -Force) {
         Assert-RothReaderAccess $item.FullName $false $Record.sid
     }
-    $old=Read-RatePackage $Program $Pin
-    Assert-AegisTransport ($old.build -ceq 'e913d4ecca4fee7857482ed07f78764a6780339b' -and
+    $old=Read-RatePackage $Program $Pin -Replay:$PriorReplay -PriorReplay:$PriorReplay
+    $build=if ($PriorReplay) { 'b1bac6a3dd5de87559a7c39cc4551e084a9bb3ab' } else { 'e913d4ecca4fee7857482ed07f78764a6780339b' }
+    Assert-AegisTransport ($old.build -ceq $build -and
         $old.run -cne $Record.run -and $old.boot -gt 0 -and $old.boot -le $Record.boot -and
         ($old.boot -ne $Record.boot -or $old.engine -ceq $Record.engine) -and
         $old.latest -gt 1798762800000L -and $old.latest -le $Record.latest)
     foreach ($field in 'sid','prior','ops','capture','claim','receipt','selection') {
         Assert-AegisTransport ($old.$field -is [string] -and $old.$field -ceq $Record.$field)
     }
-    $code=Read-RateOutcome $Private $Record.sid $old.run
-    Assert-AegisTransport ($code -ceq 'R540|1|0.832|XXX|2027-01-04|CHANGED|NO|NO')
+    $code=Read-RateClaimCode $Private $Record.sid $old.run
+    if ($PriorReplay) {
+        Assert-AegisTransport ($old.review -ceq $Record.review -and $old.reviewRun -ceq $Record.reviewRun -and
+            $code -ceq 'C544.24')
+    } else {
+        Assert-AegisTransport ($code -ceq 'R540|1|0.832|XXX|2027-01-04|CHANGED|NO|NO')
+    }
     return $old
 }
 
 function Get-RateProgram([switch]$Replay) {
-    if ($Replay) { return 'C:\ProgramData\AegisMaxRoth544' }
+    if ($Replay) { return 'C:\ProgramData\AegisMaxRoth546' }
     return 'C:\ProgramData\AegisMaxRoth540'
 }
 
@@ -168,6 +198,8 @@ function Confirm-RateInputs($Ctx) {
     if ($replay) {
         $old=Read-RateReview $Ctx.reviewProgram $Ctx.reviewPrivate $pkg $pkg.review
         Assert-AegisTransport ($old.run -ceq $pkg.reviewRun)
+        $prior=Read-RateReview $Ctx.replayProgram $Ctx.replayPrivate $pkg $pkg.replay -PriorReplay
+        Assert-AegisTransport ($prior.run -ceq $pkg.replayRun)
     }
     Assert-AegisTransport ((Get-RateDigest (Confirm-CaptureSelection $Ctx)) -ceq $pkg.selection)
     Assert-RateObservation (Read-RothReaderData "$($Ctx.service)\status.json" 1024) $pkg.boot (Get-RothReaderClock)
@@ -232,6 +264,8 @@ function Invoke-RateWorker($Digest540,[switch]$Replay) {
     if ($Replay) {
         $ctx540.reviewProgram=Get-RateProgram
         $ctx540.reviewPrivate=Join-Path $who540.Local 'AegisMaxRoth540'
+        $ctx540.replayProgram='C:\ProgramData\AegisMaxRoth544'
+        $ctx540.replayPrivate=Join-Path $who540.Local 'AegisMaxRoth544'
     }
     Assert-AegisTransport (!(Test-Path -LiteralPath $ctx540.private -ErrorAction Stop))
     New-AegisPrivateDirectory $ctx540.private
@@ -244,13 +278,13 @@ function Invoke-RateWorker($Digest540,[switch]$Replay) {
 if ($MyInvocation.InvocationName -ne '.') {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
-    $replay544=$PSScriptRoot -ceq (Get-RateProgram -Replay)
-    if (!$replay544 -and $PSScriptRoot -cne (Get-RateProgram)) { exit 540 }
+    $replay546=$PSScriptRoot -ceq (Get-RateProgram -Replay)
+    if (!$replay546 -and $PSScriptRoot -cne (Get-RateProgram)) { exit 540 }
     try {
         $env:WSL_UTF8='1'
-        Invoke-RateWorker $CapturePin -Replay:$replay544
+        Invoke-RateWorker $CapturePin -Replay:$replay546
     } catch {
-        if ($replay544) { exit 544 }
+        if ($replay546) { exit 546 }
         exit 540
     }
 }

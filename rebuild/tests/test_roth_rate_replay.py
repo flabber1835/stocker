@@ -160,7 +160,7 @@ def _run(trial):
 def test_private_rehearsal_checks_both_dual_paths_and_discards_artifacts(trial, capsys):
     shared, _, frame, _, digest = trial.args
     prior = {p.name: p.read_bytes() for p in shared.iterdir()}
-    assert _run(trial) == "R544.OK.63.60"
+    assert _run(trial) == "R546.OK.63.60"
     assert trial.stages == ["strict", "build", "dual", "restore", "dual"]
     assert trial.advances == ["dual"] * 4
     assert prior == {p.name: p.read_bytes() for p in shared.iterdir()} and envelope.frame_digest(frame) == digest
@@ -173,7 +173,7 @@ def test_exact_original_facts_must_be_reproduced_before_the_override(trial, chan
     tokens = REPORT.split("|")
     tokens[field] = changed
     trial.report = "|".join(tokens)
-    assert _run(trial) == "C544.21" and trial.stages == ["strict"]
+    assert _run(trial) == "C546.21" and trial.stages == ["strict"]
 
 
 @pytest.mark.parametrize("fault,stage", [
@@ -184,13 +184,70 @@ def test_exact_original_facts_must_be_reproduced_before_the_override(trial, chan
 ])
 def test_any_disagreement_is_held_and_silent(trial, capsys, fault, stage):
     trial.fault = fault
-    assert _run(trial) == f"C544.{stage}"
+    suffix = (".56" if fault == "baseline" else ".37") if stage == 24 else ""
+    assert _run(trial) == f"C546.{stage}{suffix}"
     assert capsys.readouterr() == ("", "")
 
 
 def test_journal_must_have_only_the_new_review(trial, monkeypatch):
     monkeypatch.setattr(log, "_renames", lambda *a: [dict(rule="unexpected")])
-    assert _run(trial) == "C544.25"
+    assert _run(trial) == "C546.25"
+
+
+@pytest.mark.parametrize("code,changed", [("24", "_candidate"), ("26", "_rebuild")])
+def test_opaque_failure_never_attests_or_leaks(trial, monkeypatch, capsys, code, changed):
+    target = probe.advance if code == "24" else archive
+
+    def unexpected(*a, **kw):
+        raise RuntimeError("R546.OK.63.60|private")
+
+    monkeypatch.setattr(target, changed, unexpected)
+    # A substituted function is not the reviewed operation.
+    assert _run(trial) == f"C546.{code}.00"
+    assert capsys.readouterr() == ("", "")
+
+
+def test_classifier_failure_has_an_independent_fixed_fallback(trial, monkeypatch):
+    trial.fault = "private"
+    monkeypatch.setattr(probe, "_substep", lambda exc: 1 / 0)
+    assert _run(trial) == "C546.24.00"
+
+
+def test_outer_cleanup_failure_after_two_matching_builds_is_still_held(trial, monkeypatch):
+    from contextlib import contextmanager
+
+    scratch = probe.recovery._scratch
+
+    @contextmanager
+    def interrupted():
+        with scratch() as folder:
+            yield folder
+        if folder == trial.scratch[0]:
+            raise OSError("private cleanup detail")
+
+    monkeypatch.setattr(probe.recovery, "_scratch", interrupted)
+    assert _run(trial) == "C546.29"
+    assert trial.advances == ["dual"] * 4
+
+
+def test_unknown_payload_cannot_supply_diagnostic_text():
+    assert probe._substep(ValueError("C546.24.14")) == "00"
+    assert probe._substep(probe.rate_rule.Refused("private")) == "00"
+    for step in probe.rate_rule.Refusal:
+        assert probe._substep(probe.rate_rule.Refused(step)) == step.value
+
+
+@pytest.mark.parametrize("which", ["build", "restore"])
+def test_failure_keeps_its_private_build_stage_and_fixed_guard(which, trial, monkeypatch):
+    original = probe.rate_screen
+
+    def rate(*a, **kw):
+        if trial.stages[-1] == which:
+            raise probe.rate_rule.Refused(probe.rate_rule.Refusal.OWNERSHIP)
+        return original(*a, **kw)
+
+    monkeypatch.setattr(probe, "rate_screen", rate)
+    assert _run(trial) == ("C546.24.30" if which == "build" else "C546.26.30")
 
 
 def test_prior_path_and_original_screen_survive_missing_rehearsal(monkeypatch):
