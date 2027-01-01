@@ -59,3 +59,19 @@ changed post-book exposure, incomplete runtimes and warm refusal. Require
 the regressions in offline CI. Check the candidate separately with its
 own interpreter and database before any deployment proposal. Admission
 of real data, installation, publication and trading remain separate.
+
+## Candidate identification
+
+Use the four LF source files from `291b286f8aed2e7df16097e2c12051b44d979d05`.
+The uncompressed GNU tar has 12,564 members in 288,000,000 bytes.
+Its expected SHA-256 is
+`95bd6c776413ec3ef2c6049f157ff37e63e3b5a61431e56b6eb8e5d975d434af`.
+This digest was derived separately by preserving unchanged members of
+the authenticated 5.50 tar and replacing the reviewed members and note.
+The builder itself starts with the authenticated 5.2 base.
+
+```text
+python -IB rebuild/aegis_backup/roth_runtime.py /absolute/base/kit.tar.gz /absolute/private/roth558.tar.gz
+```
+
+Require an absent output file. Keep its compressed SHA-256 separately.
