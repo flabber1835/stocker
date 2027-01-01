@@ -96,6 +96,45 @@ stop as unresolved. A committed stop alone cannot establish that an external
 transfer is safe. No production writer, account access, operator interface
 or change to installed tasks is part of this exercise.
 
+## 5.63 · Stop during a compound submission
+
+The compound rehearsal keeps one stop reason on the gate. A worker waiting
+for a simulated submission must let an operator commit that reason and read
+it back on independent connections. Neither a second request nor a subsequent
+incident may replace the first reason. The same archive and restore checks
+must preserve it. Keep fixed-cap fixtures and ordinary ledger operations
+on their original locks.
+
+Use [PostgreSQL row locks](https://www.postgresql.org/docs/16/explicit-locking.html#LOCKING-ROWS)
+on the same singleton. Hold FOR KEY SHARE in the compound handoff transaction
+and across the pre-marker clock callback. Operator stop and status take FOR
+NO KEY UPDATE. Capture, restore and ordinary writes continue to require FOR
+UPDATE. This keeps an incomplete receipt out of a snapshot. Retain the
+session writer lock throughout. Do not add a second source of stop state.
+
+Make the immutable binding a unique key on newly initialized compound
+gates so a key-share lock protects it alongside the singleton identity.
+The gate still forbids arming. Require this key before a new compound
+attempt and under the handoff lock. Missing protection blocks new sends.
+Existing evidence, outstanding lookups and stops must remain available
+even without the new key. No migration or change to a working database.
+
+Check for a stop again before committing a marker and in the final
+same-transaction proof after encoding and the last clock callback.
+A stop visible there prevents submission. Keep a committed marker
+lookup-only. Once the final proof has taken its database snapshot, regard
+the order as potentially in flight. A later stop may race with the call.
+Record receipts, including late fills, without releasing the next order.
+Preserve the marker across a crash and never retry the submission.
+
+A committed stop records the instruction to block new orders. It cannot
+prove that the worker has drained, that an in-flight call has ended or
+that a transfer is safe. Verify independently, reconcile pending activity
+and keep the transfer on hold until those checks pass. Other locks or
+database failure can still prevent confirmation. Test timeouts, competing
+writers, queued captures, binding changes and cold restore in disposable
+databases. No production transport, permissions, operator UI or deployment.
+
 ## Rotation funding
 
 A rotation that elects to reuse posted proceeds requires affirmative

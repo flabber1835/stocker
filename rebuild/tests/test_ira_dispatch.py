@@ -120,6 +120,64 @@ def test_manual_hold_tracks_late_fill_and_blocks_sibling(db):
     assert peer.calls == ["GET", "POST", "GET"]
 
 
+def test_operator_stop_commits_while_capture_queues_behind_compound_post(disposable_database):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+    from time import monotonic, sleep
+
+    from test_ira_capital import formation
+
+    binding, plan, evidence = formation()
+    with (
+        psycopg.connect(disposable_database, autocommit=True) as writer,
+        psycopg.connect(disposable_database, autocommit=True) as reader,
+        psycopg.connect(disposable_database, autocommit=True) as operator,
+        psycopg.connect(disposable_database, autocommit=True) as observer,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        ex.initialize(writer, binding)
+        first, sibling = dispatch.begin(writer, binding, plan, evidence, NOW)
+        reader.execute("SET statement_timeout = '8s'")
+        operator.execute("SET lock_timeout = '300ms'")
+        observer.execute("SET lock_timeout = '300ms'")
+        reader_pid = reader.info.backend_pid
+        writer_pid = writer.info.backend_pid
+        capture = None
+
+        def queued():
+            blockers, = observer.execute("SELECT pg_blocking_pids(%s)", (reader_pid,)).fetchone()
+            return writer_pid in blockers
+
+        def in_flight(order):
+            nonlocal capture
+            assert order["client_order_id"] == broker.client_id(first)
+            capture = pool.submit(ex.capture, reader, binding)
+            deadline = monotonic() + 3
+            while not queued():
+                if capture.done() or monotonic() >= deadline:
+                    pytest.fail("Capture did not queue behind the handoff transaction")
+                sleep(0.01)
+            try:
+                ex.halt(operator, binding)
+                assert ex.halted(observer, binding) == "manual"
+            except psycopg.errors.LockNotAvailable:
+                pytest.fail("Queued capture or in-flight submission blocked the operator")
+            assert queued() and not capture.done()
+
+        peer = Fixture(failure=in_flight)
+        assert dispatch.step(writer, binding, plan, peer.adapter, lambda: evidence, lambda: NOW) == "filled"
+        assert peer.calls == ["GET", "POST"]
+        data = capture.result(timeout=5)
+        assert data == ex.capture(writer, binding)
+        image = json.loads(data)
+        assert image["halt"] == "manual"
+        receipt = image["history"]["history"][-1]
+        assert receipt["request"] == first.request and receipt["outcome"] == "filled"
+        deliveries = {row["request"]: row for row in image["delivery"]}
+        assert deliveries[first.request]["seen"]["status"] == "filled"
+        assert not deliveries[sibling.request]["attempted"]
+
+
 @pytest.mark.parametrize("unknown", [False, True], ids=["pending", "unknown"])
 def test_manual_stop_commits_during_stalled_lookup(db, disposable_database, disposable_databases, unknown):
     def crash(_):
@@ -213,7 +271,7 @@ def test_send_proof_requires_same_transaction_marker_and_gate(db):
             dispatch._send_proof(ledger, tx, BINDING, first, NOW)
         db.execute("DELETE FROM roth_execution.fence WHERE account=%s", (BINDING.account,))
         ex._stop(ledger, "manual")
-        with pytest.raises(RuntimeError, match="send transaction"):
+        with pytest.raises(guard._Hold, match="stopped"):
             dispatch._send_proof(ledger, tx, BINDING, first, NOW)
 
 

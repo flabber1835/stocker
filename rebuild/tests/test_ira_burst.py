@@ -4,8 +4,10 @@ from datetime import timedelta
 import json
 
 import psycopg
+import pytest
 
-from aegis_ira import broker, checkpoint, execution as ex, guard_recovery
+from aegis_ira import broker, checkpoint, dispatch, execution as ex, guard_recovery, pacing
+from stocker_batch.postgres import canonical_json
 from test_ira_roundtrip import account, invested, POSTING, PRICE, READ, READ_COST, STOCKS
 
 
@@ -89,6 +91,73 @@ def test_manual_stop_allows_pending_lookups_and_survives_recovery(account, monke
     account.opening(0)
     monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", FORMATION)
     _blocked(account, 0, manual=True)
+
+
+@pytest.mark.parametrize("reply", ["filled", "lost", "crash"])
+def test_compound_stop_commits_during_post_and_survives_recovery(account, disposable_database, reply):
+    run = account
+    run.opening(0)
+    first, sibling, *_ = run.claim()
+    run.command = first
+    quantity = first.size / PRICE
+    run.now = run.pacer.reserve(run.earliest - READ, READ_COST + 2, READ + POLL) + READ
+    attempt = run.now
+    checks = []
+
+    with (psycopg.connect(disposable_database, autocommit=True) as operator,
+          psycopg.connect(disposable_database, autocommit=True) as observer):
+        for db in (operator, observer):
+            db.execute("SET lock_timeout = '200ms'")
+
+        def stalled(method, path, body):
+            result = run.wire(method, path, body)
+            if method != "POST":
+                return result
+            # The peer has accepted the order. Its response is still outstanding.
+            try:
+                ex.halt(operator, run.binding)
+                checks.append(ex.halted(observer, run.binding))
+                ex.halt(observer, run.binding, "second_stop")
+                checks.append(ex.halted(operator, run.binding))
+                checks.append(dispatch.step(observer, run.binding, run.plan, run.peer, run.evidence, lambda: run.now))
+            except psycopg.errors.LockNotAvailable:
+                pytest.fail("The in-flight POST blocked the operator")
+            run.now += POLL
+            row = run.orders[broker.client_id(first)]
+            row.update(status="filled", filled_qty=format(quantity, "f"), filled_avg_price="100",
+                       filled_at=run.now.isoformat())
+            if reply == "crash":
+                raise KeyboardInterrupt
+            if reply == "lost":
+                raise TimeoutError
+            return 200, canonical_json(row)
+
+        run.peer = broker.synthetic(run.binding.account, stalled)
+        if reply == "crash":
+            with pytest.raises(KeyboardInterrupt):
+                run.step(attempt + POLL)
+        else:
+            assert run.step(attempt + POLL) == ("filled" if reply == "filled" else "unknown")
+    assert checks == ["manual", "manual", "busy"]
+    assert run.calls == ["GET", "POST"]
+    run.post(first, quantity, None)
+
+    with psycopg.connect(disposable_database, autocommit=True) as restarted:
+        run.db = restarted
+        run.peer = broker.synthetic(run.binding.account, run.wire)
+        assert ex.halted(restarted, run.binding) == "manual"
+        assert ex._delivery(restarted, first).attempted_at == attempt
+        if reply != "filled":
+            assert ex.status(restarted, run.binding, first) == "unknown"
+            run.pacer = pacing.Pacer(run.plan.close, run.plan.opening, restart_at=run.now)
+            run.now = run.pacer.reserve(run.now, 1, POLL) + POLL
+            assert run.step(run.cutoff) == "filled"
+        assert ex.status(restarted, run.binding, first) == "filled"
+        run.command = sibling
+        assert run.step(run.cutoff) == "held"
+        assert ex.status(restarted, run.binding, sibling) == "ready"
+        assert run.calls == ["GET", "POST"] + (["GET"] if reply != "filled" else [])
+        _restore(run, 2, "manual")
 
 
 def test_remaining_sales_must_still_reserve_the_bill_purchase(invested, monkeypatch):
