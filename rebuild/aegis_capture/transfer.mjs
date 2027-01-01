@@ -5,9 +5,9 @@
 import { lstatSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { base, duplicateCommand, heldCommand, inventoryCommand, noticeCommand, spinCommand, spinWitnessCommand,
-  raw, sources } from "./review.mjs"
+  raw, sources, watchCommand } from "./review.mjs"
 import { checkedCapture, checkedDay, checkedNotices, checkedSpin, duplicatePrior, spinResult,
-  verifyDuplicateWitness, verifyInventory, verifySpinWitness, verifyWitness } from "./witness.mjs"
+  verifyDuplicateWitness, verifyInventory, verifySpinWitness, verifyWatchWitness, verifyWitness } from "./witness.mjs"
 
 const { check, command, encode, hash, limit } = await import(new URL("pipe.mjs", base))
 const { json, load, pins, readObjects, scrub } = await import(new URL("store.mjs", base))
@@ -59,12 +59,12 @@ function previousDiagnostic(paths, pkg, parent, key, buildId, result) {
 }
 
 function requiresSpin(mode) {
-  return mode === spinWitness || mode === duplicate || mode === inventory
+  return mode === spinWitness || mode === duplicate || mode === inventory || mode === watch
 }
 
 function previousSpin(paths, pkg, notice) {
-  if (paths.mode === duplicate || paths.mode === inventory) duplicatePrior(pkg.result)
-  else spinResult(pkg.result)
+  if (paths.mode === spinWitness) spinResult(pkg.result)
+  else duplicatePrior(pkg.result)
   // The authenticated launcher completion has no run ID. The caller must
   // independently pin it to this release, not infer success from spin.code.
   const record = { held: true, trading: false, bound: false, code: pkg.result }
@@ -156,6 +156,8 @@ const duplicate = { operation: "duplicate_witness", command: duplicateCommand, m
   maximum: 1024, verify: verifyDuplicateWitness }
 const inventory = { operation: "identity_inventory", command: inventoryCommand, marker: "inventory.claim",
   maximum: 40, verify: verifyInventory }
+const watch = { operation: "watch_witness", command: watchCommand, marker: "watch.claim",
+  maximum: 1024, verify: verifyWatchWitness }
 
 export function transferHeld(options) {
   return exchange(options, held)
@@ -179,6 +181,10 @@ export function transferDuplicate(options) {
 
 export function transferInventory(options) {
   return exchange(options, inventory)
+}
+
+export function transferWatch(options) {
+  return exchange(options, watch)
 }
 
 function exchange({ root, folder, directory, output, pairedProgram, pairedPrivate, noticeProgram, noticePrivate,
@@ -221,6 +227,7 @@ function exchange({ root, folder, directory, output, pairedProgram, pairedPrivat
     check(Number.isSafeInteger(end) && end >= launch && end - start < 1200000)
     return record
   } catch {
+    if (mode === watch) return "C567." + stage
     if (mode === inventory) return "C565." + stage
     if (mode === duplicate) return "C564." + stage
     if (mode === spin) return "C554." + stage

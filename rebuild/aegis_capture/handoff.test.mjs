@@ -7,10 +7,12 @@ import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { command, decode, encode, hash } from "../aegis_roth/pipe.mjs"
-import { duplicateCommand, heldCommand, inventoryCommand, noticeCommand, spinCommand, spinWitnessCommand } from "./review.mjs"
+import { duplicateCommand, heldCommand, inventoryCommand, noticeCommand, spinCommand, spinWitnessCommand,
+  watchCommand } from "./review.mjs"
 import { wire } from "./synthetic.mjs"
 import { seal } from "./vault.mjs"
-import { checkedNotices, checkedSpin, verifyDuplicateWitness, verifyInventory, verifySpinWitness, verifyWitness } from "./witness.mjs"
+import { checkedNotices, checkedSpin, verifyDuplicateWitness, verifyInventory, verifySpinWitness, verifyWatchWitness,
+  verifyWitness } from "./witness.mjs"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
 const one = "R548.ONE.63.60", two = "R548.TWO.63.60"
@@ -50,7 +52,7 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
 
   function exchange(result, actual = result, status = 0, fields = {}) {
     const build = { inventory: inventoryCommand, duplicate: duplicateCommand, "spin-witness": spinWitnessCommand,
-      spin: spinCommand, notices: noticeCommand }[result] ?? heldCommand
+      spin: spinCommand, notices: noticeCommand, watch: watchCommand }[result] ?? heldCommand
     const args = build(command, hashes, result)
     assert.ok(args.includes("--net"))
     const source = args.at(-2)
@@ -118,4 +120,16 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
   assert.equal(exchange("duplicate", "duplicate", 3, { expected: prior }).length, 0)
   assert.equal(exchange("spin", "spin", 3).length, 0)
   assert.equal(witness({ expected: match }, 3).length, 0)
+  code.set("spin.py", spin)
+  const watch = fs.readFileSync(join(here, "watch.py"))
+  code.set("watch.py", watch)
+  hashes["watch.py"] = hash(watch)
+  // Exercise the staged loader and witness envelope with a simulated watch comparison.
+  const record = exchange("watch", "watch", 0, { expected: prior })
+  assert.deepEqual(verifyWatchWitness(record, held), record)
+  assert.throws(() => verifyDuplicateWitness(record, held))
+  assert.equal(exchange("watch", "watch-wrong", 0, { expected: match }).toString(), "C567.30")
+  assert.equal(exchange("watch", "watch", 4).length, 0)
+  code.set("watch.py", Buffer.concat([watch, Buffer.from("\n")]))
+  assert.equal(exchange("watch", "watch", 3, { expected: prior }).length, 0)
 })

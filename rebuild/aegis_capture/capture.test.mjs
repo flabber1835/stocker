@@ -9,9 +9,9 @@ import { pins, seedMarket } from "../aegis_roth/store.mjs"
 import { inspect } from "./capture.mjs"
 import { wire } from "./synthetic.mjs"
 import { compare, duplicateCommand, heldCommand, inventoryCommand, noticeCommand, offline, spinCommand,
-  spinWitnessCommand } from "./review.mjs"
+  spinWitnessCommand, watchCommand } from "./review.mjs"
 import { spinManifest, transferDuplicate, transferHeld, transferInventory, transferNotices, transferSpin,
-  transferSpinWitness } from "./transfer.mjs"
+  transferSpinWitness, transferWatch } from "./transfer.mjs"
 import { checkedNotices, checkedSpin } from "./witness.mjs"
 import { seal } from "./vault.mjs"
 
@@ -259,7 +259,7 @@ function replayFixture(t, diagnostic = false) {
   const boundary = expected.readUInt16BE() + 2
   const packet = Buffer.concat([expected.subarray(0, boundary), encode({}, code).subarray(4),
     expected.subarray(boundary)])
-  return { options, packet, path }
+  return { options, packet, path, code, payload: expected.subarray(boundary) }
 }
 
 test("replay uses only authenticated modules and the sealed offline transfer", async t => {
@@ -386,7 +386,7 @@ test("comparison preserves scale, rejects unbounded terms, and never compares pr
 })
 
 function transferFixture(t, result = "R548.TWO.63.60", diagnostic = false) {
-  const { options, path, packet } = replayFixture(t, diagnostic)
+  const { options, path, packet, code, payload } = replayFixture(t, diagnostic)
   const { root, pkg, output: pairedPrivate } = options
   const extra = () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "witness-test-")))
@@ -416,7 +416,7 @@ function transferFixture(t, result = "R548.TWO.63.60", diagnostic = false) {
     shared_sha256: "e".repeat(64), supplement: hash(files.get("context.json")), trading: false, voters: 60
   })
   const run = { ...options, pairedPrivate, pairedProgram, output, transfer: () => response }
-  return { run, path, packet, response, old, current, published, extra }
+  return { run, path, packet, response, old, current, published, extra, code, payload }
 }
 
 test("held transport checks both result counts, original bytes, module pins and exactly one claim", t => {
@@ -1101,4 +1101,75 @@ test("inventory refuses stale custody, wrong prior, changed claims, late results
   const { run: late } = inventoryFixture(t)
   const times = [0, 1, 1200000]
   assert.equal(transferInventory({ ...late, clock: () => cutoff + times.shift() }), "C565.15")
+})
+
+function watchFixture(t, refresh = true) {
+  const f = spinWitnessFixture(t, refresh, spinHeld)
+  const data = readFileSync(new URL("./watch.py", import.meta.url))
+  f.code.set("watch.py", data)
+  f.run.pkg.files["watch.py"] = hash(data)
+  writeFileSync(join(f.run.output, "watch.claim"), f.run.pkg.run, { flag: "wx" })
+  const response = bytes({ ...JSON.parse(f.response), result: "R567|WATCH|63|60" })
+  f.run.transfer = () => response
+  return { ...f, response }
+}
+
+test("watch sends exactly eight pinned helpers and the original held prior under a separate claim", t => {
+  for (const refresh of [false, true]) {
+    const { run, prior, packet, code, payload, response, current, published } = watchFixture(t, refresh)
+    assert.throws(() => watchCommand(command, prior.files))
+    assert.throws(() => inventoryCommand(command, run.pkg.files))
+    assert.throws(() => duplicateCommand(command, run.pkg.files))
+    assert.throws(() => watchCommand(() => command("collect"), run.pkg.files))
+    const { pins, digest } = JSON.parse(packet.subarray(2, packet.readUInt16BE() + 2))
+    const expected = Buffer.concat([encode({ pins, digest, expected: spinHeld }, code), payload])
+    const calls = []
+    run.transfer = (args, input, maximum, timeout) => {
+      calls.push({ args, equal: input.equals(expected), maximum, timeout })
+      return response
+    }
+    assert.deepEqual(transferWatch(run), response)
+    const args = watchCommand(command, run.pkg.files)
+    assert.ok(args.includes("--net") && args.at(-1) === "restore" && !args.join(" ").includes(spinHeld))
+    assert.ok(args.at(-2).includes("from aegis_capture.replay import watch_witness"))
+    assert.deepEqual(readdirSync(run.output), ["watch.claim"])
+    assert.deepEqual(readFileSync(join(run.root, "current.json")), current)
+    assert.deepEqual(readFileSync(join(run.root, "published.json")), published)
+    writeFileSync(join(run.output, "watch.code"), response)
+    assert.equal(transferWatch(run), "C567.12")
+    assert.deepEqual(calls, [{ args, equal: true, maximum: 1024, timeout: 1000000 }])
+  }
+})
+
+test("watch rechecks the sealed frame and Windows claim, and masks faults and late results", t => {
+  const { run } = watchFixture(t)
+  let calls = 0
+  run.transfer = () => { calls++ }
+  const attempt = patch => transferWatch({ ...run, pkg: { ...run.pkg, ...patch } })
+  assert.equal(transferWatch({ ...run, clock: () => run.pkg.latest }), "C567.10")
+  assert.equal(attempt({ files: { ...run.pkg.files, "watch.py": hash(bytes("substitute")) } }), "C567.11")
+  assert.equal(attempt({ spinCompletion: completion(spinMatch) }), "C567.11")
+  writeFileSync(join(run.spinPrivate, "spin.code"), spinMatch)
+  assert.equal(attempt({ result: spinMatch, spinCompletion: completion(spinMatch) }), "C567.11")
+  writeFileSync(join(run.spinPrivate, "spin.code"), spinHeld)
+  unlinkSync(join(run.output, "watch.claim"))
+  assert.equal(attempt({}), "C567.12")
+  assert.equal(calls, 0)
+  const { run: job, response } = watchFixture(t)
+  const send = transfer => transferWatch({ ...job, transfer })
+  assert.equal(send(() => Buffer.from("C567.31")), "C567.31")
+  assert.equal(send(() => { throw Error(provider.secret) }), "C567.13")
+  assert.equal(send(() => Buffer.from(provider.secret)), "C567.15")
+  const times = [0, 1, 1200000]
+  assert.equal(transferWatch({ ...job, clock: () => cutoff + times.shift() }), "C567.15")
+  assert.equal(send(() => {
+    writeFileSync(join(job.directory, "review.bin"), bytes("tampered"))
+    return response
+  }), "C567.14")
+  const { run: changed } = watchFixture(t)
+  changed.transfer = () => {
+    writeFileSync(join(changed.output, "watch.claim"), changed.pkg.spinRun)
+    return Buffer.from("C567.20")
+  }
+  assert.equal(transferWatch(changed), "C567.14")
 })

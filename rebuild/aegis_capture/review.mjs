@@ -10,7 +10,7 @@ const installed = rehearsal || file === "C:\\ProgramData\\AegisMaxRoth540\\revie
 // Later diagnostics use the same 5.5 engine, without a 5.40 or 5.48 entry point.
 const staged = installed || file === "C:\\ProgramData\\AegisMaxRoth553\\review.mjs" ||
   file === "C:\\ProgramData\\AegisMaxRoth554\\review.mjs" || file === "C:\\ProgramData\\AegisMaxRoth564\\review.mjs" ||
-  file === "C:\\ProgramData\\AegisMaxRoth565\\review.mjs"
+  file === "C:\\ProgramData\\AegisMaxRoth565\\review.mjs" || file === "C:\\ProgramData\\AegisMaxRoth567\\review.mjs"
 export const base = new URL(staged ? "../AegisMaxRoth55/" : "../aegis_roth/", import.meta.url).href
 const local = "C:\\Users\\AegisSvc\\AppData\\Local"
 const report = "Q533.CONFLICT.OK|ESLT:cash_dividends:2026-12-21:changed:rate"
@@ -33,9 +33,11 @@ export function raw(dir, name, limit) {
 const helpers = ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advance.py"]
 const noticeHelpers = [...helpers, "notices.py"]
 const spinHelpers = [...noticeHelpers, "spin.py"]
-const withExpectedHeader = new Set(["spin_witness", "duplicate_witness", "identity_inventory"])
+const watchHelpers = [...spinHelpers, "watch.py"]
+const withExpectedHeader = new Set(["spin_witness", "duplicate_witness", "identity_inventory", "watch_witness"])
 
 function helperNames(operation) {
+  if (operation === "watch_witness") return watchHelpers
   if (operation === "spin_review" || withExpectedHeader.has(operation)) return spinHelpers
   if (operation === "announcements") return noticeHelpers
   return helpers
@@ -127,9 +129,15 @@ export function inventoryCommand(command, pins) {
   return build(command, pins, null, "identity_inventory")
 }
 
+export function watchCommand(command, pins) {
+  check(pins)
+  return build(command, pins, null, "watch_witness")
+}
+
 function heldCall(operation, result) {
   const expected = operation === "witness" ? JSON.stringify(result) : 'header["expected"]'
-  const failure = { witness: "C552", spin_witness: "C560", duplicate_witness: "C564", identity_inventory: "C565" }[operation]
+  const failure = { witness: "C552", spin_witness: "C560", duplicate_witness: "C564",
+    identity_inventory: "C565", watch_witness: "C567" }[operation]
   check(failure)
   return `try:
         data = ${operation}(shared, header["pins"], frame, root, header["digest"], expected=${expected})

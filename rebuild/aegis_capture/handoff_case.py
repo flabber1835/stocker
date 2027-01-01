@@ -19,6 +19,24 @@ from aegis_backup import portable
 sys.addaudithook(portable._offline)
 
 
+def install_watch_wire(sample, trial, patch):
+    """Simulate the comparison only. The loader, witness entry and encoder are real."""
+    from aegis_capture import spin, watch
+
+    def comparison(*args, proof, evidence, expected):
+        assert args == trial.args and evidence is True and expected == spin.HELD
+        _, pins, frame, root, digest = args
+        assert Path(watch.__file__) == root / "reviewed/aegis_capture/watch.py"
+        day = json.loads((frame / "day.json").read_bytes())
+        event = dict(receipt=day["receipt_sha256"], observation=day["digest"], action_reviews=[],
+                     supplement=sample.log.digest((frame / "context.json").read_bytes()))
+        trial.stages.append("wire")
+        proof.completed = 2
+        return sample.probe._evidence("R567|WATCH|63|60", pins, digest, sample.log.encode(event), "e" * 64, [])
+
+    patch.setattr(sample.probe, "_run", comparison)
+
+
 def exercise(run, actual):
     """Use the trial's simulated market and independent store through the real guest pipe."""
     receive = run.__globals__["receive"]
@@ -42,7 +60,9 @@ def exercise(run, actual):
                 patch.setattr(sample, "_frame", lambda path, day: path)
                 trial = unwrap(sample.trial)(guest, patch, Path.cwd())
                 trial.dual = actual == "R548.TWO.63.60"
-                if actual == "notices":
+                if actual in ("watch", "watch-wrong"):
+                    install_watch_wire(sample, trial, patch)
+                elif actual == "notices":
                     from test_roth_announcements import install_notice
                     install_notice(trial, patch)
                 elif actual == "inventory":
@@ -70,6 +90,9 @@ def exercise(run, actual):
             assert "aegis_capture" not in sys.modules and not (root / "shared").exists()
             raise SystemExit(3) from None
         case, = cases
+        if actual in ("watch", "watch-wrong"):
+            assert case.stages == (["wire"] if actual == "watch" else [])
+            return
         if actual in ("spin-mismatch", "duplicate_other", "inventory"):
             assert case.stages == ["strict", "build"] and not case.audits
             assert not case.advances

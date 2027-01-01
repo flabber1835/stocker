@@ -3,7 +3,8 @@
 param([string]$CapturePin)
 
 # Only the authenticated package can supply the two bootstrap helpers.
-function Get-RateFiles([switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory) {
+function Get-RateFiles([switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory,[switch]$Watch) {
+    if ($Watch -and !$Inventory) { throw 'Mode' }
     if ($Inventory -and !$Duplicate) { throw 'Mode' }
     if ($Duplicate -and (!$Replay -or !$Notices -or !$Spin)) { throw 'Mode' }
     'worker.ps1','proof.ps1','transport.ps1','review.mjs','rate.py','vault.mjs','difference.py'
@@ -14,6 +15,7 @@ function Get-RateFiles([switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$D
     if ($Spin) { 'spin_proof.ps1','spin_protocol.ps1','spin.mjs','spin.py' }
     if ($Duplicate) { 'spin_transfer.ps1','duplicate_protocol.ps1','duplicate.mjs' }
     if ($Inventory) { 'inventory.mjs','inventory_protocol.ps1' }
+    if ($Watch) { 'watch.mjs','watch_protocol.ps1','watch.py' }
 }
 
 function Get-RateDuplicatePredecessor {
@@ -45,11 +47,11 @@ function Get-RateDiagnosticPins {
 }
 
 function Read-RatePackage($Root,$Pin,[switch]$Replay,[switch]$PriorReplay,[switch]$PriorDiagnostic,
-        [switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory) {
+        [switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory,[switch]$Watch) {
     if ($Spin -and !$Notices) { throw 'Mode' }
     if ($Notices -and (!$Replay -or $PriorReplay -or $PriorDiagnostic)) { throw 'Mode' }
     if (($PriorReplay -and $PriorDiagnostic) -or (($PriorReplay -or $PriorDiagnostic) -and !$Replay)) { throw 'Mode' }
-    $files=@(Get-RateFiles -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory)+'HOLD'
+    $files=@(Get-RateFiles -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory -Watch:$Watch)+'HOLD'
     if ($Pin -isnot [string] -or $Pin -cnotmatch '\A[a-f0-9]{64}\z' -or
         @(Get-ChildItem -LiteralPath $Root -Force).Count -ne ($files.Count+1)) { throw 'Package' }
     foreach ($name in (@('release.json')+$files)) {
@@ -221,7 +223,11 @@ function Read-RateReview($Program,$Private,$Record,$Pin,[switch]$PriorReplay,[sw
     return $old
 }
 
-function Get-RateProgram([switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory) {
+function Get-RateProgram([switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory,[switch]$Watch) {
+    if ($Watch) {
+        if (!$Replay -or !$Notices -or !$Spin -or !$Duplicate -or !$Inventory) { throw 'Mode' }
+        return 'C:\ProgramData\AegisMaxRoth567'
+    }
     if ($Inventory) { return 'C:\ProgramData\AegisMaxRoth565' }
     if ($Duplicate) { return 'C:\ProgramData\AegisMaxRoth564' }
     if ($Spin) { return 'C:\ProgramData\AegisMaxRoth554' }
@@ -230,28 +236,29 @@ function Get-RateProgram([switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]
     return 'C:\ProgramData\AegisMaxRoth540'
 }
 
-function Get-RateStartInfo([long]$Latest,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory) {
+function Get-RateStartInfo([long]$Latest,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory,[switch]$Watch) {
+    if ($Watch -and !$Inventory) { throw 'Mode' }
     if ($Inventory -and !$Duplicate) { throw 'Mode' }
     if ($Duplicate -and (!$Replay -or !$Notices -or !$Spin)) { throw 'Mode' }
     $info=Get-RothReaderStartInfo
-    $variable=if ($Inventory) { 'AEGIS_INVENTORY_BEFORE' }
+    $variable=if ($Watch) { 'AEGIS_WATCH_BEFORE' } elseif ($Inventory) { 'AEGIS_INVENTORY_BEFORE' }
         elseif ($Duplicate) { 'AEGIS_DUPLICATE_BEFORE' } elseif ($Spin) { 'AEGIS_SPIN_BEFORE' }
         elseif ($Notices) { 'AEGIS_NOTICE_BEFORE' } else { 'AEGIS_RATE_BEFORE' }
-    $scriptName=if ($Inventory) { 'inventory.mjs' }
+    $scriptName=if ($Watch) { 'watch.mjs' } elseif ($Inventory) { 'inventory.mjs' }
         elseif ($Duplicate) { 'duplicate.mjs' } elseif ($Spin) { 'spin.mjs' }
         elseif ($Notices) { 'notices.mjs' } else { 'review.mjs' }
     $info.EnvironmentVariables[$variable]=$Latest.ToString([Globalization.CultureInfo]::InvariantCulture)
-    $info.WorkingDirectory=Get-RateProgram -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory
+    $info.WorkingDirectory=Get-RateProgram -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory -Watch:$Watch
     $info.Arguments='--no-warnings "'+$info.WorkingDirectory+'\'+$scriptName+'"'
     return $info
 }
 
-function Invoke-RateNode([long]$Latest,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory) {
-    $info=Get-RateStartInfo $Latest -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory
+function Invoke-RateNode([long]$Latest,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory,[switch]$Watch) {
+    $info=Get-RateStartInfo $Latest -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory -Watch:$Watch
     $child=[Diagnostics.Process]::Start($info)
     try {
         $child.StandardInput.Close()
-        $maximum=if ($Inventory) { 40 } elseif ($Duplicate) { 1024 } elseif ($Notices -and !$Spin) { 8192 } else { 128 }
+        $maximum=if ($Inventory -and !$Watch) { 40 } elseif ($Duplicate) { 1024 } elseif ($Notices -and !$Spin) { 8192 } else { 128 }
         $buffer=[char[]]::new($maximum+1)
         $stdout=$child.StandardOutput
         $stderr=$child.StandardError
@@ -266,6 +273,7 @@ function Invoke-RateNode([long]$Latest,[switch]$Replay,[switch]$Notices,[switch]
             $output.Wait(3000) -and $diagnostics.Wait(3000) -and $diagnostics.Result -eq 0 -and
             $output.Result -gt 0 -and $output.Result -lt $buffer.Length)
         $response=[string]::new($buffer,0,$output.Result)
+        if ($Watch) { return Confirm-WatchCode $response }
         if ($Inventory) { return Confirm-InventoryCode $response }
         if ($Duplicate) { return Confirm-DuplicateCode $response }
         if ($Spin) { return Confirm-SpinCode $response }
@@ -288,7 +296,8 @@ function Confirm-RateInputs($Ctx) {
     $spin=$Ctx.ContainsKey('noticeProgram')
     $duplicate=$Ctx.ContainsKey('spinProgram')
     $inventory=$Ctx.ContainsKey('duplicateProgram')
-    $null=Read-RatePackage $Ctx.root $Ctx.digest -Replay:$replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate -Inventory:$inventory
+    $watch=$Ctx.ContainsKey('inventoryProgram')
+    $null=Read-RatePackage $Ctx.root $Ctx.digest -Replay:$replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate -Inventory:$inventory -Watch:$watch
     Assert-RothReaderAccess $Ctx.root $true $pkg.sid
     foreach ($item in Get-ChildItem -LiteralPath $Ctx.root -Force) {
         Assert-RothReaderAccess $item.FullName $false $pkg.sid
@@ -313,7 +322,11 @@ function Confirm-RateInputs($Ctx) {
                 if ($inventory) {
                     $chain.duplicateProgram=$Ctx.duplicateProgram
                     $chain.duplicatePrivate=$Ctx.duplicatePrivate
-                    $null=Confirm-RothInventoryProof $chain $pkg.paired $pkg.notice $pkg.spin -Worker
+                    if ($watch) {
+                        $chain.inventoryProgram=$Ctx.inventoryProgram
+                        $chain.inventoryPrivate=$Ctx.inventoryPrivate
+                        $null=Confirm-RothWatchProof $chain $pkg.paired $pkg.notice $pkg.spin -Worker
+                    } else { $null=Confirm-RothInventoryProof $chain $pkg.paired $pkg.notice $pkg.spin -Worker }
                 } else { $null=Confirm-RothDuplicateProof $chain $pkg.paired $pkg.notice $pkg.spin -Worker }
             } else { Confirm-RothSpinProof $chain $pkg.paired $pkg.notice -Worker }
         } else { $null=Confirm-RothNoticesProof $chain $pkg.paired -Worker }
@@ -339,7 +352,8 @@ function Invoke-RateReview($Ctx) {
     $spin=$Ctx.ContainsKey('noticeProgram')
     $duplicate=$Ctx.ContainsKey('spinProgram')
     $inventory=$Ctx.ContainsKey('duplicateProgram')
-    $name=if ($inventory) { 'inventory' } elseif ($duplicate) { 'duplicate' }
+    $watch=$Ctx.ContainsKey('inventoryProgram')
+    $name=if ($watch) { 'watch' } elseif ($inventory) { 'inventory' } elseif ($duplicate) { 'duplicate' }
         elseif ($spin) { 'spin' } elseif ($notices) { 'notice' } else { 'rate' }
     Write-TimingOnce "$private\$name.claim" $pkg.run
     $path="$($Ctx.service)\writer.lock"
@@ -354,7 +368,8 @@ function Invoke-RateReview($Ctx) {
         $now=Get-RothReaderClock
         Assert-AegisTransport ($now -ge $start -and $now -lt $pkg.latest)
         $replay=$Ctx.ContainsKey('reviewProgram')
-        if ($inventory) { $result=Confirm-InventoryCode (Invoke-RateNode $pkg.latest -Replay -Notices -Spin -Duplicate -Inventory) }
+        if ($watch) { $result=Confirm-WatchCode (Invoke-RateNode $pkg.latest -Replay -Notices -Spin -Duplicate -Inventory -Watch) }
+        elseif ($inventory) { $result=Confirm-InventoryCode (Invoke-RateNode $pkg.latest -Replay -Notices -Spin -Duplicate -Inventory) }
         elseif ($duplicate) { $result=Confirm-DuplicateCode (Invoke-RateNode $pkg.latest -Replay -Notices -Spin -Duplicate) }
         elseif ($spin) { $result=Confirm-SpinCode (Invoke-RateNode $pkg.latest -Replay -Notices -Spin) }
         elseif ($notices) { $result=Confirm-NoticeCode (Invoke-RateNode $pkg.latest -Replay -Notices) }
@@ -368,9 +383,9 @@ function Invoke-RateReview($Ctx) {
     } finally { $lock.Dispose() }
 }
 
-function Invoke-RateWorker($Digest540,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory) {
-    $root540=Get-RateProgram -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory
-    $pkg540=Read-RatePackage $root540 $Digest540 -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory
+function Invoke-RateWorker($Digest540,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory,[switch]$Watch) {
+    $root540=Get-RateProgram -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory -Watch:$Watch
+    $pkg540=Read-RatePackage $root540 $Digest540 -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory -Watch:$Watch
     if ($Notices) {
         . "$root540\notice_protocol.ps1"
         . "$root540\paired_proof.ps1"
@@ -385,6 +400,7 @@ function Invoke-RateWorker($Digest540,[switch]$Replay,[switch]$Notices,[switch]$
         . "$root540\duplicate_protocol.ps1"
     }
     if ($Inventory) { . "$root540\inventory_protocol.ps1" }
+    if ($Watch) { . "$root540\watch_protocol.ps1" }
     . "$root540\transport.ps1"
     . "$root540\proof.ps1"
     $base515='C:\ProgramData\AegisMaxRoth515'
@@ -437,6 +453,10 @@ function Invoke-RateWorker($Digest540,[switch]$Replay,[switch]$Notices,[switch]$
         $ctx540.duplicateProgram=Get-RateProgram -Duplicate
         $ctx540.duplicatePrivate=Join-Path $who540.Local 'AegisMaxRoth564'
     }
+    if ($Watch) {
+        $ctx540.inventoryProgram=Get-RateProgram -Inventory
+        $ctx540.inventoryPrivate=Join-Path $who540.Local 'AegisMaxRoth565'
+    }
     Assert-AegisTransport (!(Test-Path -LiteralPath $ctx540.private -ErrorAction Stop))
     New-AegisPrivateDirectory $ctx540.private
     foreach ($folder540 in $ctx540.readerDir,$ctx540.service,"$($ctx540.service)\shared",$ctx540.private) {
@@ -448,7 +468,8 @@ function Invoke-RateWorker($Digest540,[switch]$Replay,[switch]$Notices,[switch]$
 if ($MyInvocation.InvocationName -ne '.') {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
-    $inventory565=$PSScriptRoot -ceq (Get-RateProgram -Inventory)
+    $watch567=$PSScriptRoot -ceq (Get-RateProgram -Replay -Notices -Spin -Duplicate -Inventory -Watch)
+    $inventory565=$watch567 -or $PSScriptRoot -ceq (Get-RateProgram -Inventory)
     $duplicate564=$inventory565 -or $PSScriptRoot -ceq (Get-RateProgram -Duplicate)
     $spin554=$duplicate564 -or $PSScriptRoot -ceq (Get-RateProgram -Spin)
     $notice553=$spin554 -or $PSScriptRoot -ceq (Get-RateProgram -Notices)
@@ -456,8 +477,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     if (!$replay548 -and $PSScriptRoot -cne (Get-RateProgram)) { exit 540 }
     try {
         $env:WSL_UTF8='1'
-        Invoke-RateWorker $CapturePin -Replay:$replay548 -Notices:$notice553 -Spin:$spin554 -Duplicate:$duplicate564 -Inventory:$inventory565
+        Invoke-RateWorker $CapturePin -Replay:$replay548 -Notices:$notice553 -Spin:$spin554 -Duplicate:$duplicate564 -Inventory:$inventory565 -Watch:$watch567
     } catch {
+        if ($watch567) { exit 567 }
         if ($inventory565) { exit 565 }
         if ($duplicate564) { exit 564 }
         if ($spin554) { exit 554 }

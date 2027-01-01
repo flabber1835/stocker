@@ -7,7 +7,7 @@ import test from "node:test"
 import { wire } from "./synthetic.mjs"
 import { decode, hash } from "../aegis_roth/pipe.mjs"
 import { seal } from "./vault.mjs"
-import { verifyDuplicateWitness, verifyInventory, verifySpinWitness, verifyWitness } from "./witness.mjs"
+import { verifyDuplicateWitness, verifyInventory, verifySpinWitness, verifyWatchWitness, verifyWitness } from "./witness.mjs"
 
 const selected = { close: "2026-12-30", lineage: "e".repeat(64), shared_sha256: "a".repeat(64) }
 const claim = "b".repeat(32)
@@ -138,6 +138,7 @@ const one = "R548.ONE.63.60", two = "R548.TWO.63.60"
 const spin = "R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000"
 const spinHeld = "R554|HELD|FYFO11DDDDM|FYWY11DDDDM|001100000000"
 const duplicate = "R564|DUPLICATE|63|60"
+const watch = "R567|WATCH|63|60"
 const completion = "R554|MATCH|FYMY11DDDDM|FYAY11DDDDM|001000000000"
 const zero = "0".repeat(64)
 
@@ -146,7 +147,7 @@ function witness(t, result = two, data = wire(rate), prior = selected) {
   seal(root, prior, data, claim, decode)
   const receipt = fs.readFileSync(join(root, "review.json"))
   const custody = { wire: data, receipt, receiptSha256: hash(receipt), claim, selected: prior,
-    result: result === duplicate ? spinHeld : result }
+    result: result === duplicate || result === watch ? spinHeld : result }
   const frame = decode(data, "collect")
   const day = JSON.parse(frame.files.get("day.json"))
   const record = {
@@ -210,6 +211,30 @@ test("duplicate witness separates the original refusal, new proof and bounded gu
   }
   for (const result of ["R564|OTHER", "C564.20", spinHeld, spin]) {
     refuse(json({ ...record, result }), custody, verifyDuplicateWitness)
+  }
+})
+
+test("watch requires its own canonical witness or a bounded private failure", t => {
+  const { custody, response, record } = witness(t, watch)
+  assert.deepEqual(verifyWatchWitness(response, custody), response)
+  for (const verifier of [verifyDuplicateWitness, verifyInventory, verifySpinWitness]) {
+    refuse(response, custody, verifier)
+  }
+  for (const result of [duplicate, spin, spinHeld, "C567.20", "R567|WATCH|63|59"]) {
+    refuse(json({ ...record, result }), custody, verifyWatchWitness)
+  }
+  for (const result of [watch, spin, spinHeld + "\0", spinHeld.replace("FYFO", "FYFM"), null]) {
+    refuse(response, { ...custody, result }, verifyWatchWitness)
+  }
+  for (const status of ["C567.20", "C567.37", "C567.49"]) {
+    const data = Buffer.from(status)
+    assert.equal(verifyWatchWitness(data, custody), status)
+    refuse(data, { ...custody, result: spin }, verifyWatchWitness)
+    refuse(data, { ...custody, receiptSha256: zero }, verifyWatchWitness)
+    refuse(data, custody, verifyDuplicateWitness)
+  }
+  for (const status of ["C567.19", "C567.50", "C567.24\n", "C567.32\0", "C565.27", "R564|OTHER", watch]) {
+    refuse(Buffer.from(status), custody, verifyWatchWitness)
   }
 })
 
@@ -301,7 +326,7 @@ function rejectCustodyChanges(t, success, verifier) {
 }
 
 for (const [name, result, verifier] of [["rate", two, verifyWitness], ["spin", spin, verifySpinWitness],
-  ["duplicate", duplicate, verifyDuplicateWitness]]) {
+  ["duplicate", duplicate, verifyDuplicateWitness], ["watch", watch, verifyWatchWitness]]) {
   test(name + " witness refuses alternate encodings, extra fields, authority, mismatched pins and stale results",
     t => rejectChanges(t, result, verifier))
   test(name + " witness verifies wire, receipt bytes, claim and selected generation independently",

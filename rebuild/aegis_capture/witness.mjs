@@ -163,17 +163,25 @@ export function duplicatePrior(result) {
   check(result === "R554|HELD|FYFO11DDDDM|FYWY11DDDDM|001100000000")
 }
 
-export function verifyDuplicateWitness(response, custody) {
+function heldOutcome(response, custody, allowed, result) {
   try {
     if (Buffer.isBuffer(response) && response.length <= 10) {
       duplicatePrior(custody.result)
       const status = response.toString("latin1")
-      check(status === "R564|OTHER" || /^C564\.[2-4][0-9]$/.test(status))
+      check(allowed.test(status))
       checkedCapture(custody)
       return status
     }
-    return match(response, custody, duplicatePrior, "R564|DUPLICATE|63|60")
+    return match(response, custody, duplicatePrior, result)
   } catch { throw Error("Invalid held witness") }
+}
+
+export function verifyDuplicateWitness(response, custody) {
+  return heldOutcome(response, custody, /^(?:R564\|OTHER|C564\.[2-4][0-9])$/, "R564|DUPLICATE|63|60")
+}
+
+export function verifyWatchWitness(response, custody) {
+  return heldOutcome(response, custody, /^C567\.[2-4][0-9]$/, "R567|WATCH|63|60")
 }
 
 export function verifyInventory(response, custody) {
