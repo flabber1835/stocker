@@ -94,10 +94,10 @@ def capture(db, account: UUID) -> bytes:
         return _capture(db, account)
 
 
-def _match(intent, issued, receipt):
+def _match(intent, issued, receipt, *, daily=False):
     _require(receipt.request == intent.request)
     return journal._receipt(intent, issued, receipt.outcome, receipt.broker, receipt.quantity, receipt.gross,
-                            receipt.fee, receipt.filled, receipt.clock)
+                            receipt.fee, receipt.filled, receipt.clock, daily=daily)
 
 
 def restore(db, account: UUID, data: bytes, digest: str):
@@ -110,7 +110,7 @@ def restore(db, account: UUID, data: bytes, digest: str):
         _restore_locked(db, account, image, data, digest)
 
 
-def _restore_locked(db, account, image, data, digest, *, compound=False):
+def _restore_locked(db, account, image, data, digest, *, compound=False, daily=False):
     # Never attach to an existing writer, even for a different account.
     db.execute("LOCK TABLE roth_sim.fence IN ACCESS EXCLUSIVE MODE NOWAIT")
     _require(not db.execute("""
@@ -122,19 +122,22 @@ def _restore_locked(db, account, image, data, digest, *, compound=False):
         if isinstance(event, Stage):
             _require(event.plan.account == account)
             _require(not compound or event.recovery is None)
+            _require(event.statement is None or daily and compound and event.quiet is None)
             _require(compound or event.plan.defensive_bill is None)
             if event.quiet is not None:
                 _require(compound is True)
                 group = journal._quiet(db, event)
             else:
-                group = journal._claim(db, event.plan, event.evidence, event.issued, event.recovery)
+                group = journal._claim(db, event.plan, event.evidence, event.issued, event.recovery,
+                                       statement=event.statement)
             _require(tuple(i.request for i in group) == event.requests)
             identities.update((i.request, i) for i in group)
         else:
             intent = identities.get(event.request)
             _require(intent is not None)
             previous, issued = journal._original(db, intent)
-            updated = _match(intent, issued, event)
+            _require(not daily or event.quantity is None or event.outcome == "filled")
+            updated = _match(intent, issued, event, daily=daily)
             _require(journal._compatible(previous, updated))
             journal._save(db, intent, updated, event.clock)
     for conflict in image.conflicts:

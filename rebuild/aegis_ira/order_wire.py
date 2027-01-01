@@ -5,7 +5,7 @@ import re
 from typing import Callable
 from uuid import UUID
 
-from . import broker, guard
+from . import broker, daily_fees, guard
 from .guard_journal import Intent, _require
 
 
@@ -61,6 +61,7 @@ class Fee(guard.Record):
 class Reply:
     http: bytes = field(repr=False)
     fee: Fee | None = None  # Separate simulated posting, outside the HTTP response.
+    accrual: daily_fees.Accrual | None = None
 
 
 def _body(raw: bytes) -> bytes:
@@ -85,17 +86,25 @@ def _body(raw: bytes) -> bytes:
     return body
 
 
-def _decode(intent, reply):
+def _decode(intent, reply, *, daily=False):
     _require(type(reply) is Reply)
     body = _body(reply.http)
     fee = reply.fee
     try:
+        _require(fee is None if daily else reply.accrual is None)
         if fee is not None:
             _require(type(fee) is Fee)
             fee = Fee.model_validate(fee)
         seen = broker.decode(intent, body, fees={fee.order: fee.amount} if fee else None, require_fee=True)
         if fee is not None:
             _require(fee.order == seen.broker and fee.quantity == seen.quantity > 0)
+        if reply.accrual is not None:
+            _require(type(reply.accrual) is daily_fees.Accrual)
+            row = daily_fees.Accrual.model_validate(reply.accrual)
+            _require(row.account == intent.account and row.opening == intent.opening
+                     and row.order == seen.broker and row.quantity == seen.quantity > 0)
+            seen = seen.model_copy(update={"daily": row.charges, "fee": row.amount})
+            seen.receipt(intent)
         return seen
     except ValueError:
         raise broker.Malformed(body) from None
@@ -105,8 +114,10 @@ def _decode(intent, reply):
 class SimulatedOrders:
     account: UUID
     exchange: Callable[[bytes], Reply | Absent] = field(repr=False)
+    daily: bool = False
 
     def __post_init__(self):
+        _require(type(self.daily) is bool)
         _require(type(self.account) is UUID and self.account.int and callable(self.exchange))
 
     def _read(self, intent: Intent, method: str, *, before_post=None):
@@ -131,4 +142,4 @@ class SimulatedOrders:
                      and reply.account == self.account
                      and reply.client == broker.client_id(intent))
             return None
-        return _decode(intent, reply)
+        return _decode(intent, reply, daily=self.daily)

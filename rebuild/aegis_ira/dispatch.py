@@ -5,7 +5,7 @@ from time import monotonic_ns
 from typing import Callable
 from uuid import UUID
 
-from . import broker, capacity, execution as ex, guard, guard_journal as journal, pacing
+from . import broker, capacity, daily_fees, daily_statement, execution as ex, guard, guard_journal as journal, pacing
 from .guard_journal import _require
 
 
@@ -122,7 +122,8 @@ def _admission_time(started, earliest, end, cutoff):
 
 
 def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], guard.Evidence],
-               clock: Callable[[], datetime], *, checkpoint_source, eligible: Callable[[], Permission] | None = None):
+               clock: Callable[[], datetime], *, checkpoint_source, eligible: Callable[[], Permission] | None = None,
+               statement: daily_statement.Statement | None = None):
     """First claim of a later compound session. No proof survives the writer transaction."""
     from . import recheck, reentry
 
@@ -164,7 +165,14 @@ def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], gua
             ex._stop(ledger, reason)
             return None
 
-        group = ex._record_stage(ledger, binding, plan, evidence, issued, None)
+        if binding.order_protocol == daily_fees.PROTOCOL:
+            prior = ex._previous(ledger, binding)
+            _require(prior and prior.opening == plan.close and type(statement) is daily_statement.Statement)
+            statement = daily_statement.Statement.model_validate(statement)
+            daily_fees.settle(ledger, binding, prior, plan, statement, evidence.observed)
+        else:
+            _require(statement is None)
+        group = ex._record_stage(ledger, binding, plan, evidence, issued, None, statement=statement)
         provisional = recheck.after_claim(ledger, before, len(group))
         end = _time(clock)
         _require(end is not None and issued <= end)
@@ -202,7 +210,7 @@ def _current(ledger, binding, plan):
         result = receipts[command]
         if result[0] in ("partial", "filled"):
             original = ledger.original(command)[1]
-            ex._observation(command, delivery, result, original)
+            ex._observation(command, delivery, result, original, daily=binding.order_protocol == daily_fees.PROTOCOL)
         if result[0] == "filled":
             _require(not ready and delivery.attempted and delivery.seen and delivery.seen.status == "filled")
             _require(delivery.attempted_at and delivery.seen_at)
@@ -244,7 +252,7 @@ def _check(event, filled, remaining, reading, now):
     _require(len(e.sales) == len(sales) and sales == {
         s.asset: (s.broker, s.quantity, s.gross, s.fee, s.filled) for s in e.sales
     })
-    spent = sum((result[3] for c, result in filled.items() if c.side == "buy"), guard.ZERO)
+    spent = sum((result[3] + result[4] for c, result in filled.items() if c.side == "buy"), guard.ZERO)
     _require(max(guard.ZERO, plan.settled - spent) <= e.settled <= min(plan.settled, cash))
     net = sum((gross - fee for _, _, gross, fee, _ in sales.values()), guard.ZERO)
     if remaining and remaining[0].side == "sell" and _rotation(plan):
@@ -359,13 +367,22 @@ def _observe(command, peer, clock, *, handoff=None):
         return None, None, None
 
 
-def _record(ledger, command, observation, received, malformed):
+def _record(ledger, binding, plan, command, observation, received, malformed):
     if malformed is not None:
         return ex._incident(ledger, ex._delivery(ledger, command), "invalid_order", raw=malformed)
     if observation is None:
         ex._stop(ledger, "lost_receipt")
         return "unknown"
-    result = ex._record(ledger, command, observation, received=received)
+    daily = binding.order_protocol == daily_fees.PROTOCOL
+    if daily and observation.daily is not None:
+        _, commands, receipts, _ = ex._opening(ledger, binding, plan)
+        try:
+            daily_fees.review(ledger, plan, commands, receipts, incoming=(command, observation))
+        except ValueError:
+            return ex._incident(ledger, ex._delivery(ledger, command), "invalid_fill", incoming=observation)
+    result = ex._record(ledger, command, observation, received=received, daily=daily)
+    if daily and result == "unknown" and observation.status in ("canceled", "expired") and observation.quantity:
+        ex._stop(ledger, "incomplete")
     if result in ("canceled", "rejected"):
         ex._stop(ledger, result)
     if result == "unknown" and not observation.terminal:
@@ -390,8 +407,8 @@ def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], gua
     else:
         # The HTTP simulator needs the committed marker and final proof unique to this path.
         from .order_wire import SimulatedOrders
-        _require(binding.order_protocol == "simulated-http-v1"
-                 and type(peer) is SimulatedOrders and peer.account == binding.account)
+        _require(type(peer) is SimulatedOrders and peer.account == binding.account
+                 and peer.daily is (binding.order_protocol == daily_fees.PROTOCOL))
     with ex._writer(db, binding) as owned:
         if not owned:
             return "busy"
@@ -405,7 +422,7 @@ def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], gua
                 _require(_current(ledger, binding, plan) == result.state
                          and ledger.original(result.command) == result.original
                          and ex._delivery(ledger, result.command) == result.prior)
-                return _record(ledger, result.command, *observation)
+                return _record(ledger, binding, plan, result.command, *observation)
         except (ValueError, TypeError, ArithmeticError, KeyError):
             # The original transaction rolled back. Preserve the stop separately.
             with ex._transaction(db, binding, fixture=True) as ledger:
@@ -423,6 +440,13 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             ex._gate(db, binding)
             if delivery.seen is None:
                 ex._stop(ledger, "lost_receipt")
+            if binding.order_protocol == daily_fees.PROTOCOL:
+                if delivery.seen and delivery.seen.status in ("canceled", "expired"):
+                    ex._stop(ledger, "incomplete")
+                    return "held"
+                if ledger.execute("SELECT 1 FROM roth_execution.incidents WHERE request=%s LIMIT 1",
+                                  (command.request,)).fetchone():
+                    return "held"
             original = ledger.original(command)
             if original[0][0] in ("rejected", "canceled"):
                 ex._stop(ledger, "incomplete")
@@ -549,4 +573,4 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             return "held"
         finally:
             handoff.record(ledger, command)
-        return _record(ledger, command, *observation)
+        return _record(ledger, binding, plan, command, *observation)

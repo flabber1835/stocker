@@ -1,0 +1,122 @@
+"""Synthetic US NMS account charges under the 2026-12-11 retail schedule only."""
+from datetime import date
+from decimal import Decimal, ROUND_CEILING, localcontext
+from hashlib import sha256
+from uuid import UUID
+
+from stocker_batch.postgres import canonical_json
+
+from . import guard
+
+
+PROTOCOL = "simulated-daily-v1"
+_CENT = Decimal("0.01")
+
+
+class Charges(guard.Record):
+    cat: guard.Money
+    sec: guard.Money
+    taf: guard.Money
+
+    @property
+    def total(self):
+        return self.cat + self.sec + self.taf
+
+
+class Accrual(guard.Record):
+    account: UUID
+    opening: date
+    order: UUID
+    quantity: guard.Shares
+    charges: Charges
+    amount: guard.Money  # Increment since the previous confirmed order, never an order fee posting.
+
+
+def assess(shares: Decimal, sales: Decimal) -> Charges:
+    """Compute one daily cumulative ceiling per type, including both sides for CAT."""
+    with localcontext() as ctx:
+        ctx.prec = 80
+        if any(type(v) is not Decimal or not v.is_finite() or v < 0 or v >= 10**18
+               or v.as_tuple().exponent < -27 for v in (shares, sales)):
+            raise ValueError("Invalid simulated fee basis")
+        return Charges(cat=(shares * Decimal("0.000003")).quantize(_CENT, rounding=ROUND_CEILING),
+                       sec=(sales * Decimal("0.0000206")).quantize(_CENT, rounding=ROUND_CEILING),
+                       taf=guard.ZERO)
+
+
+def check_pin(ledger, binding, plan):
+    """Keep the first claim's fee evidence bound across restarts and both legs."""
+    from .guard_journal import _require
+
+    rows = ledger.execute("""
+        SELECT o.statement_hash, h.event->'statement' FROM roth_execution.openings o
+        JOIN roth_execution.history h ON h.account=o.account AND h.event->>'kind'='stage'
+            AND h.event->'plan'->>'opening'=%s
+        WHERE o.account=%s AND o.opening=%s ORDER BY h.sequence LIMIT 3
+    """, (plan.opening.isoformat(), plan.account, plan.opening)).fetchall()
+    _require(1 <= len(rows) <= 2 and (len(rows) == 1 or rows[1][1] is None))
+    pin, raw = rows[0]
+    if plan.opening == binding.first:
+        _require(pin is raw is None)
+    else:
+        _require(raw is not None and pin == sha256(canonical_json(raw)).hexdigest())
+
+
+def review(ledger, plan, commands, receipts, *, incoming=None) -> Charges:
+    """Replay in immutable execution order, never SQL row order or ticker sort order."""
+    from . import broker
+    from .guard_journal import _require
+
+    rows = ledger.execute("""
+        SELECT i.request,d.seen::text FROM roth_execution.intents i
+        JOIN roth_execution.delivery d USING(request)
+        WHERE i.account=%s AND i.opening=%s
+    """, (plan.account, plan.opening)).fetchall()
+    saved = dict(rows)
+    _require(len(rows) == len(saved) == len(commands))
+    shares = sales = guard.ZERO
+    previous = assess(shares, sales)
+    pending = False
+    if incoming is not None:
+        _require(incoming[0] in commands)
+    for command in commands:
+        raw = saved[command.request]
+        new = incoming is not None and incoming[0] == command
+        seen = incoming[1] if new else broker.Observation.model_validate_json(raw) if raw else None
+        result = receipts[command]
+        if seen is None or seen.daily is None:
+            _require((seen is None or seen.fee is None) and result[2] is None)
+            pending = True
+            continue
+        _require(not pending and seen.status == "filled" and seen.filled and seen.quantity > 0)
+        with localcontext() as ctx:
+            ctx.prec = 80
+            shares += seen.quantity
+            if command.side == "sell":
+                _require(seen.price is not None and seen.price.as_tuple().exponent >= -18)
+                sales += seen.quantity * seen.price
+            expected = assess(shares, sales)
+            _require(seen.daily == expected and seen.fee == expected.total - previous.total)
+        if not new:
+            receipt = seen.receipt(command)
+            _require(result == ("filled", seen.broker, seen.quantity, receipt.gross, seen.fee, seen.filled))
+        previous = expected
+    return previous
+
+
+def settle(ledger, binding, prior, plan, statement, observed, *, used=None):
+    """Reconcile a later posting once. Previous cash already reflects accruals."""
+    from . import daily_statement, execution as ex
+    from .guard_journal import _require
+
+    _require(plan.power - plan.cash == prior.power - prior.cash)
+    stage, commands, receipts, issued = ex._opening(ledger, binding, prior)
+    _require(stage != "rotation" and all(row[0] == "filled" for row in receipts.values()))
+    totals = ex._delivery(ledger, commands[-1]).seen.daily if commands else assess(guard.ZERO, guard.ZERO)
+    latest = max((row[5] for row in receipts.values()), default=issued)
+    if used is None:
+        rows = ledger.execute("""
+            SELECT event->'statement' FROM roth_execution.history WHERE event ? 'statement'
+        """).fetchall()
+        used = {item["key"] for (proof,) in rows for item in proof["debits"]}
+    daily_statement.verify(statement, prior, totals, earliest=latest, observed=observed, used=used)

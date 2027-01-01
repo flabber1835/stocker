@@ -15,7 +15,7 @@ from pydantic import Field
 from stocker_batch.planning import closing_calendar
 from stocker_batch.postgres import canonical_json
 
-from . import broker, guard_journal as journal
+from . import broker, daily_fees, guard_journal as journal
 from . import guard_recovery as replay
 from .guard import DefensiveBill, Digest, Evidence, Money, Plan, Record, evaluate, fingerprint, fixed
 from .guard_journal import Intent, _require
@@ -27,7 +27,7 @@ class Binding(Record):
     first: date
     capital: Money
     reuse_posted: bool = False
-    order_protocol: Literal["simulated-http-v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    order_protocol: Literal["simulated-http-v1", "simulated-daily-v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
     compound: bool = Field(default=False, exclude_if=lambda value: not value)
     defensive_bill: DefensiveBill = None
 
@@ -101,6 +101,7 @@ def _transaction(db, binding, *, fresh=False, fixture=False, sending=False, read
     _require(binding.defensive_bill is None or binding.compound and binding.reuse_posted)
     _require(binding.account.int and int(binding.mandate, 16) and binding.capital > 0)
     test = re.fullmatch("stocker_offline_test_[a-f0-9]{32}", db.info.dbname)
+    _require(binding.order_protocol != daily_fees.PROTOCOL or test and binding.compound)
     _require((test or not fixture and db.info.dbname == "aegis_roth_" + binding.account.hex)
              and db.autocommit and db.info.transaction_status == TransactionStatus.IDLE)
     with db.transaction(), localcontext() as ctx:
@@ -158,6 +159,8 @@ def _writer(db, binding):
 def initialize(db, binding: Binding):
     with _transaction(db, binding, fresh=True) as ledger:
         journal._create(ledger)
+        if binding.order_protocol == daily_fees.PROTOCOL:
+            db.execute("ALTER TABLE roth_execution.openings ADD COLUMN statement_hash text")
         if binding.compound:
             db.execute("""CREATE INDEX ON roth_execution.history (sequence)
                           WHERE event->>'recovery' IS NOT NULL""")
@@ -244,6 +247,9 @@ def _opening(db, binding, plan):
     _require(row and row[1] == fingerprint(plan))
     original, commands, receipts = journal._read(db, binding.account, row[:4])
     _require(original == plan)
+    if binding.order_protocol == daily_fees.PROTOCOL:
+        daily_fees.check_pin(db, binding, plan)
+        daily_fees.review(db, plan, commands, receipts)
     return row[2], commands, receipts, row[4]
 
 
@@ -279,7 +285,8 @@ def _previous(ledger, binding):
         for command, result in receipts.items():
             delivery = _delivery(ledger, command)
             _require(delivery.attempted_at and delivery.seen_at and delivery.seen)
-            _observation(command, delivery, result, ledger.original(command)[1])
+            _observation(command, delivery, result, ledger.original(command)[1],
+                         daily=binding.order_protocol == daily_fees.PROTOCOL)
     cash, balances, _, _ = journal._inventory(plan, receipts, issued)
     _require(ledger.execute("""
         SELECT proof FROM roth_execution.confirmed WHERE account=%s AND opening=%s AND stage=%s
@@ -360,8 +367,8 @@ def _claim(db, binding, plan, evidence, now, recovery):
     return _record_stage(db, binding, plan, evidence, now, recovery)
 
 
-def _record_stage(db, binding, plan, evidence, now, recovery):
-    group = journal._claim(db, plan, evidence, now, recovery)
+def _record_stage(db, binding, plan, evidence, now, recovery, *, statement=None):
+    group = journal._claim(db, plan, evidence, now, recovery, statement=statement)
     for command in group:
         db.execute("""
             INSERT INTO roth_execution.delivery (request,client) VALUES (%s,%s)
@@ -441,15 +448,16 @@ def _delivery_time(delivery, previous, issued, opening):
             _require(seen.instant and seen.filled == previous[5] and seen.fee == previous[4])
 
 
-def _observation(command, delivery, previous, issued):
+def _observation(command, delivery, previous, issued, *, daily=False):
     if delivery.seen is None:
         _require(not delivery.cancel and previous[0] == "unknown")
         return
     _require(delivery.attempted and not delivery.retired)
     _delivery_time(delivery, previous, issued, command.opening)
+    _require(daily or delivery.seen.daily is None)
     receipt = delivery.seen.receipt(command)
     if receipt:
-        _require(replay._match(command, issued, receipt) == previous)
+        _require(replay._match(command, issued, receipt, daily=daily) == previous)
     elif previous[0] != "unknown":
         _require(previous[0] == "partial")
 
@@ -480,7 +488,7 @@ def _carry(delivery, observation, received):
     return observation.model_copy(update=updates)
 
 
-def _record(db, command, observation, *, received=None):
+def _record(db, command, observation, *, received=None, daily=False):
     old, issued = journal._original(db, command)
     delivery = _delivery(db, command)
     _require(delivery.attempted)
@@ -502,12 +510,14 @@ def _record(db, command, observation, *, received=None):
         return _incident(db, delivery, "conflict", incoming=incoming)
     try:
         _order_time(observation, command.opening, issued, delivery.attempted_at, received)
+        _require(daily or observation.daily is None)
         receipt = observation.receipt(command)
         if observation.filled:
             _require(observation.instant >= (issued, 0))
         if receipt:
             event = journal._receipt(command, issued, receipt.outcome, receipt.broker,
-                                     receipt.quantity, receipt.gross, receipt.fee, receipt.filled, None)
+                                     receipt.quantity, receipt.gross, receipt.fee, receipt.filled, None,
+                                     daily=daily)
             _require(event == old or journal._compatible(old, event))
     except ValueError:
         return _incident(db, delivery, "invalid_fill", incoming=incoming)

@@ -15,6 +15,7 @@ from stocker_batch.json_fields import unique_keys
 from stocker_batch.paper_orders import valid_paper_symbol
 from stocker_batch.postgres import canonical_json
 
+from .daily_fees import Charges
 from .guard import Money, OffsetNs, Record, Shares, fill_time, fixed
 from .guard_journal import Intent, Receipt, _require
 
@@ -79,6 +80,7 @@ class Observation(Record):
     filled: datetime | None
     offset_ns: OffsetNs = 0
     fee: Money | None
+    daily: Charges | None = Field(default=None, exclude_if=lambda value: value is None)
     last_known: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
     created_at: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
     submitted_at: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
@@ -125,6 +127,8 @@ class Observation(Record):
         """Only complete, cumulative order evidence may update the economic ledger."""
         self._check_time()  # Copies updated after wire validation must still respect the evidence shape.
         _require(self.broker.int)
+        if self.daily is not None:
+            _require(self.status == "filled" and self.filled and self.quantity and self.fee is not None)
         if not self.quantity:
             _require(self.status in _OPEN | _CANCEL | {"rejected"}
                      and self.price is self.filled is self.fee is None)
@@ -140,7 +144,7 @@ class Observation(Record):
             gross = (self.quantity * self.price).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
         volume = self.quantity if intent.side == "sell" else gross
         _require(0 < gross < 10**16 and (self.fee is None or self.fee < gross)
-                 and (intent.side == "sell" or self.fee in (None, 0))
+                 and (intent.side == "sell" or self.daily is not None or self.fee in (None, 0))
                  and (volume == intent.size if self.status == "filled" else volume < intent.size))
         if self.filled is None or self.fee is None:
             return None

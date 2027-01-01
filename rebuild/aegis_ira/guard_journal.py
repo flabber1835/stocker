@@ -20,6 +20,7 @@ from stocker_batch.rc1_fractional_funding import HEADROOM_CENTS
 from stocker_batch.planning import closing_calendar
 
 from . import guard
+from .daily_statement import Statement
 from .guard import Digest, Evidence, Money, Plan, Record, Shares, evaluate, fingerprint, fixed
 
 
@@ -83,6 +84,7 @@ class Stage(Record):
     recovery: Recovery | None
     requests: tuple[Digest, ...]
     quiet: Quiet | None = Field(default=None, exclude_if=lambda value: value is None)
+    statement: Statement | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Receipt(Record):
@@ -452,7 +454,7 @@ def claim(db, plan: Plan, evidence: Evidence, now: datetime, *, recovery: Recove
         return _claim(db, plan, evidence, now, recovery)
 
 
-def _claim(db, plan, evidence, now, recovery):
+def _claim(db, plan, evidence, now, recovery, *, statement=None):
     with localcontext() as ctx:
         ctx.prec = 64
         plan = Plan.model_validate(plan)
@@ -467,13 +469,19 @@ def _claim(db, plan, evidence, now, recovery):
             _advance(db, plan, digest, evidence, side, recovery, now)
         except UniqueViolation:
             raise ValueError("Reused simulated recovery evidence") from None
+        if statement is not None:
+            pin = sha256(canonical_json(statement.model_dump(mode="json"))).hexdigest()
+            _require(db.execute("""
+                UPDATE roth_sim.openings SET statement_hash=%s
+                WHERE account=%s AND opening=%s AND statement_hash IS NULL
+            """, (pin, plan.account, plan.opening)).rowcount == 1)
         for i in group:
             db.execute("""
                 INSERT INTO roth_sim.intents (request, account, opening, asset, symbol, side, size, issued)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
             """, (i.request, i.account, i.opening, i.asset, i.symbol, i.side, i.size, now))
         _append(db, plan.account, Stage(plan=plan, evidence=evidence, issued=now,
-                                      recovery=recovery, requests=tuple(i.request for i in group)))
+                                      recovery=recovery, requests=tuple(i.request for i in group), statement=statement))
     return group
 
 
@@ -511,18 +519,19 @@ def _reported(intent, issued, outcome, broker, quantity, gross, fee, filled, clo
     return outcome, broker, quantity, gross, fee, filled
 
 
-def _within_intent(intent, event):
+def _within_intent(intent, event, *, daily=False):
     outcome, _, quantity, gross, fee, _ = event
     if quantity is None:
         return True
     volume = quantity if intent.side == "sell" else gross
-    return (intent.side == "sell" or fee == 0) and (
+    allowance = Decimal(HEADROOM_CENTS).scaleb(-2) if daily else guard.ZERO
+    return (intent.side == "sell" or fee <= allowance) and (
         volume == intent.size if outcome == "filled" else volume < intent.size)
 
 
-def _receipt(intent, issued, outcome, broker, quantity, gross, fee, filled, clock):
+def _receipt(intent, issued, outcome, broker, quantity, gross, fee, filled, clock, *, daily=False):
     event = _reported(intent, issued, outcome, broker, quantity, gross, fee, filled, clock)
-    _require(_within_intent(intent, event))
+    _require(_within_intent(intent, event, daily=daily))
     return event
 
 
