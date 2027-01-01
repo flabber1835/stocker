@@ -47,6 +47,11 @@ class Rotation:
         data["target"] = "0" if index == 1 else "1"
         if index == 1:
             data["assets"] = data["assets"][-1:]
+        self.prepare(data, (None, D(1), D(0))[index], missing_fee=missing_fee)
+        assert self.plan.capital == self.binding.capital
+
+    def prepare(self, data, previous_exposure, *, missing_fee=False):
+        close, day = date.fromisoformat(data["close"]), date.fromisoformat(data["next"])
         owned = tuple(transition.Position(asset=UUID(m["asset_id"]), symbol=m["symbol"], security=sid,
                                           quantity=self.positions[m["symbol"]])
                       for sid, m in data["marks"].items() if m["symbol"] in self.positions)
@@ -54,9 +59,9 @@ class Rotation:
         self.power = self.settled = self.cash  # Independent overnight settlement assumption.
         inv = transition.Inventory(account=self.binding.account, cash=self.cash, power=self.power,
                                    settled=self.settled, commitments=D(0), positions=owned,
-                                   previous_exposure=(None, D(1), D(0))[index], as_of=close, reconciled=True)
+                                   previous_exposure=previous_exposure, as_of=close, reconciled=True)
         self.plan = transition.bound(self.db, self.binding, data, inv)
-        assert self.plan.capital == self.binding.capital and self.plan.opening == day
+        assert self.plan.opening == day
         self.start, self.cutoff = guard.opening_window(close, day)
         self.now = self.start
         self.last_fill = None
@@ -65,6 +70,7 @@ class Rotation:
         self.sales, self.count = [], 0
         fees = {self.order_id(line.asset): D(0) for line in self.plan.lines if line.sell and not missing_fee}
         self.peer = broker.synthetic(self.binding.account, self.wire, fees=fees)
+        return inv
 
     def order_id(self, asset):
         # Each asset is traded at most once per session.
@@ -231,7 +237,9 @@ def test_bill_sale_without_fee_evidence_stays_unknown(defensive):
     assert len(defensive.orders) == 42
 
 
-def test_exact_formation_cannot_claim_twenty_buys_without_rounding_reserve(account):
+def test_exact_formation_cannot_claim_twenty_buys_without_rounding_reserve(account, monkeypatch):
+    # Simulate an old planner. The separate dispatch check must still refuse it.
+    monkeypatch.setattr(transition, "_reserve_rounding", lambda allocation, *_: allocation)
     account.opening(0, exact=True)
     buys = {line.symbol: line.buy for line in account.plan.lines}
     assert list(buys) == [sid * 3 for sid in NAMES] and set(buys.values()) == {D(6250)}
@@ -255,10 +263,101 @@ def test_exact_formation_cannot_claim_twenty_buys_without_rounding_reserve(accou
     assert ex.previous(account.db, account.binding) is None and not account.calls
 
 
-def test_exact_return_blocks_before_selling_bill(defensive):
+def test_exact_return_blocks_before_selling_bill(defensive, monkeypatch):
+    monkeypatch.setattr(transition, "_reserve_rounding", lambda allocation, *_: allocation)
     defensive.opening(2, exact=True)
     assert sum(line.buy for line in defensive.plan.lines) == defensive.binding.capital
     assert guard.evaluate(defensive.plan, defensive.evidence(), defensive.now).reason == "funding"
     assert defensive.claim() is None
     assert ex.halted(defensive.db, defensive.binding) == "proceeds_review"
     assert set(defensive.positions) == {"BIL"} and len(defensive.orders) == 41
+
+
+def _exact_budget(run):
+    gross = {line.symbol: line.buy for line in run.plan.lines if line.buy}
+    assert list(gross) == sorted(STOCKS)
+    assert list(gross.values()) == [D(6250)] * 19 + [D("6249.90")]
+    assert sum(gross.values()) + rc1_posted.rounding_buffer(gross, run.binding.capital) == D(125000)
+    return guard.fingerprint(run.plan)
+
+
+def _exact_purchases(run, sealed):
+    buys = run.stage("buy", 20)
+    assert [cmd.symbol for cmd in buys] == sorted(STOCKS)
+    assert [cmd.size for cmd in buys] == [D(6249)] * 19 + [D("6248.90")]
+    assert run.positions == {s: D("62.489") if s == "TTT" else D("62.49") for s in STOCKS}
+    assert run.cash == run.power == D("20.10") and run.now < run.cutoff
+    assert ex.halted(run.db, run.binding) is None and ex.previous(run.db, run.binding) == run.plan
+    assert guard.fingerprint(run.plan) == sealed
+
+
+@pytest.fixture
+def exact_return(account):
+    r = account
+    r.opening(0, exact=True)
+    _exact_purchases(r, _exact_budget(r))
+    r.opening(1, exact=True)
+    assert [(line.symbol, line.buy) for line in r.plan.lines if line.buy] == [("BIL", D(125000))]
+    r.stage("sell", 20)
+    assert not r.positions and r.cash == r.power == D(125000)
+    r.stage("buy", 1)
+    r.confirmed({"BIL"}, 21)
+    r.opening(2, exact=True)
+    assert r.cash == r.power == r.settled == D(1)
+    assert len(r.orders) == r.calls.count("POST") == 41
+    return r, _exact_budget(r)
+
+
+def test_exact_basket_rotates_to_bill_and_back_without_resizing_orders(exact_return):
+    r, sealed = exact_return
+    sale, = r.stage("sell", 1)
+    assert (sale.symbol, sale.size) == ("BIL", D("1249.99"))
+    assert r.cash == r.power == D(125000) and r.settled == D(1) and not r.positions
+    _exact_purchases(r, sealed)
+    assert len(r.orders) == r.calls.count("POST") == 62
+
+
+def test_exact_return_needs_permission_before_selling_bill(exact_return):
+    r, sealed = exact_return
+    assert guard.evaluate(r.plan, r.evidence(), r.now).stage == "sell"
+    assert dispatch.begin(r.db, r.binding, r.plan, r.evidence(), r.now, eligible=None) is None
+    assert ex.halted(r.db, r.binding) == "proceeds_review"
+    assert r.positions == {"BIL": D("1249.99")} and guard.fingerprint(r.plan) == sealed
+    assert len(r.orders) == r.calls.count("POST") == 41
+
+
+def test_exact_return_needs_posted_power_even_if_cash_covers_the_basket(exact_return):
+    r, sealed = exact_return
+    sales = r.stage("sell", 1, lag="power")
+    assert r.cash == D(125000) and r.power == D(1) and not r.positions
+    assert ex.halted(r.db, r.binding) == "stage_evidence"
+    assert ex.lookup(r.db, r.binding, r.plan) == sales and guard.fingerprint(r.plan) == sealed
+    assert len(r.orders) == r.calls.count("POST") == 42
+
+
+def test_one_cent_worse_bill_sale_cannot_trim_the_last_stock_again(exact_return):
+    r, sealed = exact_return
+    sale, = r.claim()
+    assert (sale.side, sale.symbol, sale.size) == ("sell", "BIL", D("1249.99"))
+    r.command = sale
+    delay = timedelta(seconds=EMPIRICAL[0])
+    r.now = r.pacer.reserve(r.earliest - READ, READ_COST + 3, READ + delay + POSTING) + READ
+    assert r.step(r.cutoff) == "pending"
+    r.now += delay
+    # 1249.99 × 99.999992 = 124998.99000008. Cash still covers every
+    # gross budget, but only nine cents of the required ten remain.
+    r.orders[broker.client_id(sale)].update(status="filled", filled_qty="1249.99",
+        filled_avg_price="99.999992", filled_at=r.now.isoformat())
+    assert r.step(r.cutoff) == "filled"
+    r.sales.append(guard.Sale(asset=sale.asset, broker=r.order_id(sale.asset),
+        quantity=sale.size, gross=D("124998.99"), fee=D(0), filled=r.now))
+    assert r.positions.pop("BIL") == sale.size
+    r.now += POSTING
+    r.cash = r.power = D("124999.99")
+    r.now = r.pacer.reserve(r.now, READ_COST, READ) + READ
+    assert r.step(r.cutoff) == "confirmed"
+    assert r.cash - sum(line.buy for line in r.plan.lines) == D("0.09")
+    assert guard.evaluate(r.plan, r.evidence(), r.now).reason == "funding"
+    assert r.claim() is None and ex.halted(r.db, r.binding) == "proceeds_review"
+    assert guard.fingerprint(r.plan) == sealed and ex.lookup(r.db, r.binding, r.plan) == (sale,)
+    assert len(r.orders) == r.calls.count("POST") == 42

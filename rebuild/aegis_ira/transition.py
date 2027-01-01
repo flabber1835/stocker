@@ -1,7 +1,7 @@
 """Held, one-way conversion from a verified Max projection and reconciled inventory."""
 
 from datetime import date
-from decimal import Decimal, localcontext
+from decimal import Decimal, ROUND_FLOOR, localcontext
 from typing import Annotated
 from uuid import UUID
 
@@ -14,7 +14,7 @@ from stocker_batch.testudo_scaling import Mark
 from stocker_batch.v3_allocation import BILL
 
 from . import execution, guard
-from .sizing import _read
+from .sizing import _read, _reserve_rounding
 
 ZERO = guard.ZERO
 
@@ -102,6 +102,14 @@ def _allocate(model, inventory, *, account, cap, reuse_posted, compound=False):
         require(available >= 0)
         allocation = sizing._allocate(book, nav, exposure, cash=available, balances=balances,
                                       quotes=prices, resize=prior != exposure, carry={}, max_episodes=True)
+        if compound and inv.cash == inv.power == inv.settled:
+            # The pre-sale estimate is only a sizing ceiling. Dispatch still
+            # requires the actual sale receipts, permissions and posted funds.
+            estimate = available
+            if reuse_posted and allocation.retain:
+                exits = sum((balances[sid] - qty) * prices[sid] for sid, qty in allocation.retain.items())
+                estimate += exits.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+            allocation = _reserve_rounding(allocation, estimate, model["marks"])
         lines = []
         for sid in sorted(balances.keys() | allocation.budgets.keys()):
             start = balances.get(sid, ZERO)
