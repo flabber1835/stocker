@@ -152,7 +152,7 @@ def _restore_contexts(db, due, receipts, observations):
         _supplement(WORK, obs, None)
 
 
-def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, check_only):
+def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, check_only, rebuilt=None):
     """Keep the latest native supplement even when an earlier close requires review."""
     require(db.read_only is True and db.autocommit and due >= FIRST)
     require(db.execute("SHOW transaction_read_only").fetchone() == ("on",))
@@ -161,7 +161,9 @@ def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, ch
     observations = dict(db.execute("SELECT session, digest FROM testudo_evidence.days")) if receipts else {}
     if root == WORK and not check_only:
         _restore_contexts(db, due, receipts, observations)
-    tip = ledger.restore(root, seed, anchor, controller, reading, receipts, observations, not check_only)
+    require(rebuilt is None or (check_only is True and root != WORK and acquire is None))
+    restart = {} if rebuilt is None else {"rebuilt": rebuilt}
+    tip = ledger.restore(root, seed, anchor, controller, reading, receipts, observations, not check_only, **restart)
     require(tip.reading.session <= due)
     if tip.reading.session != FIRST:
         old = _observation(

@@ -147,9 +147,9 @@ def _separate(previous, current, terms, selected, codes, event):
                     require(len(isin) == 12 and isin[2:11] not in codes)
 
 
-def _absent(state, selected, codes, *, prior):
+def _absent(state, selected, codes, *, prior, count=63):
     ids = {value for item in selected.values() for value in (item.sid, item.key)}
-    require(len(state["books"]) == 63 and ids.intersection(state["prices"]) == prior)
+    require(type(count) is int and len(state["books"]) == count >= 61 and ids.intersection(state["prices"]) == prior)
     for portfolio in state["books"].values():
         b = portfolio.book
         require(not b.pending and (not b.preference or b.preference.security_id not in ids)
@@ -166,11 +166,12 @@ class Comparison:
     selected: dict
     original: object
     watches: dict
+    count: int = 63
 
     def check_tip(self, state):
         require(state["session"] == str(self.day) and state["announcements"] == self.watches
                 and _listings(state["assets"], state.get("identities", {}), self.symbols, self.codes) == self.selected)
-        _absent(state, self.selected, self.codes, prior=set())
+        _absent(state, self.selected, self.codes, prior=set(), count=self.count)
 
 
 def _check_prior(watches, selected, parent, old, new):
@@ -188,7 +189,7 @@ def _screen(state, obs, previous, terms, unheld):
     return current, audit
 
 
-def compare(state, observation, previous, terms, *, unheld):
+def compare(state, observation, previous, terms, *, unheld, counts=(63, 63)):
     """Retain a revision as a risk warning only, after the normal screen refuses it."""
     require(terms.get("entitlements") is not None and not terms.get("legacy_schedule")
             and not terms.get("legacy_model") and callable(unheld))
@@ -208,7 +209,8 @@ def compare(state, observation, previous, terms, *, unheld):
     _directory(observation, selected, symbols)
     _separate(previous, observation.actions, terms, selected, codes, new["id"])
     parent, child = (selected[name] for name in symbols)
-    _absent(state, selected, codes, prior={parent.sid})
+    before, after = counts
+    _absent(state, selected, codes, prior={parent.sid}, count=before)
     require(unheld(session_input(new["record_date"]), parent.sid, parent.name) is True)
 
     earlier, revised = _watch(old), _watch(new)
@@ -230,4 +232,4 @@ def compare(state, observation, previous, terms, *, unheld):
     _check_prior(state["announcements"], selected, parent.key, earlier, revised)
     record = dict(rule="spin-watch", symbol=parent.name, ex_date=revised["due"],
                   prior=earlier["fingerprint"], current=revised["fingerprint"])
-    return actual, reference, [*audit, record], Comparison(day, symbols, codes, selected, baseline, watches)
+    return actual, reference, [*audit, record], Comparison(day, symbols, codes, selected, baseline, watches, after)

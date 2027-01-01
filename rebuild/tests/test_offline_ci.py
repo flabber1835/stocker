@@ -50,6 +50,9 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_roth_watch::test_postclose_cannot_introduce_exposure_or_lose_either_watch[peer]",
     "tests.test_roth_watch_replay::test_generic_replay_checks_unmodified_economics_on_both_builds",
     "tests.test_roth_watch_replay::test_no_witness_on_disagreement[old-only-44]",
+    "tests.test_roth_watch_journal::test_native_cold_replay_matches_held_journal_and_carries_risk",
+    "tests.test_roth_watch_runtime::test_same_reader_in_guest_and_portable_kit",
+    "tests.test_roth_watch_runtime::test_bad_reader_refused_before_import[pin]",
     "tests.test_roth_spin::test_inventory_reports_independent_simultaneous_findings",
     "tests.test_roth_spin::test_identity_inventory_reproduces_only_the_typed_refusal",
     "tests.test_roth_spin_reader::test_native_pair_requires_the_original_conflict_and_exact_inputs",
@@ -133,6 +136,8 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_roth_spin::test_preserve",
     "tests.test_roth_watch::test_preserve",
     "tests.test_roth_watch_replay::test_preserve",
+    "tests.test_roth_watch_journal::test_preserve",
+    "tests.test_roth_watch_runtime::test_preserve",
     "tests.test_roth_spin_witness::test_preserve",
     "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history",
     "tests.test_aegis_archive_days::test_day[True]",
@@ -184,7 +189,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 113
+    assert len(offline_ci.REQUIRED) == 116
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
@@ -238,6 +243,7 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
                    "aegis_capture/difference.py", "aegis_capture/preserve.py", "aegis_capture/rate.py",
                    "aegis_capture/rate_rule.py", "aegis_capture/replay.py",
                    "aegis_capture/spin.py", "aegis_capture/lab.py", "aegis_capture/watch.py",
+                   "aegis_capture/daily.py", "aegis_backup/watch_runtime.py",
                    "stocker_batch/aegis_reviewed.py", "aegis_backup/roth_runtime.py",
                    "aegis_ops/ops_entry.py", "aegis_ira/evidence.py", "aegis_ira/broker.py", "aegis_ira/execution.py",
                    "aegis_ira/execution_recovery.py", "aegis_ira/vault.py", "aegis_ira/transition.py",

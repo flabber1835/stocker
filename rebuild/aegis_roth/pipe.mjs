@@ -9,6 +9,7 @@ import { createReadStream, existsSync, lstatSync, readFileSync, realpathSync } f
 
 export const limit = 384 * 1024 * 1024
 const day = ["context.json", "day.json", "observation.gz"]
+const deployedReader = import.meta.url.endsWith("/watch568/pipe.mjs")
 const python = "/home/stocker-testudo/testudo/release-0a1c5525d/.venv/bin/python"
 export const hash = data => createHash("sha256").update(data).digest("hex")
 
@@ -215,6 +216,34 @@ export function decode(bytes, action, width = 4) {
   return { result, files }
 }
 
+// Only the installed journal reader and offline Session projection use this
+// framed prefix. The fixed interpreter, identity and network flags stay intact.
+export function readerCommand(args) {
+  const role = args.at(-1)
+  check(["restore", "advance", "seed", "collect", "project"].includes(role) &&
+    args.at(-3) === "-c" && (role !== "collect") === args.includes("--net"))
+  const original = args.at(-2)
+  const guest = role === "project" ?
+    readFileSync(new URL("guest.py", import.meta.url), "utf8").replaceAll("\r\n", "\n") : original
+  const implementation = guest.split("# Begin daily reader\n")[1]?.split("# End daily reader\n")[0]
+  const before = "    from aegis_backup import portable, recovery\n"
+  check(implementation?.startsWith("def install_reader(") && original.split(before).length === 2 &&
+    original.indexOf(before) > original.indexOf("def main():") && !original.includes("    install_reader(sys.stdin.buffer)"))
+  const script = (role === "project" ? implementation + "\n" : "") +
+    original.replace(before, "    install_reader(sys.stdin.buffer)\n" + before)
+  return [...args.slice(0, -2), script, role]
+}
+
+export function readerInput(input) {
+  const url = new URL("watch568.bin", import.meta.url)
+  const stat = lstatSync(url)
+  check(stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= 1048576)
+  const source = readFileSync(url)
+  check(source.length === stat.size)
+  const parts = Buffer.isBuffer(input) ? [input] : input.data
+  return { data: [size(source.length), source, ...parts] }
+}
+
 export function transact(action, pins, shared = new Map(), frame = new Map(), provider = null,
   probe = false, offset = 0, review = null) {
   check(typeof probe === "boolean" && (!probe || action === "collect"))
@@ -225,7 +254,7 @@ export function transact(action, pins, shared = new Map(), frame = new Map(), pr
   for (const name of names) modules.set(name, readFileSync(new URL(name, import.meta.url)))
   if (action === "collect" && !probe) {
     const name = "issuer-reference.json"
-    const file = new URL(name, import.meta.url)
+    const file = new URL(deployedReader ? "../" + name : name, import.meta.url)
     if (existsSync(file)) {
       const stat = lstatSync(file)
       check(stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= 10 << 20)
@@ -239,7 +268,9 @@ export function transact(action, pins, shared = new Map(), frame = new Map(), pr
   if (review) header.retention = 1
   const input = encode(header, modules, shared, frame)
   try {
-    const output = execute(command(action), input, limit, 1250000, review && { ...review, selected: pins })
+    const args = command(action)
+    const output = execute(deployedReader ? readerCommand(args) : args, deployedReader ? readerInput(input) : input,
+      limit, 1250000, review && { ...review, selected: pins })
     const reply = decode(output, probe ? "restore" : action)
     if (action === "advance") reply.delta = true
     if (action === "seed") check(reply.result.page)

@@ -192,7 +192,7 @@ function stage(folder, files) {
   return objects
 }
 
-function publish(root, seed, { result, files, delta, staged }, previous, exchange) {
+function publish(root, seed, { result, files, delta, staged }, previous, exchange, beforeSelect) {
   const folder = join(root, "shared")
   const objects = staged ?? Array.from(files, ([name, data]) => ({ name, size: data.length, sha: hash(data) }))
   if (delta) {
@@ -231,8 +231,28 @@ function publish(root, seed, { result, files, delta, staged }, previous, exchang
     if (!existsSync(origin)) write(origin, anchor(seed, row))
     checkOrigin(root, seed, row)
   }
+  if (beforeSelect) beforeSelect()
   write(join(root, "current.json"), body)
   return row
+}
+
+// One externally witnessed successor of a held seed. Never use a diagnostic
+// result as a generation, or leave a pending input for scheduled Market.
+export function adopt(root, seed, frame, witness, beforeSelect, exchange = transact) {
+  const prior = load(root, seed)
+  check(prior.source === "seed" && prior.result.next === witness.close &&
+    prior.result.shared_sha256 === witness.prior_shared && prior.result.lineage === witness.previous &&
+    typeof beforeSelect === "function")
+  const shared = readObjects(join(root, "shared"), prior)
+  const batch = exchange("advance", pins(prior.result), shared, frame)
+  const { result, files } = batch
+  const { next, deadline, ...verified } = result
+  check(batch.delta === true && !batch.staged && same(result, witness) &&
+    next === witness.next && deadline === witness.deadline &&
+    result.books === witness.books && result.voters === witness.voters &&
+    files.get(result.close + ".sha256")?.equals(Buffer.from(witness.frame + "\n")) &&
+    isDeepStrictEqual(JSON.parse(files.get(result.shared_sha256 + ".verified.json")), verified))
+  return publish(root, seed, batch, prior, exchange, beforeSelect)
 }
 
 export function restore(folder, row, exchange = transact) {

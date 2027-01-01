@@ -1,5 +1,6 @@
 """Rebuild a private Aegis Max journal without loading existing positions or votes."""
 
+from dataclasses import replace
 from datetime import date
 from functools import partial
 import json
@@ -57,6 +58,7 @@ def _rebuild(work, db, snapshot, seed, actions, contexts, dates, receipts, due, 
     controller, reading = daily.aegis_max.checked(snapshot)
     require(reading.session == daily.FIRST)
     tip = ledger.restore(work, seed, anchor, controller, reading, {}, {})
+    tip = replace(tip, comparisons=())
     prior = earlier
     for day in dates:
         require(day == tip.reading.next_open)
@@ -74,7 +76,7 @@ def _rebuild(work, db, snapshot, seed, actions, contexts, dates, receipts, due, 
     # The normal restart path verifies the decisions, ballots, observation hashes
     # and checkpoint again, starting from a separately replayed controller.
     restored = daily.process(db, work, due=due, seed=seed, prior_actions=earlier, anchor=anchor,
-                             snapshot=snapshot, acquire=None, check_only=True)
+                             snapshot=snapshot, acquire=None, check_only=True, rebuilt=tip if tip.comparisons else None)
     require(restored.lineage == tip.lineage and restored.reading == tip.reading
             and ledger.serialize(restored.state) == ledger.serialize(tip.state))
     require(receipts == _evidence(db, contexts, dates, forensic=forensic))

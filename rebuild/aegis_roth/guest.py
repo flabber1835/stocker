@@ -279,6 +279,46 @@ def _run(root, action, pipe, output):
     send(output, describe(result), shared, extra)
 
 
+# Begin daily reader
+def install_reader(stream):
+    """Mount a closed list of authenticated modules for this process only."""
+    import atexit
+    from hashlib import sha256
+    from tempfile import TemporaryDirectory
+    from importlib import import_module
+
+    names = ("aegis_capture/daily.py", "aegis_capture/rate_rule.py", "aegis_capture/watch.py",
+             "deploy/aegis_cold_journal.py", "deploy/aegis_daily.py",
+             "stocker_batch/aegis_journal.py", "stocker_batch/aegis_reviewed.py")
+    expected = "9c87d2b7508ed93ff19a8c2f22df9bb92e639579c90e092decc00d3506d6a863"
+    count = int.from_bytes(stream.read(4), "big")
+    if not 0 < count <= 1 << 20:
+        raise ValueError("Invalid reader size")
+    raw = stream.read(count)
+    if len(raw) != count or sha256(raw).hexdigest() != expected:
+        raise ValueError("Unverified reader")
+    files = json.loads(raw)
+    if tuple(files) != names:
+        raise ValueError("Unexpected reader contents")
+    work = TemporaryDirectory(prefix="held-reader-")
+    atexit.register(work.cleanup)
+    root = Path(work.name)
+    for name in names:
+        target = root / name
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        target.write_bytes(files[name].encode("utf-8"))
+    for package in ("deploy", "stocker_batch"):
+        module = import_module(package)
+        module.__path__ = [str(root / package), *module.__path__]
+    (root / "aegis_capture/__init__.py").touch(mode=0o600)
+    sys.path.insert(0, str(root))
+    for name in names:
+        key = name[:-3].replace("/", ".")
+        if Path(import_module(key).__file__) != root / name:
+            raise ValueError("Mixed reader versions")
+# End daily reader
+
+
 def main():
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
