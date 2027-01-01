@@ -139,7 +139,14 @@ def _paired():
     """One comparison per cold build. All earlier dates retain the installed behavior."""
     require(cold.ledger is log and log.aegis_amendments is aegis_amendments)
     original = aegis_amendments.screen
+    ordinary = getattr(log, "_ordinary_audit", None)  # Absent in the original frozen guest.
     witnessed = []
+
+    def check(day, audit):
+        if day == _DAY:
+            require(bool(witnessed) and log.encode(audit) == log.encode(witnessed))
+        else:
+            ordinary(day, audit)
 
     def screen(state, observation, previous, terms, *, unheld=None):
         if observation.receipt.session != _DAY:
@@ -150,9 +157,13 @@ def _paired():
 
     aegis_amendments.screen = screen
     try:
+        if ordinary is not None:
+            log._ordinary_audit = check
         yield witnessed
         require(len(witnessed) in (1, 2) and aegis_amendments.screen is screen)
     finally:
+        if ordinary is not None:
+            log._ordinary_audit = ordinary
         aegis_amendments.screen = original
 
 

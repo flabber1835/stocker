@@ -14,7 +14,7 @@ import tempfile
 from uuid import UUID
 
 from . import aegis_amendments, aegis_books as books, aegis_cash, aegis_market, aegis_max, aegis_panel
-from . import testudo, testudo_scaling
+from . import aegis_reviewed, testudo, testudo_scaling
 from .aegis_books import require
 from .json_fields import unique_keys
 from .v3_allocation import BILL
@@ -121,6 +121,17 @@ def _ballot(controller, reading):
     return votes
 
 
+def _ordinary_audit(day, audit):
+    require(type(audit) is list and all(row["rule"] != "unowned-rate" for row in audit))
+
+
+def _check_reviews(day, review, audit, lineage):
+    if review is None:
+        _ordinary_audit(day, audit)
+    else:
+        review.outcome(audit, digest(encode(audit)), lineage)
+
+
 def restore(root, seed, anchor, controller, reading, receipts, observations, repair=True, *, predecessor=False):
     """Recompute the full controller path from accepted marks, including all elections."""
     pin = anchor
@@ -141,11 +152,16 @@ def restore(root, seed, anchor, controller, reading, receipts, observations, rep
                 == aegis_cash.evidence(day, row["receipt"], row["observation"]))
         context = read(root / "context" / path.name)
         require(digest(context) == row["supplement"])
+        lineage = digest(raw)
+        review = aegis_reviewed.lookup(day)
+        if review is not None:
+            review.inputs(pin, receipts[day], observations[day], row["supplement"])
+        _check_reviews(day, review, row.get("action_reviews", []), lineage)
         close = aegis_max.Close.model_validate_json(encode(row["close"]))
         require(close.session == day)
         reading = controller.advance(close)
         require(row["decision"] == decision(reading) and row["ballot"] == _ballot(controller, reading))
-        pin = digest(raw)
+        pin = lineage
         expected = row["checkpoint"]
     cache = root / ("previous.gz" if predecessor else "latest.gz")
     if expected is None:
@@ -195,35 +211,52 @@ def _renames(state, cross):
             yield dict(rule="rename-warmup", listing=key, prior=old["ticker"], current=current["ticker"])
 
 
+def _advance(controller, state, close):
+    reading = controller.advance(close)
+    books.validate(state, controller)
+    return reading, decision(reading), _ballot(controller, reading)
+
+
 def transition(tip, controller, observation, previous, supplement, decode, *, unheld=None):
     """Rebuild a canonical close from inputs only. Only the caller's controller advances."""
     day = observation.receipt.session
     require(tip.reading.next_open == day and observation.receipt.version == "rc1-daily-1")
+    context_digest = digest(supplement)
+    review = aegis_reviewed.lookup(day)
+    if review is not None:
+        review.inputs(tip.lineage, observation.receipt_sha256, observation.digest, context_digest)
     prices, yields, *extra = decode(supplement, day, observation)
     require(len(extra) <= 1)
     context = market_context(tip.state, day, prices, yields)
-    cross, reference, audit = aegis_amendments.screen(
+    screen = aegis_amendments.screen if review is None else review.compare
+    cross, reference, audit = screen(
         tip.state, observation, previous, extra[0] if extra else {}, unheld=unheld)
+    if review is None:
+        _ordinary_audit(day, audit)
     state, close = books.advance(tip.state, controller, cross, context)
     raw = serialize(state)
-    if reference is not None:
-        expected = _compare(tip, controller, context, reference, raw, close)
     audit.extend(_renames(tip.state, cross))
-    reading = controller.advance(close)
-    books.validate(state, controller)
+    if reference is None:
+        require(review is None)
+        reading, result, ballot = _advance(controller, state, close)
+    else:
+        # Use the independent copy until the full entry has been verified.
+        result, ballot = _compare(tip, controller, context, reference, raw, close)
     positions = _positions(state)
-    ballot = _ballot(controller, reading)
-    result = decision(reading)
-    if reference is not None:
-        require((result, ballot) == expected)
     entry = encode(dict(version=VERSION, session=str(day), previous=tip.lineage,
                         receipt=observation.receipt_sha256, observation=observation.digest,
-                        supplement=digest(supplement), checkpoint=digest(raw), positions=positions,
+                        supplement=context_digest, checkpoint=digest(raw), positions=positions,
                         ballot=ballot, rate_asof=str(context.rate_asof), rise_bp=context.rise_bp,
                         close=close.model_dump(mode="json"), decision=result,
                         **({"action_reviews": audit} if audit else {}),
                         **aegis_cash.evidence(day, observation.receipt_sha256, observation.digest)))
-    return Verified(state, reading, digest(entry)), entry, raw
+    lineage = digest(entry)
+    if review is not None:
+        review.outcome(audit, digest(encode(audit)), lineage)
+    if reference is not None:
+        reading, actual, votes = _advance(controller, state, close)
+        require((actual, votes) == (result, ballot))
+    return Verified(state, reading, lineage), entry, raw
 
 
 def append(root, tip, controller, observation, previous, supplement, decode, *, unheld=None):

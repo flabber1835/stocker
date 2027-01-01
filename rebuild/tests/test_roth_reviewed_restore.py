@@ -1,0 +1,260 @@
+"""A private comparison is insufficient until every cold reader can reconstruct the same close."""
+
+from copy import deepcopy
+from datetime import timedelta
+from decimal import Decimal
+import gzip
+import json
+from types import SimpleNamespace as NS
+from uuid import UUID
+
+import pytest
+
+from aegis_backup import archive, archive_commit as commit, archive_days, archive_store as store
+from aegis_backup import capture, database, envelope, recovery
+from aegis_capture import replay
+from aegis_ira import projection, sizing
+from aegis_roth import advance
+from deploy import aegis_cold_journal as cold
+from stocker_batch import aegis_journal as log, aegis_reviewed as reviewed, rc1_actions, testudo_evidence
+from stocker_batch.postgres import canonical_json
+from stocker_batch.v3_actions import Claim
+from stocker_batch.v3_entries import Holding
+from test_aegis_actions import OTHER
+from test_aegis_amendments import CASH, SOURCE, _capture, _cash
+from test_aegis_archive_replay import TOOLS
+from test_roth_rate import _ownership_snapshot
+import test_roth_rate_rollover as sample
+
+
+PRIOR, DEC, MON = sample.PRIOR, sample.DEC, sample.MON
+FIRST = sample.closing_calendar(PRIOR).previous_session(PRIOR).date()
+CLAIM = Claim(security_id="S1", amount="1.25", kind="dividend", source=SOURCE, remaining=1)
+CONTEXT = b'{"schema":"aegis-context/5"}'
+
+
+def _seed(monkeypatch):
+    # The frozen ownership reader requires a numeric id. The second listing has a
+    # separately accrued right in one helper, unrelated to the 20 invested names.
+    assets, terms = sample._assets, sample._terms
+
+    def universe():
+        rows = assets()
+        rows[str(UUID(int=1))]["sid"] = "7"
+        return rows
+
+    def actions(day, amount):
+        other = _cash(41, "2026-12-08", str(MON), symbol="T1", cusip=OTHER, special=day > PRIOR)
+        return _capture(day, [*terms(day, amount).groups[CASH], other])
+
+    monkeypatch.setattr(sample, "PRIOR", FIRST)
+    monkeypatch.setattr(sample, "_assets", universe)
+    monkeypatch.setattr(sample, "_terms", actions)
+    tip, controller = sample._seed()
+    books = tip.state["books"]
+    voter = max(key for key in books if key != log.books.MAIN)
+    helper = books[voter].book
+    credited = helper.model_copy(update=dict(initialized=True, formation_started=True, claims=(CLAIM,),
+                                             cash=helper.cash - CLAIM.amount))
+    books[voter] = books[voter].model_copy(update=dict(book=credited))
+    tip.state["delayed"] = {SOURCE: str(MON)}
+    lots = tuple(Holding(slot=i - 2, security_id=f"S{i}", issuer_id=f"I{i}", shares=14,
+                         entry_signal=160 + i, peak=165 + i, reviewed=False, age=15) for i in range(2, 22))
+    value = sum(Decimal(str(tip.state["prices"][lot.security_id])) * lot.shares for lot in lots)
+    main = books[log.books.MAIN]
+    invested = main.book.model_copy(update=dict(initialized=True, formation_started=True,
+                                                 holdings=lots, cash=main.book.cash - value))
+    books[log.books.MAIN] = main.model_copy(update=dict(book=invested))
+    log.books.validate(tip.state, controller)
+    return tip.state, controller, voter
+
+
+def _epoch(root, monkeypatch):
+    frozen = _ownership_snapshot(root, monkeypatch).read_bytes()
+    state, controller, voter = _seed(monkeypatch)
+    seed = gzip.compress(log.serialize(state), mtime=0)
+    actions = json.dumps(dict(session=str(FIRST), groups=sample._terms(FIRST, "1").groups),
+                         default=rc1_actions._encode).encode()
+    daily = cold.daily
+    anchor = log.digest(log.encode([log.VERSION, log.digest(frozen), log.digest(seed), log.digest(actions)]))
+    files = {"seed.json.gz": seed, "initial-actions.json": actions, "snapshot.zip": frozen, "identifiers.json": b"{}"}
+    inputs, shared = root / "inputs", root / "epoch"
+    for folder in inputs, inputs / "context", shared:
+        folder.mkdir(mode=0o700)
+    store.role(shared, "shared", initialize=True)
+    for name, body in files.items():
+        log.write(inputs / name, body)
+    monkeypatch.setattr(capture, "BOUNDARY", {name: (None, log.digest(body)) for name, body in files.items()})
+    monkeypatch.setattr(capture, "BIN", TOOLS)
+    monkeypatch.setattr(archive, "_reserve", lambda *a: None)
+    monkeypatch.setattr(cold.pins, "_ANCHOR", anchor)
+    monkeypatch.setattr(daily, "FIRST", FIRST)
+    initial = sample.am.Reading(FIRST, PRIOR, 60, 0, False, False, False, 1., 1., 1., 0.)
+    monkeypatch.setattr(daily.aegis_max, "checked", lambda _: (deepcopy(controller), initial))
+    monkeypatch.setattr(daily.aegis_context, "acquire", lambda *a: pytest.fail("no provider"))
+    # Include Dec 30 as a native day, not the epoch. The historical review
+    # independently opens its archived frame and its reconstructed checkpoint.
+    with recovery._scratch() as work:
+        with database._cluster(work, TOOLS) as (socket, owner):
+            name = database.DATABASES["shadow"]
+            with database._connect(socket, name, owner, readonly=False) as db, db.transaction():
+                testudo_evidence.initialize(db)
+                db.execute(f"GRANT USAGE ON SCHEMA testudo_evidence TO {database.READER}")
+                db.execute(f"GRANT SELECT ON testudo_evidence.days TO {database.READER}")
+            with database._connect(socket, name, database.READER) as reader:
+                tip, _ = cold.build(work / "replay", reader, inputs / "snapshot.zip",
+                                    seed, actions, inputs / "context", FIRST)
+                pins = dict(close=str(FIRST), lineage=tip.lineage)
+                key = archive._publish(work, inputs, shared, pins, reader)
+        receipt = archive._market_result(work, tip, key)
+        store._record(commit.path(shared, key), canonical_json(receipt))
+    return shared, dict(pins, shared_sha256=key), voter
+
+
+def _frames(root, monkeypatch):
+    # Substitute only the synthetic market encoding, keeping real SQL reads,
+    # archive framing, ownership checks, journal reconstruction and decisions.
+    records, frames = {}, {}
+    for day in (PRIOR, DEC, MON):
+        obs = records[day] = sample._obs(day, "1" if day == PRIOR else "0.832")
+        obs.receipt.captured_at = sample.closing_calendar(day).session_close(day).to_pydatetime() + timedelta(hours=1)
+        bill = UUID(int=3333)
+        obs.catalog.entries[bill] = NS(asset=NS(asset_id=bill, ticker="BIL"), since=FIRST,
+                                       decision=NS(status="excluded", composite="co", share_class="cl", broad="ETF"))
+        obs.prices.equities["BIL"] = NS(bars=(NS(session=day, volume=500., raw_close=Decimal(90)),))
+        folder = frames[day] = root / ("day" if day == DEC else str(day))
+        folder.mkdir(mode=0o700)
+        log.write(folder / "day.json", canonical_json(dict(session=str(day), receipt_sha256=obs.receipt_sha256,
+                                                          digest=obs.digest)))
+        log.write(folder / "observation.gz", gzip.compress(str(day).encode(), mtime=0))
+        log.write(folder / "context.json", CONTEXT)
+
+    def decode(day, receipt, digest, body):
+        obs = records[day]
+        assert (receipt, digest, body) == (obs.receipt_sha256, obs.digest, str(day).encode())
+        return deepcopy(obs)
+
+    def check(day, receipt, digest, packed, context):
+        assert context == CONTEXT and packed == gzip.compress(str(day).encode(), mtime=0)
+        decode(day, receipt, digest, gzip.decompress(packed))
+
+    monkeypatch.setattr(archive_days, "_check", check)
+    monkeypatch.setattr(testudo_evidence, "_decode", decode)
+    monkeypatch.setattr(cold.daily.aegis_context, "decode", lambda _, d, obs: sample._decode(str(d).encode(), d, obs))
+    return frames
+
+
+def _copy(source, pins, target):
+    target.mkdir(mode=0o700)
+    store.role(target, "shared", initialize=True)
+    digest = pins["shared_sha256"]
+    frames, days = commit.references(source, digest, pins["lineage"])
+    commit.copy_frames(source, target, frames, days)
+    store._record(commit.path(target, digest), log.read(commit.path(source, digest)))
+    return target
+
+
+def _private_review(home, shared, pins, frame, monkeypatch):
+    audit, copies = replay._audit, []
+
+    def observe(*args):
+        pair = audit(*args)
+        copies.append(pair)
+        return pair
+
+    before = {p.name: log.digest(p.read_bytes()) for p in shared.iterdir()}
+    digest = envelope.frame_digest(frame)
+    with monkeypatch.context() as patch:
+        patch.setattr(replay, "_audit", observe)
+        assert replay.rehearse(shared, pins, frame, home, digest) == "R548.TWO.63.60"
+    assert len(copies) == 2 and copies[0] == copies[1]
+    assert before == {p.name: log.digest(p.read_bytes()) for p in shared.iterdir()}
+    assert digest == envelope.frame_digest(frame) and reviewed.CLOSES == ()
+    entry, _ = copies[0]
+    event = json.loads(entry)
+    audit_rows = event["action_reviews"]
+    assert [row["rule"] for row in audit_rows] == ["unowned-rate", "foreign-special"]
+    return reviewed.Close(day=DEC, previous=pins["lineage"], receipt=event["receipt"], observation=event["observation"],
+                          supplement=event["supplement"], reviews=log.digest(log.encode(audit_rows)),
+                          lineage=log.digest(entry))
+
+
+def _wrong_detached_reader(shared, pins, frame, monkeypatch):
+    original, seen = archive._rebuild, []
+
+    def older(root, folder, digest, *args):
+        seen.append(digest)
+        if digest == pins["shared_sha256"]:
+            return original(root, folder, digest, *args)
+        with monkeypatch.context() as patch:
+            patch.setattr(reviewed, "CLOSES", ())
+            return original(root, folder, digest, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(archive, "_rebuild", older)
+        with pytest.raises(sample.PlanningRefused) as error:
+            advance.advance(shared, pins, frame, MON)
+    assert error.value.reason == "TESTUDO_PRIOR_ACTION_CONFLICT"
+    assert len(seen) == 2 and seen[0] == pins["shared_sha256"] != seen[1]
+    assert list(shared.glob("*.verified.json")) == [commit.path(shared, seen[0])]
+
+
+def test_reviewed_close_detached_restore_and_january_projection(tmp_path, monkeypatch):
+    if not (TOOLS / "initdb").exists():
+        pytest.skip("PostgreSQL 16 tools unavailable")
+    tmp_path.chmod(0o700)
+    shared, pins, voter = _epoch(tmp_path, monkeypatch)
+    home = tmp_path / "private"
+    home.mkdir(mode=0o700)
+    log.write(home / "HOLD", archive.HOLD)
+    frames = _frames(home, monkeypatch)
+    now = sample.closing_calendar(DEC).session_close(DEC).to_pydatetime() + timedelta(hours=1)
+    monkeypatch.setattr(cold.daily.aegis_context, "_clock", lambda: now)
+    previous = advance.advance(shared, pins, frames[PRIOR], PRIOR)
+    pins = {k: previous[k] for k in pins}
+    shared = _copy(shared, pins, home / "shared")
+    approved = _private_review(home, shared, pins, frames[DEC], monkeypatch)
+    with pytest.raises(sample.PlanningRefused) as error:
+        advance.advance(shared, pins, frames[DEC], DEC)
+    assert error.value.reason == "TESTUDO_PRIOR_ACTION_CONFLICT"
+    assert list(shared.glob("*.verified.json")) == [commit.path(shared, pins["shared_sha256"])]
+
+    monkeypatch.setattr(reviewed, "CLOSES", (approved,))
+    settle, paid = log.books.delayed_settlement, []
+
+    def observe(book, market, *args, **kwargs):
+        result = settle(book, market, *args, **kwargs)
+        if CLAIM in book.claims and market.session == MON:
+            assert CLAIM not in result.claims
+            paid.append(result.open_credit + result.close_credit)
+        return result
+
+    monkeypatch.setattr(log.books, "delayed_settlement", observe)
+    for day, count, following in [(DEC, 63, MON), (MON, 64, MON + timedelta(days=1))]:
+        now = sample.closing_calendar(day).session_close(day).to_pydatetime() + timedelta(hours=1)
+        if day == MON:
+            _wrong_detached_reader(_copy(shared, pins, tmp_path / "mixed"), pins, frames[MON], monkeypatch)
+            paid.clear()
+        receipt = advance.advance(shared, pins, frames[day], day)
+        assert receipt["close"] == str(day) and receipt["books"] == count and receipt["voters"] == 60
+        assert receipt["recovery_hold"] and not receipt["trading_enabled"]
+        pins = {k: receipt[k] for k in pins}
+        shared = _copy(shared, pins, tmp_path / str(day))
+        model = projection.project(shared, pins)
+        assert all(model[k] == v for k, v in pins.items()) and model["next"] == str(following)
+        assert not model["blocked"] and len(model["portfolio"]["book"]["holdings"]) == 20
+        if day == DEC:
+            assert not paid and pins["lineage"] == approved.lineage
+            assert sizing.rehearse(model, Decimal("125000.00"))["funding"] == "illustrated"
+        else:
+            assert paid == [CLAIM.amount] * 3  # candidate, detached restore and fresh projection
+        retained = tmp_path / f"restore-{day}"
+        archive.restore(shared, pins["shared_sha256"], pins["lineage"], retain=retained)
+        latest = log.read(retained / "replay/latest.gz")
+        assert latest[:64] == pins["lineage"].encode()
+        state = log.unpack(latest[64:])
+        assert state["books"][voter].book.claims == ((CLAIM,) if day == DEC else ())
+        assert state["delayed"] == ({SOURCE: str(MON)} if day == DEC else {})
+        if day == MON:
+            assert len(state["books"][str(MON)].book.entries) == 20
+            assert "action_reviews" not in json.loads(log.read(retained / f"replay/history/{MON}.json"))

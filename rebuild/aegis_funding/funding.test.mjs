@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 import { command, exitCode, inspect } from "./funding.mjs"
 
 const bytes = value => Buffer.from(JSON.stringify(value))
@@ -21,15 +25,17 @@ function decode(input, mode) {
   }
   const number = n => take(n).readUIntBE(0, n)
   const header = JSON.parse(take(number(2)))
-  function names() {
+  function names(checkSource = false) {
     const list = []
     for (let n = number(4); n; n--) {
-      list.push(take(number(1)).toString())
-      take(number(4))
+      const name = take(number(1)).toString()
+      const data = take(number(4))
+      if (checkSource) assert.ok(data.equals(readFileSync(new URL("../aegis_ira/" + name, import.meta.url))), name)
+      list.push(name)
     }
     return list
   }
-  const modules = names()
+  const modules = names(true)
   const model = mode === "project" ? names() : JSON.parse(take(number(4)))
   assert.equal(offset, input.length)
   return { header, modules, model }
@@ -62,12 +68,41 @@ function fixture(time = owner.confirmed) {
   return io
 }
 
-function run(io) {
-  try { return inspect(io.request, io) }
+function run(io, review = inspect) {
+  try { return review(io.request, io) }
   finally {
     for (const input of io.inputs) assert.ok(input.every(b => b === 0))
   }
 }
+
+test("installed host sends 520 sizing, never the 515 observer's sizing or a fallback", async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "held-funding-")))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const [reader, observer, held] = ["59", "515", "520"].map(id => join(root, "AegisMaxRoth" + id))
+  for (const path of [reader, observer, held]) mkdirSync(path)
+  // Relocate only the ProgramData prefix. All module routing and stdin framing stay intact.
+  const host = readFileSync(new URL("./funding.mjs", import.meta.url), "utf8")
+  const main = join(held, "funding.mjs")
+  writeFileSync(main, host.replace(/^const program = .*$/m, () => "const program = " + JSON.stringify(held)))
+  for (const [path, source] of [["pipe", "aegis_roth"], ["store", "aegis_roth"], ["runner", "aegis_ira"],
+    ["bells", "aegis_corona"]]) {
+    const url = new URL("../" + source + "/" + path + ".mjs", import.meta.url)
+    writeFileSync(join(reader, path + ".mjs"), "export * from " + JSON.stringify(url.href))
+  }
+  for (const [directory, names] of [[held, ["funding", "sizing"]], [reader, ["projection"]],
+    [observer, ["observer", "session", "evidence"]]]) {
+    for (const name of names) {
+      writeFileSync(join(directory, name + ".py"), readFileSync(new URL("../aegis_ira/" + name + ".py", import.meta.url)))
+    }
+  }
+  writeFileSync(join(observer, "sizing.py"), "unrelated old sizing")
+  const { inspect: packaged } = await import(pathToFileURL(main).href)
+  assert.deepEqual(run(fixture(), packaged), run(fixture()))
+  unlinkSync(join(held, "sizing.py"))
+  const io = fixture()
+  assert.throws(() => run(io, packaged), { code: "ENOENT" })
+  assert.deepEqual(io.stages.map(x => x.mode), ["project"])
+})
 
 test("only the account guest has a network, with the original guest entry protections", () => {
   for (const mode of ["project", "size", "read"]) {
