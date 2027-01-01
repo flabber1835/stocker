@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from inspect import unwrap
 import json
+from os.path import lexists
 
 from aegis_backup import archive, archive_commit as commit, archive_days, archive_store as store
 from aegis_backup import archive_replay, capture, database, envelope, recovery, roth_guest
@@ -221,9 +222,13 @@ def _evidence(status, selected, digest, entry, key, witnessed):
     return payload
 
 
-def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None):
+def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, diagnostic=False):
     stage = "C548.20"
     try:
+        if diagnostic:
+            require(not evidence and expected is None)
+            _unapproved()
+            guards = aegis_amendments.screen, getattr(log, "_ordinary_audit", None)
         if evidence:
             require(type(expected) is str and expected in _SUCCESS)
             _unapproved()
@@ -255,6 +260,7 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None):
                 stage = "C548.24"
                 with _paired() as first:
                     tip, key = advance._candidate(work, scratch, old, row, context, tools)
+                require(not diagnostic)  # An unexpected success is not a diagnosis.
                 stage = "C548.25"
                 candidate = archive._market_result(work, tip, key)
                 original = _audit(work, tip, row, context, pins["lineage"], first)
@@ -284,6 +290,19 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None):
             return _evidence(status, selected, digest, original[0], key, first)
         return status
     except Exception as failure:
+        if diagnostic:
+            if stage != "C548.24":
+                return b"C553." + stage[-2:].encode("ascii")
+            try:
+                from . import notices
+                require((_substep(failure), _phase(failure)) == ("69", "07") and not lexists(work))
+                require((aegis_amendments.screen, getattr(log, "_ordinary_audit", None)) == guards)
+                _unapproved()
+                archive._held(root)
+                require(envelope.frame_digest(frame) == digest and roth_guest._shared(shared, pins) == selected)
+                return notices.report(failure, _comparison)
+            except Exception:
+                return b"C553.24"
         if stage in ("C548.24", "C548.26"):
             try:
                 return stage + "." + _substep(failure) + "." + _phase(failure)
@@ -295,6 +314,11 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None):
 def rehearse(shared, pins, frame, root, digest):
     """The original status-only host also authenticates the Q533 conflict."""
     return _run(shared, pins, frame, root, digest)
+
+
+def announcements(shared, pins, frame, root, digest):
+    """Only a reproduction of the exact prior refusal can yield scoped public terms."""
+    return _run(shared, pins, frame, root, digest, diagnostic=True)
 
 
 def witness(shared, pins, frame, root, digest, *, expected):

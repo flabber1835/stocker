@@ -45,6 +45,15 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[storage]",
     "tests.test_aegis_roth_runtime::test_packaged_rule_loads_without_checkout",
     "tests.test_roth_reviewed_restore::test_reviewed_close_detached_restore_and_january_projection",
+    "tests.test_roth_announcements::test_real_trace_is_held_on_original_replay_and_separate_protocol_reports",
+    "tests.test_roth_announcements::test_ordinary_success_cannot_become_an_announcement_report",
+    "tests.test_roth_announcements::test_only_exact_refusal_and_unchanged_inputs_after_cleanup[scratch]",
+    "tests.test_roth_announcements::test_only_exact_refusal_and_unchanged_inputs_after_cleanup[hold]",
+    "tests.test_roth_announcements::test_lookalike_refusal_wrong_path_and_inconsistent_reconstruction_rejected",
+    "tests.test_roth_announcements::test_prior_carry_rollover_revision_and_due_in_original_order",
+    "tests.test_roth_announcements::test_carry_only_distinct_revisions_keep_separate_rows_and_no_guessed_terms",
+    "tests.test_roth_announcements::test_dependencies_across_books_and_ambiguous_attribution",
+    "tests.test_roth_announcements::test_public_terms_only_with_no_private_text_or_unbounded_numbers",
     "tests.test_roth_rate_replay::test_witness_requires_intact_unapproved_guest",
     "tests.test_roth_rate_replay::test_witness_encoder_requires_fresh_well_formed_pins_and_exact_order[same-shared]",
     "tests.test_roth_rate_replay::test_witness_binds_both_histories_and_only_the_nine_pins[single]",
@@ -134,7 +143,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 71
+    assert len(offline_ci.REQUIRED) == 80
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED

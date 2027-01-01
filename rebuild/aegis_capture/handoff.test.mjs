@@ -7,10 +7,10 @@ import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { command, decode, encode, hash } from "../aegis_roth/pipe.mjs"
-import { heldCommand } from "./review.mjs"
+import { heldCommand, noticeCommand } from "./review.mjs"
 import { wire } from "./synthetic.mjs"
 import { seal } from "./vault.mjs"
-import { verifyWitness } from "./witness.mjs"
+import { checkedNotices, verifyWitness } from "./witness.mjs"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
 const one = "R548.ONE.63.60", two = "R548.TWO.63.60"
@@ -47,7 +47,7 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
   }
 
   function exchange(result, actual = result, status = 0) {
-    const args = heldCommand(command, hashes, result)
+    const args = result === "notices" ? noticeCommand(command, hashes) : heldCommand(command, hashes, result)
     assert.ok(args.includes("--net"))
     const source = args.at(-2)
     // Replace only the WSL entry point. Exercise the generated run and loader verbatim.
@@ -63,6 +63,14 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
   }
   assert.equal(exchange(one, two).toString(), "C552.20")
   // Still valid Python. Only the loader's hash check should reject this substitution.
-  code.set("replay.py", Buffer.concat([code.get("replay.py"), Buffer.from("\n")]))
+  const replay = code.get("replay.py")
+  code.set("replay.py", Buffer.concat([replay, Buffer.from("\n")]))
   assert.equal(exchange(two, two, 3).length, 0)
+  code.set("replay.py", replay)
+  const notices = fs.readFileSync(join(here, "notices.py"))
+  code.set("notices.py", notices)
+  hashes["notices.py"] = hash(notices)
+  assert.equal(checkedNotices(exchange("notices")), "R553|T1:cash_dividends:2027-01-05:P:CHANGED:0001:rate=0.50>0.25")
+  code.set("notices.py", Buffer.concat([notices, Buffer.from("\n")]))
+  assert.equal(exchange("notices", "notices", 3).length, 0)
 })

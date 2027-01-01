@@ -3,9 +3,12 @@
 param([string]$CapturePin)
 
 # Only the authenticated package can supply the two bootstrap helpers.
-function Get-RateFiles([switch]$Replay) {
+function Get-RateFiles([switch]$Replay,[switch]$Notices) {
     'worker.ps1','proof.ps1','transport.ps1','review.mjs','rate.py','vault.mjs','difference.py'
     if ($Replay) { 'rate_rule.py','replay.py','advance.py' }
+    if ($Notices) {
+        'paired_proof.ps1','notices_proof.ps1','notice_protocol.ps1','notices.mjs','transfer.mjs','witness.mjs','notices.py'
+    }
 }
 
 function Get-RateReplayPins {
@@ -28,9 +31,10 @@ function Get-RateDiagnosticPins {
     }
 }
 
-function Read-RatePackage($Root,$Pin,[switch]$Replay,[switch]$PriorReplay,[switch]$PriorDiagnostic) {
+function Read-RatePackage($Root,$Pin,[switch]$Replay,[switch]$PriorReplay,[switch]$PriorDiagnostic,[switch]$Notices) {
+    if ($Notices -and (!$Replay -or $PriorReplay -or $PriorDiagnostic)) { throw 'Mode' }
     if (($PriorReplay -and $PriorDiagnostic) -or (($PriorReplay -or $PriorDiagnostic) -and !$Replay)) { throw 'Mode' }
-    $files=@(Get-RateFiles -Replay:$Replay)+'HOLD'
+    $files=@(Get-RateFiles -Replay:$Replay -Notices:$Notices)+'HOLD'
     if ($Pin -isnot [string] -or $Pin -cnotmatch '\A[a-f0-9]{64}\z' -or
         @(Get-ChildItem -LiteralPath $Root -Force).Count -ne ($files.Count+1)) { throw 'Package' }
     foreach ($name in (@('release.json')+$files)) {
@@ -64,6 +68,15 @@ function Read-RatePackage($Root,$Pin,[switch]$Replay,[switch]$PriorReplay,[switc
                 $pkg.diagnostic -isnot [string] -or $pkg.diagnostic -cnotmatch '\A[a-f0-9]{64}\z' -or
                 $pkg.diagnosticRun -isnot [string] -or $pkg.diagnosticRun -cnotmatch '\A[a-f0-9]{32}\z' -or
                 $pkg.diagnosticRun -cin $pkg.run,$pkg.prior,$pkg.claim,$pkg.reviewRun,$pkg.replayRun)) { throw 'Diagnostic' }
+            if ($Notices) {
+                foreach ($key in 'historicalSelection','paired') {
+                    if ($pkg.$key -isnot [string] -or $pkg.$key -cnotmatch '\A[a-f0-9]{64}\z') { throw 'Notice proof' }
+                }
+                if ($pkg.pairedRun -isnot [string] -or $pkg.pairedRun -cnotmatch '\A[a-f0-9]{32}\z' -or
+                    $pkg.pairedRun -cin $pkg.run,$pkg.prior,$pkg.claim,$pkg.reviewRun,$pkg.replayRun,$pkg.diagnosticRun) {
+                    throw 'Notice run'
+                }
+            }
             if ($PriorReplay -or $PriorDiagnostic) {
                 $expected=if ($PriorReplay) { Get-RateReplayPins } else { Get-RateDiagnosticPins }
                 foreach ($leaf in $expected.Keys) {
@@ -170,30 +183,36 @@ function Read-RateReview($Program,$Private,$Record,$Pin,[switch]$PriorReplay,[sw
     return $old
 }
 
-function Get-RateProgram([switch]$Replay) {
+function Get-RateProgram([switch]$Replay,[switch]$Notices) {
+    if ($Notices) { return 'C:\ProgramData\AegisMaxRoth553' }
     if ($Replay) { return 'C:\ProgramData\AegisMaxRoth548' }
     return 'C:\ProgramData\AegisMaxRoth540'
 }
 
-function Get-RateStartInfo([long]$Latest,[switch]$Replay) {
+function Get-RateStartInfo([long]$Latest,[switch]$Replay,[switch]$Notices) {
     $info=Get-RothReaderStartInfo
-    $info.EnvironmentVariables['AEGIS_RATE_BEFORE']=$Latest.ToString([Globalization.CultureInfo]::InvariantCulture)
-    $info.WorkingDirectory=Get-RateProgram -Replay:$Replay
-    $info.Arguments='--no-warnings "'+$info.WorkingDirectory+'\review.mjs"'
+    $variable=if ($Notices) { 'AEGIS_NOTICE_BEFORE' } else { 'AEGIS_RATE_BEFORE' }
+    $scriptName=if ($Notices) { 'notices.mjs' } else { 'review.mjs' }
+    $info.EnvironmentVariables[$variable]=$Latest.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $info.WorkingDirectory=Get-RateProgram -Replay:$Replay -Notices:$Notices
+    $info.Arguments='--no-warnings "'+$info.WorkingDirectory+'\'+$scriptName+'"'
     return $info
 }
 
-function Invoke-RateNode([long]$Latest,[switch]$Replay) {
-    $child=[Diagnostics.Process]::Start((Get-RateStartInfo $Latest -Replay:$Replay))
+function Invoke-RateNode([long]$Latest,[switch]$Replay,[switch]$Notices) {
+    $child=[Diagnostics.Process]::Start((Get-RateStartInfo $Latest -Replay:$Replay -Notices:$Notices))
     try {
         $child.StandardInput.Close()
-        $buffer=[char[]]::new(129)
+        $maximum=if ($Notices) { 8192 } else { 128 }
+        $buffer=[char[]]::new($maximum+1)
         $output=$child.StandardOutput.ReadBlockAsync($buffer,0,$buffer.Length)
         $diagnostics=$child.StandardError.ReadBlockAsync([char[]]::new(1),0,1)
         Assert-AegisTransport ($child.WaitForExit(1270000) -and $child.ExitCode -eq 0 -and
             $output.Wait(3000) -and $diagnostics.Wait(3000) -and $diagnostics.Result -eq 0 -and
             $output.Result -gt 0 -and $output.Result -lt $buffer.Length)
-        return Confirm-RateCode ([string]::new($buffer,0,$output.Result)) -Replay:$Replay
+        $response=[string]::new($buffer,0,$output.Result)
+        if ($Notices) { return Confirm-NoticeCode $response }
+        return Confirm-RateCode $response -Replay:$Replay
     } finally {
         try { if (!$child.HasExited) { $child.Kill(); $null=$child.WaitForExit(3000) } }
         finally { $child.Dispose() }
@@ -207,14 +226,23 @@ function Confirm-RateInputs($Ctx) {
     function Read-RothTimingPrivate($Path,$Sid,$Limit) { return Read-RothReaderData $Path $Limit }
     $pkg=$Ctx.package
     $replay=$Ctx.ContainsKey('reviewProgram')
-    $null=Read-RatePackage $Ctx.root $Ctx.digest -Replay:$replay
+    $notices=$Ctx.ContainsKey('pairedProgram')
+    $null=Read-RatePackage $Ctx.root $Ctx.digest -Replay:$replay -Notices:$notices
     Assert-RothReaderAccess $Ctx.root $true $pkg.sid
     foreach ($item in Get-ChildItem -LiteralPath $Ctx.root -Force) {
         Assert-RothReaderAccess $item.FullName $false $pkg.sid
     }
     Assert-RothOpsAccess $Ctx.bases (Read-RothOpsPin $Ctx.bases $pkg.ops) $pkg.sid
     Assert-RateCustody $Ctx.program $Ctx.evidence $pkg $Ctx.config.seed
-    if ($replay) {
+    if ($notices) {
+        $chain=@{service=$Ctx.service;seed=$Ctx.config.seed}
+        foreach ($leaf in 'reviewProgram','reviewPrivate','replayProgram','replayPrivate','diagnosticProgram',
+            'diagnosticPrivate','pairedProgram','pairedPrivate') { $chain[$leaf]=$Ctx[$leaf] }
+        foreach ($leaf in 'sid','run','boot','engine','latest','prior','ops','modules','capture','claim','receipt',
+            'selection','historicalSelection','review','reviewRun','replay','replayRun','diagnostic','diagnosticRun',
+            'paired','pairedRun') { $chain[$leaf]=$pkg.$leaf }
+        $null=Confirm-RothNoticesProof $chain $pkg.paired -Worker
+    } elseif ($replay) {
         $old=Read-RateReview $Ctx.reviewProgram $Ctx.reviewPrivate $pkg $pkg.review
         Assert-AegisTransport ($old.run -ceq $pkg.reviewRun)
         $prior=Read-RateReview $Ctx.replayProgram $Ctx.replayPrivate $pkg $pkg.replay -PriorReplay
@@ -232,7 +260,9 @@ function Invoke-RateReview($Ctx) {
     $start=Get-RothReaderClock
     Assert-AegisTransport ($start -ge 1798762800000L -and $start -lt $pkg.latest -and
         @(Get-ChildItem -LiteralPath $private -Force).Count -eq 0)
-    Write-TimingOnce "$private\rate.claim" $pkg.run
+    $notices=$Ctx.ContainsKey('pairedProgram')
+    $name=if ($notices) { 'notice' } else { 'rate' }
+    Write-TimingOnce "$private\$name.claim" $pkg.run
     $path="$($Ctx.service)\writer.lock"
     Assert-CapturePrivate $path $false $null
     $lock=[IO.File]::Open($path,'Open','Read','None')
@@ -241,19 +271,25 @@ function Invoke-RateReview($Ctx) {
         $now=Get-RothReaderClock
         Assert-AegisTransport ($now -ge $start -and $now -lt $pkg.latest)
         $replay=$Ctx.ContainsKey('reviewProgram')
-        $result=Confirm-RateCode (Invoke-RateNode $pkg.latest -Replay:$replay) -Replay:$replay
+        if ($notices) { $result=Confirm-NoticeCode (Invoke-RateNode $pkg.latest -Replay -Notices) }
+        else { $result=Confirm-RateCode (Invoke-RateNode $pkg.latest -Replay:$replay) -Replay:$replay }
         Confirm-RateInputs $Ctx
         $end=Get-RothReaderClock
         Assert-AegisTransport ($end -ge $now -and $end-$start -lt 1310000 -and $end -lt ($pkg.latest+1500000) -and
             @(Get-ChildItem -LiteralPath $private -Force).Count -eq 1 -and
-            (Read-CaptureText "$private\rate.claim" 32 $null) -ceq $pkg.run)
-        Write-TimingOnce "$private\rate.code" $result
+            (Read-CaptureText "$private\$name.claim" 32 $null) -ceq $pkg.run)
+        Write-TimingOnce "$private\$name.code" $result
     } finally { $lock.Dispose() }
 }
 
-function Invoke-RateWorker($Digest540,[switch]$Replay) {
-    $root540=Get-RateProgram -Replay:$Replay
-    $pkg540=Read-RatePackage $root540 $Digest540 -Replay:$Replay
+function Invoke-RateWorker($Digest540,[switch]$Replay,[switch]$Notices) {
+    $root540=Get-RateProgram -Replay:$Replay -Notices:$Notices
+    $pkg540=Read-RatePackage $root540 $Digest540 -Replay:$Replay -Notices:$Notices
+    if ($Notices) {
+        . "$root540\notice_protocol.ps1"
+        . "$root540\paired_proof.ps1"
+        . "$root540\notices_proof.ps1"
+    }
     . "$root540\transport.ps1"
     . "$root540\proof.ps1"
     $base515='C:\ProgramData\AegisMaxRoth515'
@@ -290,6 +326,10 @@ function Invoke-RateWorker($Digest540,[switch]$Replay) {
         $ctx540.diagnosticProgram='C:\ProgramData\AegisMaxRoth546'
         $ctx540.diagnosticPrivate=Join-Path $who540.Local 'AegisMaxRoth546'
     }
+    if ($Notices) {
+        $ctx540.pairedProgram=Get-RateProgram -Replay
+        $ctx540.pairedPrivate=Join-Path $who540.Local 'AegisMaxRoth548'
+    }
     Assert-AegisTransport (!(Test-Path -LiteralPath $ctx540.private -ErrorAction Stop))
     New-AegisPrivateDirectory $ctx540.private
     foreach ($folder540 in $ctx540.readerDir,$ctx540.service,"$($ctx540.service)\shared",$ctx540.private) {
@@ -301,12 +341,14 @@ function Invoke-RateWorker($Digest540,[switch]$Replay) {
 if ($MyInvocation.InvocationName -ne '.') {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
-    $replay548=$PSScriptRoot -ceq (Get-RateProgram -Replay)
+    $notice553=$PSScriptRoot -ceq (Get-RateProgram -Notices)
+    $replay548=$notice553 -or $PSScriptRoot -ceq (Get-RateProgram -Replay)
     if (!$replay548 -and $PSScriptRoot -cne (Get-RateProgram)) { exit 540 }
     try {
         $env:WSL_UTF8='1'
-        Invoke-RateWorker $CapturePin -Replay:$replay548
+        Invoke-RateWorker $CapturePin -Replay:$replay548 -Notices:$notice553
     } catch {
+        if ($notice553) { exit 553 }
         if ($replay548) { exit 548 }
         exit 540
     }

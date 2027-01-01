@@ -8,8 +8,9 @@ import { command, decode, encode, hash } from "../aegis_roth/pipe.mjs"
 import { pins, seedMarket } from "../aegis_roth/store.mjs"
 import { inspect } from "./capture.mjs"
 import { wire } from "./synthetic.mjs"
-import { compare, heldCommand, offline } from "./review.mjs"
-import { transferHeld } from "./transfer.mjs"
+import { compare, heldCommand, noticeCommand, offline } from "./review.mjs"
+import { transferHeld, transferNotices } from "./transfer.mjs"
+import { checkedNotices } from "./witness.mjs"
 import { seal } from "./vault.mjs"
 
 const provider = { key: "synthetic", secret: "never-disclose" }
@@ -237,11 +238,13 @@ test("a sealed conflict can be inspected after the deadline through the offline 
   assert.throws(() => offline(() => command("restore").filter(arg => arg !== "--net")))
 })
 
-function replayFixture(t) {
+function replayFixture(t, notices = false) {
   const { options, expected, path } = retained(t)
   const code = new Map()
   const files = {}
-  for (const name of ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advance.py"]) {
+  const names = ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advance.py"]
+  if (notices) names.push("notices.py")
+  for (const name of names) {
     const dir = name === "advance.py" ? "../aegis_roth/" : "./"
     const data = readFileSync(new URL(dir + name, import.meta.url))
     files[name] = hash(data)
@@ -379,8 +382,8 @@ test("comparison preserves scale, rejects unbounded terms, and never compares pr
   }
 })
 
-function transferFixture(t, result = "R548.TWO.63.60") {
-  const { options, path, packet } = replayFixture(t)
+function transferFixture(t, result = "R548.TWO.63.60", notices = false) {
+  const { options, path, packet } = replayFixture(t, notices)
   const { root, pkg, output: pairedPrivate } = options
   const extra = () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "witness-test-")))
@@ -531,4 +534,122 @@ test("lost replies, private errors, changed claims, overruns and malformed witne
   run.transfer = (...args) => { timeout = args[3]; return response }
   assert.deepEqual(transferHeld(run), response)
   assert.equal(timeout, 100000)
+})
+
+const refusal = "C548.24.69.07"
+const row = "MSFT:cash_dividends:2027-01-05:P:CHANGED:1001:payable_date=N>2027-01-04,rate=1>0.832"
+const notice = "R553|" + row + "|UNKNOWN:unknown:2026-12-31:B:MISSING:????:none|MORE"
+
+function noticeFixture(t, refresh = false) {
+  const f = transferFixture(t, refusal, true)
+  const { run, old, current, published } = f
+  const chain = { sid: "S-1-5-21-1", ops: "a".repeat(64), capture: "b".repeat(64), review: "c".repeat(64),
+    replay: "d".repeat(64), diagnostic: "e".repeat(64) }
+  Object.assign(old, chain)
+  writeFileSync(join(run.pairedProgram, "release.json"), bytes(old))
+  Object.assign(run.pkg, chain, { paired: hash(bytes(old)), historicalSelection: old.selection,
+    prior: old.prior, reviewRun: old.reviewRun, replayRun: old.replayRun, diagnosticRun: old.diagnosticRun })
+  delete run.pkg.result
+  if (refresh) {
+    // Windows separately authenticates each slot. Only the active pointer changed.
+    f.published = bytes({ ...JSON.parse(published), slot: "morning" })
+    writeFileSync(join(run.root, "published.json"), f.published)
+    run.pkg.selection = hash(Buffer.concat([current, Buffer.from("|"), f.published]))
+  }
+  writeFileSync(join(run.output, "notice.claim"), run.pkg.run)
+  run.transfer = () => Buffer.from(notice)
+  return f
+}
+
+test("announcement diagnosis needs the failed pair, six helpers and the worker's exclusive claim", t => {
+  for (const refresh of [false, true]) {
+    const { run, packet, current, published } = noticeFixture(t, refresh)
+    const { pkg } = run
+    const five = { ...pkg.files }
+    delete five["notices.py"]
+    assert.throws(() => noticeCommand(command, five))
+    assert.throws(() => offline(command, pkg.files))
+    assert.throws(() => heldCommand(command, pkg.files, "R548.ONE.63.60"))
+    assert.throws(() => transferHeld({ ...run, pkg: { ...pkg, result: refusal } }), { message: "C552.11" })
+    let calls = 0
+    run.transfer = (args, input, maximum, timeout) => {
+      calls++
+      assert.deepEqual(input, packet)
+      assert.deepEqual(args, noticeCommand(command, pkg.files))
+      assert.ok(args.includes("--net") && args.at(-1) === "restore")
+      assert.ok(args.at(-2).includes("from aegis_capture.replay import announcements"))
+      assert.ok(!args.at(-2).includes("data = witness("))
+      assert.equal(maximum, 8192)
+      assert.equal(timeout, 1000000)
+      return Buffer.from(notice)
+    }
+    assert.equal(transferNotices(run), notice)
+    assert.deepEqual(readdirSync(run.output), ["notice.claim"])
+    assert.deepEqual(readFileSync(join(run.root, "current.json")), current)
+    assert.deepEqual(readFileSync(join(run.root, "published.json")), published)
+    writeFileSync(join(run.output, "notice.code"), notice)
+    assert.equal(transferNotices(run), "C553.12")
+    assert.equal(calls, 1)
+  }
+})
+
+test("neither a successful comparison nor self-selected historical pins can authorize diagnosis", t => {
+  const { run } = noticeFixture(t, true)
+  run.transfer = () => assert.fail("unexpected guest transfer")
+  for (const name of ["paired", "pairedRun", "claim", "sid", "review", "replay", "diagnostic", "receipt",
+    "prior", "reviewRun", "replayRun", "diagnosticRun", "ops", "capture", "selection", "historicalSelection"]) {
+    const pkg = { ...run.pkg, [name]: "9".repeat(run.pkg[name].length) }
+    assert.equal(transferNotices({ ...run, pkg }), "C553.11", name)
+  }
+  for (const result of ["R548.ONE.63.60", "R548.TWO.63.60", "C548.24.69.08", refusal + "\n"]) {
+    writeFileSync(join(run.pairedPrivate, "rate.code"), result)
+    assert.equal(transferNotices(run), "C553.11")
+  }
+  writeFileSync(join(run.pairedPrivate, "rate.code"), refusal)
+  assert.equal(transferNotices({ ...run, pkg: { ...run.pkg, result: "R548.TWO.63.60" } }), "C553.11")
+  run.pkg.files["notices.py"] = "0".repeat(64)
+  assert.equal(transferNotices(run), "C553.11")
+})
+
+test("late custody failures discard the diagnostic and transport errors disclose no private detail", t => {
+  for (const change of [
+    f => writeFileSync(join(f.run.pairedPrivate, "rate.code"), "R548.ONE.63.60"),
+    f => writeFileSync(join(f.run.pairedProgram, "release.json"), "{}"),
+    f => writeFileSync(join(f.run.output, "notice.claim"), "0".repeat(32)),
+    f => writeFileSync(join(f.run.root, "published.json"), f.published.toString() + " "),
+    f => writeFileSync(f.path("review.json"), "{}"),
+    f => writeFileSync(join(f.run.root, "shared", "aegis-archive.role"), "other")
+  ]) {
+    const f = noticeFixture(t, true)
+    f.run.transfer = () => { change(f); return Buffer.from(notice) }
+    assert.equal(transferNotices(f.run), "C553.14")
+  }
+  const { run } = noticeFixture(t)
+  run.transfer = () => { throw Error(provider.secret) }
+  assert.equal(transferNotices(run), "C553.13")
+  run.transfer = () => Buffer.from(notice + provider.secret)
+  assert.equal(transferNotices(run), "C553.15")
+})
+
+test("announcement output is a closed ASCII grammar with bounded, typed public values", () => {
+  const base = "ABC-D:stock_mergers:2027-02-28:C:FILTERED:0000:"
+  const terms = "currency=X>USD,cusip,effective_date=N>2027-01-04,foreign=T>F,new_rate=0>99999999.123456789012345678," +
+    "old_rate=0.0>N,other,special,symbol"
+  const full = base + terms.replace("special", "payable_date=N>2027-01-05,process_date=N>2027-01-04,rate=0.12345678901>1,special")
+  const limit = "R553|" + full.replace("ABC-D", "D") + ("|" + full).repeat(31)
+  assert.equal(limit.length, 8192)
+  for (const report of [notice, limit, "C553.20", "C553.29", "R553|" + base + terms,
+    "R553|" + base.replace("FILTERED", "CARRIED") + "none", "R553|" + Array(32).fill(row).join("|")]) {
+    assert.equal(checkedNotices(Buffer.from(report)), report)
+  }
+  for (const report of ["C553.10", "C553.30", "C553.20\n", "R548.TWO.63.60", "R553", "R553|MORE", notice + "|MORE",
+    "R553|" + Array(33).fill(row).join("|"), limit.replace("|D:", "|AD:"),
+    ...[["MSFT", "M SFT"], ["MSFT", "Å"], ["cash_dividends", "private"], ["P:", "X:"], ["CHANGED", "OTHER"],
+      ["1001", "1002"], ["2027-01-05", "2026-12-30"], ["2027-01-05", "2027-02-29"]].map(([a, b]) => notice.replace(a, b)),
+    ...["", "none,rate", "other,other", "symbol,rate", "other=X>N", "cusip=ABC>ABC", "symbol=X>Y", "private",
+      "currency=X>usd", "foreign=T>Y", "special=F>", "rate=00>0", "rate=0>.5", "rate=1>-1", "rate=1>2>3",
+      "rate==1>2", "rate=1>123456789", "rate=1>1.1234567890123456789", "record_date=X>2026-02-29",
+      "payable_date=2100-01-01>X", "none\n"].map(value => "R553|" + base + value)]) {
+    assert.throws(() => checkedNotices(Buffer.from(report)), /^Error: Invalid held witness$/)
+  }
 })
