@@ -4,6 +4,7 @@ param([string]$TemporaryRoot=[IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 & "$PSScriptRoot\test_task.ps1" -Rate
+& "$PSScriptRoot\test_task.ps1" -Replay
 . "$PSScriptRoot\..\aegis_roth\install.ps1"
 . "$PSScriptRoot\..\aegis_reader\install.ps1"
 . "$PSScriptRoot\..\aegis_reader\worker.ps1"
@@ -29,6 +30,16 @@ function Invoke-CaptureNode { throw 'Capture forbidden' }
 
 $equal='R540|0.10|0.1|USD|2026-12-21|EQUAL|UNKNOWN|NO'
 $changed='R540|99999999.999999999999999998|99999999.999999999999999999|XXX|2027-02-20|CHANGED|YES|YES'
+$priorCode='R540|1|0.832|XXX|2027-01-04|CHANGED|NO|NO'
+$success='R544.OK.63.60'
+foreach ($code in $success,'C544.10','C544.29') {
+    Expect-Rate ((Confirm-RateCode $code -Replay) -ceq $code)
+    Reject-Rate { Confirm-RateCode $code }
+}
+foreach ($bad in $null,$priorCode,'C540.10','C544.09','C544.30','c544.12','R544.OK.60.63',
+                 'R544.OK.63.59',($success+[char]10),($success+' extra')) {
+    Reject-Rate { Confirm-RateCode $bad -Replay }
+}
 foreach ($code in $equal,$changed,'C540.01','C540.99','R540|1|2|USD|2027-01-02|CHANGED|NO|NO') {
     Expect-Rate ((Confirm-RateCode $code) -ceq $code)
 }
@@ -62,13 +73,18 @@ Expect-Rate ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth540' -and
     $si.EnvironmentVariables.Count -eq 3 -and $si.EnvironmentVariables['AEGIS_RATE_BEFORE'] -ceq [string]($now540+60000) -and
     $si.CreateNoWindow -and !$si.UseShellExecute -and $si.RedirectStandardInput -and
     $si.RedirectStandardOutput -and $si.RedirectStandardError)
+$si=Get-RateStartInfo ($now540+60000) -Replay
+Expect-Rate ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth544' -and
+    $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth544\review.mjs"' -and
+    $si.EnvironmentVariables.Count -eq 3 -and $si.EnvironmentVariables['AEGIS_RATE_BEFORE'] -ceq [string]($now540+60000))
 
 $parent=(Resolve-Path -LiteralPath $TemporaryRoot).ProviderPath
 $root=Join-Path $parent ('rate540-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $root
 try {
     $check=@{sid='S-1-5-21-11-22-33-1001';run='a'*32;prior='b'*32;ops='c'*64;engine='d'*32
-        boot=$boot540;latest=$now540+600000;build='f'*40;program="$root\original";evidence="$root\evidence"
+        boot=$boot540;latest=$now540+600000;build='e913d4ecca4fee7857482ed07f78764a6780339b'
+        program="$root\original";evidence="$root\evidence"
         service="$root\service";private="$root\private";previous="$root\diagnosis"
         seed=@{close='2026-12-30';lineage='1'*64;shared_sha256='2'*64}}
     $target="$root\package"
@@ -192,6 +208,89 @@ try {
     Reject-Rate { Invoke-RateReview $ctx }
     Expect-Rate ($fault.calls -eq 4 -and (Read-RateResult $check) -ceq $equal)
     Confirm-RothRateHost 'synthetic' $check
+    & {
+        # The synthetic prior package uses today's sources. Substitute only
+        # the two historical blob pins after checking their exact key set.
+        $priorPins544=Get-RateHistoricalPins
+        Expect-Rate ($priorPins544.Count -eq 2 -and $priorPins544['worker.ps1'] -cmatch '\A[a-f0-9]{64}\z' -and
+            $priorPins544['review.mjs'] -cmatch '\A[a-f0-9]{64}\z')
+        function Get-RateHistoricalPins { return $priorPins544 }
+        function Get-RateAdvanceSource { return "$PSScriptRoot\..\aegis_roth\advance.py" }
+        $rehearsal=$check.Clone()
+        $rehearsal.run='6'*32
+        $rehearsal.build='7'*40
+        $rehearsal.reviewProgram=$target
+        $rehearsal.reviewPrivate=$check.private
+        $rehearsal.private="$root\replay"
+        $priorPath="$($check.private)\rate.code"
+        [IO.File]::WriteAllText($priorPath,$priorCode)
+        Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+        foreach ($leaf in 'worker.ps1','review.mjs') { $priorPins544[$leaf]=$pkg.files.$leaf }
+        foreach ($wrong in $equal,'C540.20',$priorCode.Replace('0.832','0.8320'),$priorCode.Replace('XXX','USD'),
+                 $priorCode.Replace('NO|NO','YES|NO'),$priorCode.Replace('NO|NO','NO|YES')) {
+            [IO.File]::WriteAllText($priorPath,$wrong)
+            Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+        }
+        [IO.File]::WriteAllText($priorPath,$priorCode)
+        $duplicate=$rehearsal.Clone()
+        $duplicate.run=$check.run
+        Reject-Rate { Confirm-RothRateHost 'synthetic' $duplicate }
+        Confirm-RothRateHost 'synthetic' $rehearsal
+        Expect-Rate ($rehearsal.review -ceq $check.pin -and $rehearsal.reviewRun -ceq $check.run)
+        $next=New-RothRatePackage $rehearsal
+        $job=$ctx.Clone()
+        $job.root="$root\package544"
+        $job.digest=$rehearsal.pin
+        $job.reviewProgram=$target
+        $job.reviewPrivate=$check.private
+        $null=New-Item -ItemType Directory -Path $job.root
+        foreach ($leaf in $next.Keys) { [IO.File]::WriteAllBytes("$($job.root)\$leaf",$next[$leaf]) }
+        $job.package=Read-RatePackage $job.root $job.digest -Replay
+        Reject-Rate { Read-RatePackage $job.root $job.digest }
+        Reject-Rate { Read-RatePackage $target $check.pin -Replay }
+        Confirm-RateInputs $job
+        foreach ($leaf in 'advance.py','rate_rule.py','replay.py') {
+            $path="$($job.root)\$leaf"
+            [IO.File]::AppendAllText($path,'x')
+            Reject-Rate { Confirm-RateInputs $job }
+            [IO.File]::WriteAllBytes($path,$next[$leaf])
+        }
+        foreach ($path in "$target\release.json","$target\review.mjs","$($check.private)\rate.claim",$priorPath) {
+            $fault.acl=$path
+            Reject-Rate { Confirm-RateInputs $job }
+            Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+            $fault.acl=''
+            $saved=[IO.File]::ReadAllBytes($path)
+            [IO.File]::AppendAllText($path,'x')
+            Reject-Rate { Confirm-RateInputs $job }
+            Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+            [IO.File]::WriteAllBytes($path,$saved)
+        }
+        function Invoke-RateNode($Latest,[switch]$Replay) {
+            Expect-Rate ($Replay -and $Latest -eq $rehearsal.latest)
+            $fault.calls++
+            if ($fault.mode -ceq 'prior') { [IO.File]::WriteAllText($priorPath,$equal) }
+            if ($fault.mode -ceq 'wrong') { return $priorCode }
+            return $success
+        }
+        $fault.calls=0
+        foreach ($faultMode in 'prior','wrong','replay') {
+            $fault.mode=$faultMode
+            $job.private="$root\$faultMode"
+            $null=New-Item -ItemType Directory -Path $job.private
+            if ($faultMode -ceq 'replay') {
+                Invoke-RateReview $job
+                Expect-Rate ((Read-RateResult $rehearsal) -ceq $success)
+            } else {
+                Reject-Rate { Invoke-RateReview $job }
+                Expect-Rate (!(Test-Path -LiteralPath "$($job.private)\rate.code"))
+                [IO.File]::WriteAllText($priorPath,$priorCode)
+            }
+            Reject-Rate { Invoke-RateReview $job }
+        }
+        Expect-Rate ($fault.calls -eq 3 -and (Read-RateResult $check) -ceq $priorCode)
+        Confirm-RothRateHost 'synthetic' $rehearsal
+    }
     [IO.File]::WriteAllText("$root\valid\rate.claim",$legacy.run)
     Reject-Rate { Read-RateResult $check }
 } finally {

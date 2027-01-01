@@ -2,9 +2,14 @@
 [CmdletBinding(PositionalBinding=$false)]
 param([string]$CapturePin)
 
-# Only the authenticated 5.40 package can supply the two bootstrap helpers.
-function Read-RatePackage($Root,$Pin) {
-    $files='worker.ps1','proof.ps1','transport.ps1','review.mjs','rate.py','vault.mjs','difference.py','HOLD'
+# Only the authenticated package can supply the two bootstrap helpers.
+function Get-RateFiles([switch]$Replay) {
+    'worker.ps1','proof.ps1','transport.ps1','review.mjs','rate.py','vault.mjs','difference.py'
+    if ($Replay) { 'rate_rule.py','replay.py','advance.py' }
+}
+
+function Read-RatePackage($Root,$Pin,[switch]$Replay) {
+    $files=@(Get-RateFiles -Replay:$Replay)+'HOLD'
     if ($Pin -isnot [string] -or $Pin -cnotmatch '\A[a-f0-9]{64}\z' -or
         @(Get-ChildItem -LiteralPath $Root -Force).Count -ne ($files.Count+1)) { throw 'Package' }
     foreach ($name in (@('release.json')+$files)) {
@@ -28,13 +33,20 @@ function Read-RatePackage($Root,$Pin) {
                 if ($pkg.$key -isnot [string] -or $pkg.$key -cnotmatch '\A[a-f0-9]{32}\z') { throw 'Run' }
             }
             if ($pkg.run -cin $pkg.prior,$pkg.claim) { throw 'Claim' }
+            if ($Replay -and ($pkg.review -isnot [string] -or $pkg.review -cnotmatch '\A[a-f0-9]{64}\z' -or
+                $pkg.reviewRun -isnot [string] -or $pkg.reviewRun -cnotmatch '\A[a-f0-9]{32}\z' -or
+                $pkg.reviewRun -cin $pkg.run,$pkg.prior,$pkg.claim)) { throw 'Review' }
         } elseif ($pkg.files.$name -isnot [string] -or $hash -cne $pkg.files.$name) { throw 'Bytes' }
     }
     return $pkg
 }
 
-function Confirm-RateCode($Code) {
+function Confirm-RateCode($Code,[switch]$Replay) {
     Assert-AegisTransport ($Code -is [string] -and $Code.Length -le 128 -and $Code -cmatch '\A[!-~]+\z')
+    if ($Replay) {
+        Assert-AegisTransport ($Code -cmatch '\A(?:R544\.OK\.63\.60|C544\.[12][0-9])\z')
+        return $Code
+    }
     if ($Code -cmatch '\AC540\.(?:0[1-9]|[1-9][0-9])\z') { return $Code }
     $rate='(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,18})?'
     Assert-AegisTransport ($Code -cmatch ('\AR540\|'+$rate+'\|'+$rate+
@@ -83,16 +95,47 @@ function Assert-RateCustody($Program,$Evidence,$Record,$Seed) {
         (Get-RateDigest (Read-CaptureText "$Evidence\review.json" 4096 $sid)) -ceq $Record.receipt)
 }
 
-function Get-RateStartInfo([long]$Latest) {
+function Read-RateOutcome($Private,$Sid,$Claim,[switch]$Replay) {
+    Assert-RothReaderPrivate $Private $true $Sid
+    Assert-AegisTransport (@(Get-ChildItem -LiteralPath $Private -Force).Count -eq 2 -and
+        (Read-CaptureText "$Private\rate.claim" 32 $Sid) -ceq $Claim)
+    return Confirm-RateCode (Read-CaptureText "$Private\rate.code" 128 $Sid) -Replay:$Replay
+}
+
+function Read-RateReview($Program,$Private,$Record,$Pin) {
+    # This installation is evidence only. Never import code from it.
+    Assert-RothReaderAccess $Program $true $Record.sid
+    foreach ($item in Get-ChildItem -LiteralPath $Program -Force) {
+        Assert-RothReaderAccess $item.FullName $false $Record.sid
+    }
+    $old=Read-RatePackage $Program $Pin
+    Assert-AegisTransport ($old.build -ceq 'e913d4ecca4fee7857482ed07f78764a6780339b' -and
+        $old.run -cne $Record.run -and $old.boot -gt 0 -and $old.boot -le $Record.boot -and
+        ($old.boot -ne $Record.boot -or $old.engine -ceq $Record.engine) -and
+        $old.latest -gt 1798762800000L -and $old.latest -le $Record.latest)
+    foreach ($field in 'sid','prior','ops','capture','claim','receipt','selection') {
+        Assert-AegisTransport ($old.$field -is [string] -and $old.$field -ceq $Record.$field)
+    }
+    $code=Read-RateOutcome $Private $Record.sid $old.run
+    Assert-AegisTransport ($code -ceq 'R540|1|0.832|XXX|2027-01-04|CHANGED|NO|NO')
+    return $old
+}
+
+function Get-RateProgram([switch]$Replay) {
+    if ($Replay) { return 'C:\ProgramData\AegisMaxRoth544' }
+    return 'C:\ProgramData\AegisMaxRoth540'
+}
+
+function Get-RateStartInfo([long]$Latest,[switch]$Replay) {
     $info=Get-RothReaderStartInfo
     $info.EnvironmentVariables['AEGIS_RATE_BEFORE']=$Latest.ToString([Globalization.CultureInfo]::InvariantCulture)
-    $info.WorkingDirectory='C:\ProgramData\AegisMaxRoth540'
-    $info.Arguments='--no-warnings "C:\ProgramData\AegisMaxRoth540\review.mjs"'
+    $info.WorkingDirectory=Get-RateProgram -Replay:$Replay
+    $info.Arguments='--no-warnings "'+$info.WorkingDirectory+'\review.mjs"'
     return $info
 }
 
-function Invoke-RateNode([long]$Latest) {
-    $child=[Diagnostics.Process]::Start((Get-RateStartInfo $Latest))
+function Invoke-RateNode([long]$Latest,[switch]$Replay) {
+    $child=[Diagnostics.Process]::Start((Get-RateStartInfo $Latest -Replay:$Replay))
     try {
         $child.StandardInput.Close()
         $buffer=[char[]]::new(129)
@@ -101,7 +144,7 @@ function Invoke-RateNode([long]$Latest) {
         Assert-AegisTransport ($child.WaitForExit(1270000) -and $child.ExitCode -eq 0 -and
             $output.Wait(3000) -and $diagnostics.Wait(3000) -and $diagnostics.Result -eq 0 -and
             $output.Result -gt 0 -and $output.Result -lt $buffer.Length)
-        return Confirm-RateCode ([string]::new($buffer,0,$output.Result))
+        return Confirm-RateCode ([string]::new($buffer,0,$output.Result)) -Replay:$Replay
     } finally {
         try { if (!$child.HasExited) { $child.Kill(); $null=$child.WaitForExit(3000) } }
         finally { $child.Dispose() }
@@ -114,13 +157,18 @@ function Confirm-RateInputs($Ctx) {
     function Assert-RothReaderPrivate($Path,$Directory,$Sid) { Assert-CapturePrivate $Path $Directory $null }
     function Read-RothTimingPrivate($Path,$Sid,$Limit) { return Read-RothReaderData $Path $Limit }
     $pkg=$Ctx.package
-    $null=Read-RatePackage $Ctx.root $Ctx.digest
+    $replay=$Ctx.ContainsKey('reviewProgram')
+    $null=Read-RatePackage $Ctx.root $Ctx.digest -Replay:$replay
     Assert-RothReaderAccess $Ctx.root $true $pkg.sid
     foreach ($item in Get-ChildItem -LiteralPath $Ctx.root -Force) {
         Assert-RothReaderAccess $item.FullName $false $pkg.sid
     }
     Assert-RothOpsAccess $Ctx.bases (Read-RothOpsPin $Ctx.bases $pkg.ops) $pkg.sid
     Assert-RateCustody $Ctx.program $Ctx.evidence $pkg $Ctx.config.seed
+    if ($replay) {
+        $old=Read-RateReview $Ctx.reviewProgram $Ctx.reviewPrivate $pkg $pkg.review
+        Assert-AegisTransport ($old.run -ceq $pkg.reviewRun)
+    }
     Assert-AegisTransport ((Get-RateDigest (Confirm-CaptureSelection $Ctx)) -ceq $pkg.selection)
     Assert-RateObservation (Read-RothReaderData "$($Ctx.service)\status.json" 1024) $pkg.boot (Get-RothReaderClock)
 }
@@ -139,7 +187,8 @@ function Invoke-RateReview($Ctx) {
         Confirm-RateInputs $Ctx
         $now=Get-RothReaderClock
         Assert-AegisTransport ($now -ge $start -and $now -lt $pkg.latest)
-        $result=Confirm-RateCode (Invoke-RateNode $pkg.latest)
+        $replay=$Ctx.ContainsKey('reviewProgram')
+        $result=Confirm-RateCode (Invoke-RateNode $pkg.latest -Replay:$replay) -Replay:$replay
         Confirm-RateInputs $Ctx
         $end=Get-RothReaderClock
         Assert-AegisTransport ($end -ge $now -and $end-$start -lt 1310000 -and $end -lt ($pkg.latest+1500000) -and
@@ -149,9 +198,9 @@ function Invoke-RateReview($Ctx) {
     } finally { $lock.Dispose() }
 }
 
-function Invoke-RateWorker($Digest540) {
-    $root540='C:\ProgramData\AegisMaxRoth540'
-    $pkg540=Read-RatePackage $root540 $Digest540
+function Invoke-RateWorker($Digest540,[switch]$Replay) {
+    $root540=Get-RateProgram -Replay:$Replay
+    $pkg540=Read-RatePackage $root540 $Digest540 -Replay:$Replay
     . "$root540\transport.ps1"
     . "$root540\proof.ps1"
     $base515='C:\ProgramData\AegisMaxRoth515'
@@ -179,7 +228,11 @@ function Invoke-RateWorker($Digest540) {
         service=Join-Path $who540.Local 'AegisMaxRoth55'
         previous=Join-Path $who540.Local 'AegisMaxRoth532'
         evidence=Join-Path $who540.Local 'AegisMaxRoth533'
-        private=Join-Path $who540.Local 'AegisMaxRoth540'}
+        private=Join-Path $who540.Local ([IO.Path]::GetFileName($root540))}
+    if ($Replay) {
+        $ctx540.reviewProgram=Get-RateProgram
+        $ctx540.reviewPrivate=Join-Path $who540.Local 'AegisMaxRoth540'
+    }
     Assert-AegisTransport (!(Test-Path -LiteralPath $ctx540.private -ErrorAction Stop))
     New-AegisPrivateDirectory $ctx540.private
     foreach ($folder540 in $ctx540.readerDir,$ctx540.service,"$($ctx540.service)\shared",$ctx540.private) {
@@ -191,9 +244,13 @@ function Invoke-RateWorker($Digest540) {
 if ($MyInvocation.InvocationName -ne '.') {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
-    if ($PSScriptRoot -cne 'C:\ProgramData\AegisMaxRoth540') { exit 540 }
+    $replay544=$PSScriptRoot -ceq (Get-RateProgram -Replay)
+    if (!$replay544 -and $PSScriptRoot -cne (Get-RateProgram)) { exit 540 }
     try {
         $env:WSL_UTF8='1'
-        Invoke-RateWorker $CapturePin
-    } catch { exit 540 }
+        Invoke-RateWorker $CapturePin -Replay:$replay544
+    } catch {
+        if ($replay544) { exit 544 }
+        exit 540
+    }
 }

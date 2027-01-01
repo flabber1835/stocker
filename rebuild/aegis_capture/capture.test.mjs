@@ -236,6 +236,77 @@ test("a sealed conflict can be inspected after the deadline through the offline 
   assert.throws(() => offline(() => command("restore").filter(arg => arg !== "--net")))
 })
 
+function replayFixture(t) {
+  const { options, expected, path } = retained(t)
+  const code = new Map()
+  const files = {}
+  for (const name of ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advance.py"]) {
+    const dir = name === "advance.py" ? "../aegis_roth/" : "./"
+    const data = readFileSync(new URL(dir + name, import.meta.url))
+    files[name] = hash(data)
+    code.set(name, data)
+  }
+  options.replay = true
+  options.pkg.files = files
+  // Code is separate from the existing observation and object frames.
+  const boundary = expected.readUInt16BE() + 2
+  const packet = Buffer.concat([expected.subarray(0, boundary), encode({}, code).subarray(4),
+    expected.subarray(boundary)])
+  return { options, packet, path }
+}
+
+test("replay uses only authenticated modules and the sealed offline transfer", async t => {
+  const { options, packet, path } = replayFixture(t)
+  const before = hash(readFileSync(path("review.bin")))
+  let calls = 0
+  const result = await compare({ ...options, transfer(args, input) {
+    calls++
+    assert.deepEqual(input, packet)
+    assert.deepEqual(args, offline(command, options.pkg.files))
+    assert.ok(args.includes("--net"))
+    assert.ok(args.at(-2).includes("sys.addaudithook(portable._offline)"))
+    assert.ok(args.at(-2).includes("sha256(path.read_bytes()).hexdigest() == digest"))
+    assert.ok(args.at(-2).includes("terms = rehearse("))
+    assert.ok(!args.at(-2).includes("terms = review("))
+    for (const pin of Object.values(options.pkg.files)) assert.ok(args.at(-2).includes(pin))
+    return Buffer.from("R544.OK.63.60")
+  } })
+  assert.equal(result, "R544.OK.63.60")
+  assert.equal(calls, 1)
+  assert.equal(hash(readFileSync(path("review.bin"))), before)
+  assert.deepEqual(readdirSync(options.output), ["rate.claim"])
+})
+
+test("a substituted module, invalid pin or changed capture cannot attest a replay", async t => {
+  const { options, path } = replayFixture(t)
+  const good = options.pkg.files
+  let calls = 0
+  for (const name of Object.keys(good)) {
+    options.pkg.files = { ...good, [name]: "0".repeat(64) }
+    const result = await compare({ ...options, transfer() { calls++ } })
+    assert.equal(result, "C544.13")
+  }
+  assert.equal(calls, 0)
+  assert.throws(() => offline(command, { ...good, "advance.py": "invalid" }))
+  assert.throws(() => offline(command, { ...good, "extra.py": good["advance.py"] }))
+  options.pkg.files = good
+  assert.equal(await compare({ ...options, transfer() {
+    writeFileSync(path("review.bin"), "changed")
+    return Buffer.from("R544.OK.63.60")
+  } }), "C544.15")
+})
+
+test("a 5.40 verdict or unbounded output can never be a 63-book rehearsal", async t => {
+  const { options } = replayFixture(t)
+  const verdict = value => compare({ ...options, transfer: () => Buffer.from(value) })
+  assert.equal(await verdict("C544.20"), "C544.20")
+  assert.equal(await verdict("C544.29"), "C544.29")
+  for (const row of [finding, "C540.21", "C544.30", "C544.21\n", "R544.OK.62.60", "R544.OK.63.61",
+    "R544.OK.63.60\n", "R544.OK.63.60 ", "R544.OK.63.60|private"]) {
+    assert.equal(await verdict(row), "C544.16")
+  }
+})
+
 test("require the approved conflict and exact predecessor before starting", async t => {
   for (const change of ["deadline", "receipt", "claim", "run", "code", "binary", "companion", "pending",
     "selection", "unrelated", "rehashed"]) {
