@@ -127,6 +127,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_recheck::test_preserve",
     "tests.test_ira_admission::test_preserve",
     "tests.test_ira_capacity::test_preserve",
+    "tests.test_ira_burst::test_preserve",
     "tests.test_ira_dispatch::test_preserve",
     "tests.test_ira_offline_package::test_preserve",
     "tests.test_roth_rate_rollover::test_preserve",
@@ -154,6 +155,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_capacity::test_next_idle_opening_rolls_back_before_outgrowing_the_prior_image",
     "tests.test_ira_capacity::test_rotation_must_fit_before_any_sale_and_recheck_at_the_purchase",
     "tests.test_ira_capacity::test_quiet_continuation_retains_prior_image_and_stops",
+    "tests.test_ira_burst::test_compound_burst_holds_before_the_next_order_and_restores",
     "tests.test_ira_roundtrip::test_rotation_cutoff_during_provisional_sale_leaves_no_identities",
     "tests.test_ira_checkpoint::test_preserve",
     "tests.test_ira_inventory::test_preserve",
@@ -165,7 +167,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 98
+    assert len(offline_ci.REQUIRED) == 99
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED

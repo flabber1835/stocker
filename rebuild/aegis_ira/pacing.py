@@ -8,6 +8,7 @@ from . import guard
 
 
 _LIMIT = 150
+ROTATION_POLLS = 4
 _MINUTE = timedelta(minutes=1)
 
 
@@ -105,7 +106,7 @@ def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None) -> 
     """Exclusive veto for a simulated claim or sale. This reserves no actual capacity."""
     plan = guard.Plan.model_validate(plan)
     assets = len({line.symbol for line in plan.lines} | {guard.BILL})
-    groups = _groups(plan, assets, pages=2, bulk=True, fill_polls=4)
+    groups = _groups(plan, assets, pages=2, bulk=True, fill_polls=ROTATION_POLLS)
     if len(groups) != 2:
         raise ValueError("Expected a rotation")
     sales, buys = groups

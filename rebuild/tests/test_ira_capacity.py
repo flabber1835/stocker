@@ -47,14 +47,14 @@ def test_quiet_continuation_retains_prior_image_and_stops(case, monkeypatch):
 def test_sale_reserves_every_replacement_and_purchase_does_not_double_count(monkeypatch):
     plan, _, _ = sample("sale")
     ledger = Mock()
-    # One sale, two replacement purchases. The second snapshot already
-    # includes both sale receipts and the provisional purchase stage.
-    for side, events, deliveries in (("sell", 3, 1), ("buy", 6, 3)):
+    # One sale and two replacements. At purchase the sale's five receipts
+    # and the second stage already count. Reserve one shared burst, once.
+    for side, events, deliveries in (("sell", 3, 1), ("buy", 9, 3)):
         group = tuple(guard_journal._intents(plan, guard.fingerprint(plan), side))
         ledger.execute.return_value.fetchone.return_value = (events, 8192, deliveries, 0, 0, False)
-        monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 10)
+        monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 169)
         capacity.require_room(ledger, plan, group)
-        monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 9)
+        monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 168)
         with pytest.raises(ValueError, match="Held Roth rehearsal blocked"):
             capacity.require_room(ledger, plan, group)
 
@@ -71,12 +71,14 @@ def _refuse(run, monkeypatch, module, name, limit):
     assert run.stores["pins"].latest() == anchor
 
 
-def test_formation_reserves_the_two_receipts_per_order_and_cold_restores(account, monkeypatch):
+def test_formation_reserves_submission_polls_and_one_burst_then_cold_restores(account, monkeypatch):
     account.opening(0)
-    _refuse(account, monkeypatch, guard_recovery, "_MAX_EVENTS", 40)
+    # One stage plus two receipts per purchase used to pass with no space left.
+    _refuse(account, monkeypatch, guard_recovery, "_MAX_EVENTS", 41)
+    _refuse(account, monkeypatch, guard_recovery, "_MAX_EVENTS", 250)
     _refuse(account, monkeypatch, execution_recovery, "_LIMIT", 2048)
     _refuse(account, monkeypatch, vault, "LIMIT", 2048)
-    monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 41)
+    monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 251)
     account.stage("buy", 20)
     account._checkpoint()
     assert account.source.expected.tip.events == 41
@@ -87,14 +89,16 @@ def test_rotation_must_fit_before_any_sale_and_recheck_at_the_purchase(invested,
     run = invested
     run.opening(1)
     assert run.source.expected.tip.events == 41
-    # Stage and 40 receipts fit at 82. The BIL stage and both receipts need 85.
-    _refuse(run, monkeypatch, guard_recovery, "_MAX_EVENTS", 82)
-    _refuse(run, monkeypatch, guard_recovery, "_MAX_EVENTS", 84)
+    # 41 prior + two stages + 21 * 5 receipts + 150 shared.
+    _refuse(run, monkeypatch, guard_recovery, "_MAX_EVENTS", 292)
+    _refuse(run, monkeypatch, guard_recovery, "_MAX_EVENTS", 297)
     _refuse(run, monkeypatch, guard_recovery, "_LIMIT", 64 << 10)
     assert run.calls.count("POST") == 20
-    monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 85)
+    monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 298)
     sold = run.stage("sell", 20)
-    _refuse(run, monkeypatch, guard_recovery, "_MAX_EVENTS", 84)
+    # The sales used just 40 receipts. Only five plus the reserve remain to budget.
+    _refuse(run, monkeypatch, guard_recovery, "_MAX_EVENTS", 237)
+    monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 238)
     assert ex.lookup(run.db, run.binding, run.plan) == sold
     assert run.calls.count("POST") == 40
     bill, = run.stage("buy", 1)
@@ -113,10 +117,10 @@ def test_byte_boundaries_include_prior_observations_both_legs_and_seal(invested,
         used, = ledger.execute("SELECT sum(octet_length(event::text)) FROM roth_execution.history").fetchone()
         observed, = ledger.execute("SELECT sum(octet_length(seen::text)) FROM roth_execution.delivery").fetchone()
         assert observed > 0
-        # One pending 64 KiB purchase stage, 42 receipts, 85 event separators.
-        inner = used + (64 << 10) + 42 * 512 + 85 + 512
-        # 20 original deliveries, 20 sales and a purchase. Three confirmations.
-        outer = inner + 1024 + 41 * 512 + observed + 21 * 1024 + 3 * 256
+        # One pending 64 KiB purchase stage, 105 planned receipts, 150 spare.
+        inner = used + (64 << 10) + 255 * 512 + 298 + 512
+        # 41 deliveries, three confirmations and space for one incident.
+        outer = inner + 1024 + 41 * 512 + observed + 21 * 1024 + 3 * 256 + 4096
         for module, name, boundary in (
             (guard_recovery, "_LIMIT", inner),
             (execution_recovery, "_LIMIT", outer),
@@ -128,3 +132,12 @@ def test_byte_boundaries_include_prior_observations_both_legs_and_seal(invested,
                 patch.setattr(module, name, boundary - 1)
                 with pytest.raises(ValueError, match="Held Roth rehearsal blocked"):
                     capacity.require_room(ledger, run.plan, sales)
+
+
+def test_idle_capacity_needs_no_reconciliation_reserve(monkeypatch):
+    plan, _, _ = sample("sale")
+    ledger = Mock()
+    ledger.execute.return_value.fetchone.return_value = (97, 8192, 1, 512, 96, False)
+    monkeypatch.setattr(guard_recovery, "_MAX_EVENTS", 97)
+    monkeypatch.setattr(execution_recovery, "_LIMIT", 8192 + 97 + 512 + 1024 + 512 + 512 + 97 * 256)
+    capacity.require_room(ledger, plan, ())

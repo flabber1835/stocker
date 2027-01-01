@@ -58,6 +58,7 @@ replacement orders and their receipts. The stage allowance covers the
 bounded 41 plan lines and holdings, 21 sales and request identifiers.
 Check actual utilization again at the second claim. Include room for
 delivery observations, confirmations and the checkpoint header.
+The 5.59 rule below supersedes the two-receipt estimate for new claims.
 A refusal never edits earlier history or treats an unknown result as a
 failure. A quiet refusal follows its existing stop path.
 
@@ -67,6 +68,35 @@ discard evidence to fit it. The guard cannot establish physical free
 space or guarantee a future restore. Long-term continuity across the
 fixed limits requires independently verified segments. Do not silently
 raise limits, remove history or enable trading.
+
+## 5.59 · Protect recovery space while orders are in progress
+
+A submission can return a partial fill and each of the four planned
+rotation polls can advance it. Budget five distinct receipt events for
+every untouched order in either leg. At admission and again before
+each new submission, keep one additional full pacing batch (150 events)
+for unexpected updates on the single order that can be in flight.
+Charge 512 bytes plus an array separator for each possible receipt,
+and allow 4 KiB in the outer journal for one incident with the previous
+and incoming observations. Include the same costs when sizing the
+sealed object. Idle stages have no orders and need no such allowance.
+These are storage allowances only. The pacing rules and polling behavior
+stay unchanged.
+
+Measure actual usage under the exclusive writer before the first lookup
+of an untouched command, outside the timed account read. Include the
+remaining commands and, during sales, all planned purchases and their
+stage. If the reserve cannot be renewed, persist a recovery_capacity
+stop before contacting the simulated peer. Preserve an earlier stop.
+The command stays unattempted. Never apply this check to a pending
+order, its lookups, a terminal confirmation, a capture or a restore.
+The last order can use the extra space to finish. A later claim must
+pass admission again. Keep recording all returned evidence, even when
+an exceptional burst exceeds the reserve.
+
+This protects a bounded burst using the existing archive format.
+Repeated incidents, unlimited late fills, storage failure and long-term
+rollover remain separate risks. The offline adapter stays disarmed.
 
 ## Qualification
 
