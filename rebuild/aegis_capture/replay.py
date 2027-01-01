@@ -11,7 +11,7 @@ from aegis_backup import archive_replay, capture, database, envelope, recovery, 
 from aegis_roth import advance
 from deploy import aegis_cold_journal as cold
 from stocker_batch import aegis_amendments, aegis_issuer, aegis_journal as log, aegis_panel, rc1_actions
-from stocker_batch import aegis_notices, aegis_transforms
+from stocker_batch import aegis_notices, aegis_transforms, testudo_collection
 from stocker_batch.aegis_books import require
 from stocker_batch.json_fields import unique_keys
 from stocker_batch.postgres import canonical_json
@@ -44,6 +44,9 @@ def _operations():
         log.append: "58", log.restore: "59", archive._publish: "60", archive_replay.proofs: "61",
         archive_days.export_days: "62", store.put: "63", archive._rebuild: "64",
         archive_replay.replay: "65", commit.manifest: "66", store.size: "67",
+        testudo_collection.check_earlier: "68", testudo_collection.check_announced: "69",
+        rc1_actions.check_families: "90", rc1_actions.check_interval: "91",
+        aegis_amendments._propose: "92", _additional: "93",
     }
     return tuple((unwrap(fn).__code__, label) for fn, label in steps.items())
 
@@ -63,6 +66,18 @@ def _substep(failure):
     return result
 
 
+def _phase(failure):
+    """Identify the independent leg and the projection, without exposing frame locals."""
+    phase = "00"
+    trace = failure.__traceback__
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        if code in _PHASES:
+            phase = _NESTED.get((phase, _PHASES[code]), _PHASES[code])
+        trace = trace.tb_next
+    return phase
+
+
 def _expected(previous, current):
     """Bind this rehearsal to the original typed rows, independent of the fallback's audit."""
     family = "cash_dividends"
@@ -78,19 +93,51 @@ def _expected(previous, current):
     return dict(rule="unowned-rate", symbol="ESLT", ex_date="2026-12-21", prior=prior, current=changed)
 
 
+def _additional(previous, current, amendment):
+    """Bind the second journal entry independently to the captured rows."""
+    family = "cash_dividends"
+    rows = current.groups[family]
+    new, = [r for r in rows if rc1_actions.fingerprint(family, r) == amendment["current"]]
+    name = new["symbol"]
+    require(name != "ESLT" and name == amendment["symbol"])
+    earlier = [r for r in previous.groups[family] if r["id"] == new["id"]]
+    if amendment["rule"] == "foreign-special":
+        old, = earlier
+        require(old["special"] is not new["special"] and old["foreign"] is True
+                and rc1_actions.fingerprint(family, dict(old, special=new["special"])) == amendment["current"])
+        return dict(rule="foreign-special", symbol=name,
+                    prior=rc1_actions.fingerprint(family, old), current=amendment["current"])
+    require(amendment["rule"] == "unowned-window" and not earlier and new["foreign"] is True
+            and str(previous.end) < new["process_date"] <= str(current.end))
+    return dict(rule="unowned-window", symbol=name, ex_date=new["ex_date"], current=amendment["current"])
+
+
+def _cash_rows(previous, current):
+    family = "cash_dividends"
+    return tuple(tuple(rc1_actions.fingerprint(family, row) for row in source.groups[family])
+                 for source in (previous, current))
+
+
 def _comparison(state, observation, previous, terms, unheld, witnessed):
     require(not witnessed and state["session"] == str(_PRIOR) and len(state["books"]) == 63)
     expected = _expected(previous, observation.actions)
+    rows = _cash_rows(previous, observation.actions)
     actual, baseline, audit = rate_screen(state, observation, previous, terms, unheld=unheld)
     require(actual is not None and baseline is not actual and actual == baseline
-            and audit == [expected] and _expected(previous, observation.actions) == expected)
-    witnessed.append(expected)
+            and type(audit) is list and len(audit) in (1, 2) and audit[0] == expected
+            and _cash_rows(previous, observation.actions) == rows)
+    verified = [expected]
+    if len(audit) == 2:
+        verified.append(_additional(previous, observation.actions, audit[1]))
+    require(verified == audit)
+    witnessed.extend(verified)
     return actual, baseline, audit
 
 
 @contextmanager
 def _paired():
     """One comparison per cold build. All earlier dates retain the installed behavior."""
+    require(cold.ledger is log and log.aegis_amendments is aegis_amendments)
     original = aegis_amendments.screen
     witnessed = []
 
@@ -104,12 +151,20 @@ def _paired():
     aegis_amendments.screen = screen
     try:
         yield witnessed
-        require(len(witnessed) == 1 and aegis_amendments.screen is screen)
+        require(len(witnessed) in (1, 2) and aegis_amendments.screen is screen)
     finally:
         aegis_amendments.screen = original
 
 
 _OPERATIONS = _operations()
+_PHASES = {
+    _comparison.__code__: "01", rate_rule.rate_screen.__code__: "02",
+    rate_rule._rate_proof.__code__: "03", rate_rule._disjoint.__code__: "04",
+    rate_rule._ordinary_only.__code__: "05", rate_rule._rate_only.__code__: "06",
+    rate_rule._actual.__code__: "07", rate_rule._baseline.__code__: "08",
+    _additional.__code__: "09",
+}
+_NESTED = {("06", "03"): "10", ("06", "07"): "11", ("06", "08"): "12"}
 
 
 def _audit(root, tip, row, context, prior, witnessed):
@@ -130,7 +185,7 @@ def _audit(root, tip, row, context, prior, witnessed):
 
 def rehearse(shared, pins, frame, root, digest):
     """The host also authenticates Q533.CONFLICT.OK, the original price-pair evidence."""
-    stage = "C546.20"
+    stage = "C548.20"
     try:
         envelope._private(root)
         archive._held(root)
@@ -141,49 +196,49 @@ def rehearse(shared, pins, frame, root, digest):
         require(selected["books"] == 63 and selected["voters"] == 60)
         archive._reserve(sum(p.lstat().st_size for folder in (frame, shared) for p in folder.iterdir()), root)
         with recovery._scratch() as work:
-            stage = "C546.21"
+            stage = "C548.21"
             # Reproduce the strict refusal before introducing any code substitution.
             require(review(shared, pins, frame, work, digest) == _REPORT)
-            stage = "C546.22"
+            stage = "C548.22"
             held = work / "held"
             roth_guest._proof(held, selected)
             old = capture.read_json(held / "manifest/shared.json")
             row, context = archive_days._read(frame, _DAY)
             require(envelope.frame_digest(frame) == digest)
-            stage = "C546.23"
+            stage = "C548.23"
             tools = archive._tools(None)
             frames, days = commit.references(shared, pins["shared_sha256"], pins["lineage"])
             scratch = work / "candidate"
             scratch.mkdir(mode=0o700)
             with store.writer(scratch):
                 commit.copy_frames(shared, scratch, frames, days)
-                stage = "C546.24"
+                stage = "C548.24"
                 with _paired() as first:
                     tip, key = advance._candidate(work, scratch, old, row, context, tools)
-                stage = "C546.25"
+                stage = "C548.25"
                 candidate = archive._market_result(work, tip, key)
                 original = _audit(work, tip, row, context, pins["lineage"], first)
                 store.check_day(scratch, _DAY, digest)
-                stage = "C546.26"
+                stage = "C548.26"
                 with recovery._scratch() as detached:
                     with _paired() as second:
                         replay = archive._rebuild(detached, scratch, key, tip.lineage, tools,
                                                   store.size(scratch, key), scratch)
-                    stage = "C546.27"
+                    stage = "C548.27"
                     result = archive._market_result(detached, replay, key)
                     require(first == second and canonical_json(result) == canonical_json(candidate)
                             and original == _audit(detached, replay, row, context, pins["lineage"], second))
                     new = capture.read_json(detached / "manifest/shared.json")
                     advance._continuity(old, new, _DAY, digest)
-            stage = "C546.28"
+            stage = "C548.28"
             require(envelope.frame_digest(frame) == digest and roth_guest._shared(shared, pins) == selected)
             archive._held(root)
-            stage = "C546.29"
-        return "R546.OK.63.60"
+            stage = "C548.29"
+        return "R548.ONE.63.60" if len(first) == 1 else "R548.TWO.63.60"
     except Exception as failure:
-        if stage in ("C546.24", "C546.26"):
+        if stage in ("C548.24", "C548.26"):
             try:
-                return stage + "." + _substep(failure)
+                return stage + "." + _substep(failure) + "." + _phase(failure)
             except Exception:
-                return stage + ".00"
+                return stage + ".00.00"
         return stage

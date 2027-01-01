@@ -75,6 +75,29 @@ extend the deadline for the missing execution timestamp. An eventual
 timestamp for that same quantity must fit the bound. A larger quantity
 can include later fills and starts its own check.
 
+## Terminal evidence before another simulated order
+
+Apply the PAPER consistency rule when decoding the first acknowledgment,
+every lookup and reconciliation, before an observation can enter the
+journal. A response marked filled after a partial could previously also
+report an expiration, cancellation, failure or replacement and release the
+next purchase. The later independent history check was too late.
+
+Accept omitted currency or explicit USD only. An omitted or null terminal
+timestamp adds no evidence. A non-null canceled_at, expired_at or failed_at
+requires respectively canceled, expired or rejected status and a valid UTC
+instant no earlier than any order creation, submission or execution time
+supplied in the same response or its fill supplement. Never accept
+replacement evidence. These fields can veto an observation. They do not
+establish an execution time, principal, receipt or permission to retry.
+Retain existing journal formats. A valid terminal partial remains stopped.
+
+Route contradictions through the existing invalid-order incident. A reply
+lost to that check leaves the original attempt unresolved or its prior
+partial intact. A later consistent lookup cannot release the hold or
+authorize its sibling. Verify that an independent restore preserves this
+boundary. Use only synthetic orders.
+
 ## Scope and proof
 
 Use the existing offline simulator, synthetic account, private test

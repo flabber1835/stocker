@@ -46,6 +46,43 @@ def test_reject_wrong_order_or_ambiguous_amounts(change):
         broker.decode(LEG, canonical_json({**WIRE, **change}))
 
 
+@pytest.mark.parametrize("currency", [None, "EUR", "usd", "", 0])
+def test_explicit_order_currency_must_be_usd(currency):
+    with pytest.raises(broker.Malformed):
+        broker.decode(LEG, canonical_json(dict(WIRE, currency=currency)))
+
+
+@pytest.mark.parametrize("status,field", [
+    ("canceled", "canceled_at"), ("expired", "expired_at"), ("rejected", "failed_at"),
+])
+def test_terminal_fields_cannot_substitute_for_execution(status, field):
+    ack = dict(WIRE, status=status, currency="USD", filled_at=None, filled_qty="0",
+               filled_avg_price=None, created_at=NOW.isoformat(), submitted_at=NOW.isoformat())
+    row = dict(ack, canceled_at=None, expired_at=None, failed_at=None, replaced_at=None)
+    actual = broker.decode(LEG, canonical_json(ack))
+    assert actual == broker.decode(LEG, canonical_json(row))
+    assert actual == broker.decode(LEG, canonical_json(row | {field: NOW.isoformat()}))
+    for bad in ("", 0, False, "not-a-date", "2000-01-01T00:00:00Z"):
+        with pytest.raises(broker.Malformed):
+            broker.decode(LEG, canonical_json(row | {field: bad}))
+    for wrong in ("new", "pending_cancel", "expired", "canceled", "rejected"):
+        if status != wrong:
+            with pytest.raises(broker.Malformed):
+                broker.decode(LEG, canonical_json(dict(row, status=wrong) | {field: NOW.isoformat()}))
+
+
+@pytest.mark.parametrize("status", ["expired", "canceled"])
+def test_terminal_partial_has_independent_last_fill(status):
+    row = dict(WIRE, status=status, filled_qty="1", filled_at=None)
+    raw = canonical_json(row | {status + "_at": NOW.isoformat()})
+    evidence = broker.decode(LEG, raw)
+    assert evidence.terminal and evidence.receipt(LEG) is None
+    assert broker.decode(LEG, raw, timestamps={evidence.broker: NOW}).receipt(LEG).outcome == "canceled"
+    later = (NOW.replace(microsecond=1), -999)
+    with pytest.raises(broker.Malformed):
+        broker.decode(LEG, raw, timestamps={evidence.broker: later})
+
+
 @pytest.mark.parametrize("key", ["account_id", "order_id"])
 @pytest.mark.parametrize("conflict", [None, "", str(UUID(int=777)), 21])
 def test_optional_identity_must_match_even_on_an_unfilled_ack(key, conflict):

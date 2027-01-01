@@ -155,6 +155,7 @@ def decode(intent, raw: bytes, *, fees=None, timestamps=None) -> Observation:
         _require(type(raw) is bytes and 0 < len(raw) <= 65536)
         row = json.loads(raw.decode("utf8"), object_pairs_hook=unique_keys, parse_constant=_invalid)
         _require(type(row) is dict and row["asset_class"] == "us_equity"
+                 and row.get("currency", "USD") == "USD" and row.get("replaced_at") is None
                  and row["asset_id"] == str(intent.asset) and row["order_class"] in ("", "simple")
                  and row.get("order_type", "market") == "market" and row["extended_hours"] is False
                  and row.get("legs") in (None, []) and all(row.get(field) is None for field in
@@ -187,6 +188,12 @@ def decode(intent, raw: bytes, *, fees=None, timestamps=None) -> Observation:
                              fee=fee if quantity else None)
         if result.instant is not None:
             _require(all(t <= result.instant for t in result.order_times()))
+        for field, status in (("canceled_at", "canceled"), ("expired_at", "expired"), ("failed_at", "rejected")):
+            if row.get(field) is not None:
+                _require(result.status == status)
+                end = fill_time(row[field])
+                _require(all(t <= end for t in result.order_times())
+                         and (result.instant is None or result.instant <= end))
         result.receipt(intent)
         return result
     except Exception:

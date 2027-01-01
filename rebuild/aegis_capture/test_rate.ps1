@@ -31,15 +31,16 @@ function Invoke-CaptureNode { throw 'Capture forbidden' }
 $equal='R540|0.10|0.1|USD|2026-12-21|EQUAL|UNKNOWN|NO'
 $changed='R540|99999999.999999999999999998|99999999.999999999999999999|XXX|2027-02-20|CHANGED|YES|YES'
 $priorCode='R540|1|0.832|XXX|2027-01-04|CHANGED|NO|NO'
-$success='R546.OK.63.60'
-foreach ($code in $success,'C546.10','C546.16','C546.20','C546.29','C546.24.00','C546.26.99') {
+$success='R548.ONE.63.60'
+foreach ($code in $success,'R548.TWO.63.60','C548.10','C548.16','C548.20','C548.29','C548.24.00.99','C548.26.99.00') {
     Expect-Rate ((Confirm-RateCode $code -Replay) -ceq $code)
     Reject-Rate { Confirm-RateCode $code }
 }
-foreach ($bad in $null,$priorCode,'C540.10','C544.24','R544.OK.63.60','C546.09','C546.17','C546.19',
-                 'C546.30','c546.12','R546.OK.60.63','R546.OK.63.59','C546.24.0','C546.26.100',
-                 'C546.25.00','C546.20.09','C546.24.00x',('C546.24.00'+[char]10),
-                 ('C546.24.0'+[char]0x660),($success+[char]10),($success+' extra')) {
+foreach ($bad in $null,$priorCode,'C540.10','C544.24','R544.OK.63.60','C546.24.41','R546.OK.63.60',
+                 'C548.09','C548.17','C548.19','C548.24','C548.26','C548.30','c548.12','R548.ONE.60.63','R548.TWO.63.59',
+                 'R548.OK.63.60','R548.THREE.63.60','C548.24.0.00','C548.26.100.00','C548.24.00.9','C548.26.99.100',
+                 'C548.25.00.00','C548.20.09.01','C548.24.41','C548.24.00.00x',('C548.24.00.00'+[char]10),
+                 ('C548.24.00.0'+[char]0x660),($success+[char]10),($success+' extra')) {
     Reject-Rate { Confirm-RateCode $bad -Replay }
 }
 foreach ($code in $equal,$changed,'C540.01','C540.99','R540|1|2|USD|2027-01-02|CHANGED|NO|NO') {
@@ -76,8 +77,8 @@ Expect-Rate ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth540' -and
     $si.CreateNoWindow -and !$si.UseShellExecute -and $si.RedirectStandardInput -and
     $si.RedirectStandardOutput -and $si.RedirectStandardError)
 $si=Get-RateStartInfo ($now540+60000) -Replay
-Expect-Rate ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth546' -and
-    $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth546\review.mjs"' -and
+Expect-Rate ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth548' -and
+    $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth548\review.mjs"' -and
     $si.EnvironmentVariables.Count -eq 3 -and $si.EnvironmentVariables['AEGIS_RATE_BEFORE'] -ceq [string]($now540+60000))
 
 $parent=(Resolve-Path -LiteralPath $TemporaryRoot).ProviderPath
@@ -225,6 +226,8 @@ try {
         $rehearsal.reviewPrivate=$check.private
         $rehearsal.replayProgram="$root\package544"
         $rehearsal.replayPrivate="$root\private544"
+        $rehearsal.diagnosticProgram="$root\package546"
+        $rehearsal.diagnosticPrivate="$root\private546"
         $rehearsal.private="$root\replay"
         $priorPath="$($check.private)\rate.code"
         [IO.File]::WriteAllText($priorPath,$priorCode)
@@ -250,10 +253,14 @@ try {
         $old.run='5'*32
         $old.replay='8'*64
         $old.replayRun='9'*32
+        $old.diagnostic='8'*64
+        $old.diagnosticRun='7'*32
         $oldBytes=New-RothRatePackage $old
         $oldRecord=[Text.Encoding]::ASCII.GetString($oldBytes['release.json'])|ConvertFrom-Json
         $oldRecord.PSObject.Properties.Remove('replay')
         $oldRecord.PSObject.Properties.Remove('replayRun')
+        $oldRecord.PSObject.Properties.Remove('diagnostic')
+        $oldRecord.PSObject.Properties.Remove('diagnosticRun')
         $oldBytes['release.json']=[Text.Encoding]::ASCII.GetBytes(($oldRecord|ConvertTo-Json -Depth 4 -Compress))
         $oldPin=Get-RothFundingDigest $oldBytes['release.json']
         $null=New-Item -ItemType Directory -Path $rehearsal.replayProgram,$rehearsal.replayPrivate
@@ -263,7 +270,7 @@ try {
         $replayPath="$root\private544\rate.code"
         Write-TimingOnce "$root\private544\rate.claim" $old.run
         Write-TimingOnce $replayPath 'C544.24'
-        Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+        Reject-Rate { Confirm-RothPriorReview $rehearsal -PriorReplay }
         function Get-RateReplayPins { return $pins544 }
         foreach ($leaf in 'worker.ps1','review.mjs','rate_rule.py','replay.py') {
             Expect-Rate ($pins544[$leaf] -cmatch '\A[a-f0-9]{64}\z')
@@ -272,7 +279,7 @@ try {
         Reject-Rate { Read-RatePackage $rehearsal.replayProgram $oldPin -Replay }
         foreach ($wrong in 'R544.OK.63.60','C544.25','C546.24','C544.24.00',('C544.24'+[char]10)) {
             [IO.File]::WriteAllText($replayPath,$wrong)
-            Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+            Reject-Rate { Confirm-RothPriorReview $rehearsal -PriorReplay }
         }
         [IO.File]::WriteAllText($replayPath,'C544.24')
         foreach ($field in 'review','reviewRun','selection','receipt','ops','run') {
@@ -280,19 +287,65 @@ try {
             $badCheck[$field]=if ($field -eq 'run') { $old.run } else { '0'*$rehearsal[$field].Length }
             Reject-Rate { Confirm-RothPriorReview $badCheck -PriorReplay }
         }
-        Confirm-RothRateHost 'synthetic' $rehearsal
+        Confirm-RothPriorReview $rehearsal -PriorReplay
         Expect-Rate ($rehearsal.replay -ceq $oldPin -and $rehearsal.replayRun -ceq $old.run)
+        Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+
+        # Diagnostic manifest binds both earlier pins, without a self-reference.
+        $pins546=Get-RateDiagnosticPins
+        Expect-Rate ($pins546.Count -eq 4)
+        $diag=$rehearsal.Clone()
+        $diag.build='889c7b0fe0f7ed7a24b7e0257cd7d02ad1c36915'
+        $diag.run='7'*32
+        $diag.diagnostic='8'*64
+        $diag.diagnosticRun='9'*32
+        $diagBytes=New-RothRatePackage $diag
+        $diagRecord=[Text.Encoding]::ASCII.GetString($diagBytes['release.json'])|ConvertFrom-Json
+        $diagRecord.PSObject.Properties.Remove('diagnostic')
+        $diagRecord.PSObject.Properties.Remove('diagnosticRun')
+        $diagBytes['release.json']=[Text.Encoding]::ASCII.GetBytes(($diagRecord|ConvertTo-Json -Depth 4 -Compress))
+        $diagPin=Get-RothFundingDigest $diagBytes['release.json']
+        $null=New-Item -ItemType Directory -Path $rehearsal.diagnosticProgram,$rehearsal.diagnosticPrivate
+        foreach ($leaf in $diagBytes.Keys) {
+            [IO.File]::WriteAllBytes("$root\package546\$leaf",$diagBytes[$leaf])
+        }
+        $diagPath="$root\private546\rate.code"
+        Write-TimingOnce "$root\private546\rate.claim" $diag.run
+        Write-TimingOnce $diagPath 'C546.24.41'
+        Reject-Rate { Confirm-RothPriorReview $rehearsal -PriorDiagnostic }
+        function Get-RateDiagnosticPins { return $pins546 }
+        foreach ($leaf in 'worker.ps1','review.mjs','rate_rule.py','replay.py') {
+            Expect-Rate ($pins546[$leaf] -cmatch '\A[a-f0-9]{64}\z')
+            $pins546[$leaf]=$diagRecord.files.$leaf
+        }
+        Reject-Rate { Read-RatePackage $rehearsal.diagnosticProgram $diagPin -Replay }
+        Reject-Rate { Read-RatePackage $rehearsal.diagnosticProgram $diagPin -Replay -PriorReplay -PriorDiagnostic }
+        foreach ($wrong in 'R546.OK.63.60','C546.24','C546.24.42','C546.26.41','C544.24',('C546.24.41'+[char]10)) {
+            [IO.File]::WriteAllText($diagPath,$wrong)
+            Reject-Rate { Confirm-RothPriorReview $rehearsal -PriorDiagnostic }
+        }
+        [IO.File]::WriteAllText($diagPath,'C546.24.41')
+        foreach ($field in 'review','reviewRun','replay','replayRun','selection','receipt','ops','run') {
+            $badCheck=$rehearsal.Clone()
+            $badCheck[$field]=if ($field -eq 'run') { $diag.run } else { '0'*$rehearsal[$field].Length }
+            Reject-Rate { Confirm-RothPriorReview $badCheck -PriorDiagnostic }
+        }
+        Confirm-RothRateHost 'synthetic' $rehearsal
+        Expect-Rate ($rehearsal.diagnostic -ceq $diagPin -and $rehearsal.diagnosticRun -ceq $diag.run)
         $next=New-RothRatePackage $rehearsal
         $job=$ctx.Clone()
-        $job.root="$root\package546"
+        $job.root="$root\package548"
         $job.digest=$rehearsal.pin
         $job.reviewProgram=$target
         $job.reviewPrivate=$check.private
         $job.replayProgram=$rehearsal.replayProgram
         $job.replayPrivate=$rehearsal.replayPrivate
+        $job.diagnosticProgram=$rehearsal.diagnosticProgram
+        $job.diagnosticPrivate=$rehearsal.diagnosticPrivate
         $null=New-Item -ItemType Directory -Path $job.root
         foreach ($leaf in $next.Keys) { [IO.File]::WriteAllBytes("$($job.root)\$leaf",$next[$leaf]) }
         $job.package=Read-RatePackage $job.root $job.digest -Replay
+        Expect-Rate ($job.package.diagnostic -ceq $diagPin -and $job.package.diagnosticRun -ceq $diag.run)
         Reject-Rate { Read-RatePackage $job.root $job.digest }
         Reject-Rate { Read-RatePackage $target $check.pin -Replay }
         Confirm-RateInputs $job
@@ -304,7 +357,9 @@ try {
         }
         foreach ($path in "$target\release.json","$target\review.mjs","$($check.private)\rate.claim",$priorPath,
             "$root\package544\release.json","$root\package544\worker.ps1","$root\package544\review.mjs",
-            "$root\package544\rate_rule.py","$root\package544\replay.py","$root\private544\rate.claim",$replayPath) {
+            "$root\package544\rate_rule.py","$root\package544\replay.py","$root\private544\rate.claim",$replayPath,
+            "$root\package546\release.json","$root\package546\worker.ps1","$root\package546\review.mjs",
+            "$root\package546\rate_rule.py","$root\package546\replay.py","$root\private546\rate.claim",$diagPath) {
             $fault.acl=$path
             Reject-Rate { Confirm-RateInputs $job }
             Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
@@ -320,12 +375,13 @@ try {
             $fault.calls++
             if ($fault.mode -ceq 'prior') { [IO.File]::WriteAllText($priorPath,$equal) }
             if ($fault.mode -ceq 'replaced544') { [IO.File]::WriteAllText($replayPath,'C544.25') }
-            if ($fault.mode -ceq 'subcode') { return 'C546.24.12' }
+            if ($fault.mode -ceq 'replaced546') { [IO.File]::WriteAllText($diagPath,'C546.24.42') }
+            if ($fault.mode -ceq 'subcode') { return 'C548.24.12.01' }
             if ($fault.mode -ceq 'wrong') { return $priorCode }
             return $success
         }
         $fault.calls=0
-        foreach ($faultMode in 'prior','wrong','replaced544','subcode','replay') {
+        foreach ($faultMode in 'prior','wrong','replaced544','replaced546','subcode','replay') {
             $fault.mode=$faultMode
             $job.private="$root\$faultMode"
             $null=New-Item -ItemType Directory -Path $job.private
@@ -333,17 +389,18 @@ try {
                 Invoke-RateReview $job
                 $resultCheck=$rehearsal.Clone()
                 $resultCheck.private=$job.private
-                $expected=if ($faultMode -ceq 'replay') { $success } else { 'C546.24.12' }
+                $expected=if ($faultMode -ceq 'replay') { $success } else { 'C548.24.12.01' }
                 Expect-Rate ((Read-RateResult $resultCheck) -ceq $expected)
             } else {
                 Reject-Rate { Invoke-RateReview $job }
                 Expect-Rate (!(Test-Path -LiteralPath "$($job.private)\rate.code"))
                 [IO.File]::WriteAllText($priorPath,$priorCode)
                 [IO.File]::WriteAllText($replayPath,'C544.24')
+                [IO.File]::WriteAllText($diagPath,'C546.24.41')
             }
             Reject-Rate { Invoke-RateReview $job }
         }
-        Expect-Rate ($fault.calls -eq 5 -and (Read-RateResult $check) -ceq $priorCode)
+        Expect-Rate ($fault.calls -eq 6 -and (Read-RateResult $check) -ceq $priorCode)
         Confirm-RothRateHost 'synthetic' $rehearsal
     }
     [IO.File]::WriteAllText("$root\valid\rate.claim",$legacy.run)

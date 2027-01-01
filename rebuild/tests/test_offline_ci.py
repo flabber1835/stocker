@@ -39,6 +39,14 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 
 @pytest.mark.parametrize("fault", [None, "missing", "skipped", "failure", "error", "duplicate"])
 @pytest.mark.parametrize("target", [
+    "tests.test_ira_dispatch::test_conflicting_final_cannot_release_sibling[expired_at-after_partial]",
+    "tests.test_ira_dispatch::test_conflicting_final_cannot_release_sibling[currency-submit]",
+    "tests.test_roth_rate_replay::test_two_verified_reviews_survive_independent_restore",
+    "tests.test_roth_rate_replay::test_two_distinct_action_refusals_cannot_share_the_same_code",
+    "tests.test_roth_rate_rule::test_paired_corrections_need_both_directions_and_keep_native_events[False]",
+    "tests.test_roth_rate_rule::test_paired_corrections_need_both_directions_and_keep_native_events[True]",
+    "tests.test_roth_rate_rule::test_an_unresolved_announcement_is_not_an_overlap_correction",
+    "tests.test_roth_rate_rule::test_historical_proof_must_hold_after_projecting_only_the_ordinary_change",
     "tests.test_ira_reentry::test_precrash_witness_still_latest_cannot_erase_committed_attempt",
     "tests.test_ira_offline_package::test_isolated_module_set",
     "tests.test_ira_offline_package::test_old_list_would_miss_deferred_import",
@@ -102,7 +110,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 41
+    assert len(offline_ci.REQUIRED) == 49
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED

@@ -4,8 +4,8 @@
 param([switch]$Replay)
 . "$PSScriptRoot\task.ps1"
 if ($Replay) {
-    function Get-RothCaptureTaskName { return 'Aegis 5.46 Roth Replay Diagnostic' }
-    function Get-RothCaptureFailure { return 546 }
+    function Get-RothCaptureTaskName { return 'Aegis 5.48 Roth Paired Replay' }
+    function Get-RothCaptureFailure { return 548 }
 } else {
     function Get-RothCaptureTaskName { return 'Aegis 5.40 Roth Rate Review' }
     function Get-RothCaptureFailure { return 540 }
@@ -13,9 +13,9 @@ if ($Replay) {
 function Get-RothCaptureProgram { return 'C:\ProgramData\AegisMaxRoth'+(Get-RothCaptureFailure) }
 function Get-RothCapturePrivateRoot { return 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth'+(Get-RothCaptureFailure) }
 function Assert-PreviousCaptureAbsent($Folder) {
-    $other=if ((Get-RothCaptureFailure) -eq 546) { 'Aegis 5.40 Roth Rate Review' } else { 'Aegis 5.46 Roth Replay Diagnostic' }
+    $other=if ((Get-RothCaptureFailure) -eq 548) { 'Aegis 5.40 Roth Rate Review' } else { 'Aegis 5.48 Roth Paired Replay' }
     Assert-AegisTransport (@($Folder.GetTasks(1) | Where-Object {
-        $_.Name -in 'Aegis 5.32 Roth Capture','Aegis 5.33 Roth Capture','Aegis 5.44 Roth Rate Replay',$other
+        $_.Name -in 'Aegis 5.32 Roth Capture','Aegis 5.33 Roth Capture','Aegis 5.44 Roth Rate Replay','Aegis 5.46 Roth Replay Diagnostic',$other
     }).Count -eq 0)
 }
 function Assert-RothCaptureSlot($Folder,$Check=$null,[switch]$Completed) {
