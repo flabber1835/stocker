@@ -124,8 +124,10 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
         saved = ex.capture(db, binding)
         with pytest.raises(ValueError):
             dispatch.begin(db, binding, plan, read(), now)
+        with pytest.raises(ValueError):
+            dispatch.begin_next(db, binding, plan, read, lambda: now, checkpoint_source=None)
         assert ex.capture(db, binding) == saved
-        assert dispatch.begin(db, binding, plan, read(), now, checkpoint_source=formed) == ()
+        assert dispatch.begin_next(db, binding, plan, read, lambda: now, checkpoint_source=formed) == ()
 
         # Interrupt after the empty claim. Neither a restart nor a cold replay may infer confirmation.
         db.close()
@@ -143,7 +145,7 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
             with pytest.raises(ValueError):
                 transition.bound(journal, binding, tomorrow, carry)
         with pytest.raises(ValueError):
-            dispatch.begin(db, binding, plan, read(), now, checkpoint_source=incomplete)
+            dispatch.begin_next(db, binding, plan, read, lambda: now, checkpoint_source=incomplete)
 
         now += timedelta(seconds=3)  # The claim's original inventory has expired.
         observe = Mock(wraps=read)
@@ -158,9 +160,8 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
         now = START + timedelta(days=2)
         plan = transition.bound(db, binding, tomorrow, carry)
         assert plan.capital == D("19791.38") and not any(line.buy or line.sell for line in plan.lines)
-        stale = read()
         with pytest.raises(ValueError):
-            dispatch.begin(db, binding, plan, stale, now, checkpoint_source=incomplete)
+            dispatch.begin_next(db, binding, plan, read, lambda: now, checkpoint_source=incomplete)
         assert ex.capture(db, binding) == confirmed
         final = checkpoint.publish(db, fresh(), binding, market, expected=pending, **stores)
         assert final.tip.prior == pending.digest and final.tip.sequence == 3
@@ -176,8 +177,9 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
 
         assert plan == transition.bound(restored, binding, tomorrow, carry)
         with pytest.raises(ValueError):
-            dispatch.begin(restored, binding, plan, stale, now, checkpoint_source=complete)
-        assert dispatch.begin(db, binding, plan, stale, now, checkpoint_source=complete) == ()
+            dispatch.begin_next(restored, binding, plan, read, lambda: now, checkpoint_source=complete)
+        assert dispatch.begin_next(db, binding, plan, read, lambda: now, checkpoint_source=complete) == ()
+        stale = read()
         now += timedelta(seconds=3)
         assert dispatch.step(db, binding, plan, peer, lambda: stale, lambda: now) == "held"
         assert ex.halted(db, binding) == "stage_evidence"

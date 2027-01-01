@@ -221,7 +221,7 @@ def lookup(db, binding, plan) -> tuple[Intent, ...]:
         return _opening(ledger, binding, plan)[1]
 
 
-def _previous(ledger, binding, *, for_claim=False, checkpoint_source=None):
+def _previous(ledger, binding):
     row = ledger.execute("""
         SELECT body::text FROM roth_execution.openings ORDER BY opening DESC LIMIT 1
     """).fetchone()
@@ -253,13 +253,19 @@ def _previous(ledger, binding, *, for_claim=False, checkpoint_source=None):
     _require(ledger.execute("""
         SELECT proof FROM roth_execution.confirmed WHERE account=%s AND opening=%s AND stage=%s
     """, (binding.account, plan.opening, stage)).fetchone() == (_proof(plan, stage, cash, balances),))
-    if for_claim and binding.compound:
-        # Ordinary and recovered confirmations have the same durable form.
-        # Verify the whole predecessor before recording a new opening.
-        from . import reentry
-        _require(type(checkpoint_source) is reentry.Source)
-        reentry._pinned(ledger, binding, plan, checkpoint_source, False)
     return plan
+
+
+def _predecessor(ledger, binding, plan, source):
+    """Validate the full confirmed checkpoint before acquiring fresh observations."""
+    from . import reentry
+    _require(binding.compound and type(source) is reentry.Source)
+    _bound(binding, plan)
+    previous = _previous(ledger, binding)
+    _require(previous and previous.opening == plan.close)
+    stage, _, receipts, _ = _opening(ledger, binding, previous)
+    _require(stage != "rotation" and all(row[0] == "filled" for row in receipts.values()))
+    return reentry._pinned(ledger, binding, previous, source, False)
 
 
 def previous(db, binding):
@@ -305,7 +311,7 @@ def _after_delivery(db, opening, evidence, now):
     _after_observation(latest, evidence, now)
 
 
-def _claim(db, binding, plan, evidence, now, recovery, *, checkpoint_source=None):
+def _claim(db, binding, plan, evidence, now, recovery):
     _bound(binding, plan)
     _require(not binding.compound or recovery is None)
     prior = db.execute("""
@@ -314,17 +320,23 @@ def _claim(db, binding, plan, evidence, now, recovery, *, checkpoint_source=None
     if not prior:
         _require(plan.opening == binding.first)
     elif prior[0] != plan.opening:
-        previous = _previous(db, binding, for_claim=True, checkpoint_source=checkpoint_source)
-        if binding.compound:
-            _require(previous.opening == plan.close and prior[1] != "rotation")
-            _require(all(result[0] == "filled" for result in _opening(db, binding, previous)[2].values()))
+        # A later compound day must start through dispatch.begin_next.
+        _require(not binding.compound)
+        _previous(db, binding)
     if prior:
         _after_delivery(db, prior[0], evidence, now)
+    return _record_stage(db, binding, plan, evidence, now, recovery)
+
+
+def _record_stage(db, binding, plan, evidence, now, recovery):
     group = journal._claim(db, plan, evidence, now, recovery)
     for command in group:
         db.execute("""
             INSERT INTO roth_execution.delivery (request,client) VALUES (%s,%s)
         """, (command.request, broker.client_id(command)))
+    if binding.compound:
+        from . import capacity
+        capacity.require_room(db, plan, group)
     return group
 
 

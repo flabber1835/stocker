@@ -1,0 +1,242 @@
+"""A later compound claim needs a fresh read inside one verified writer operation."""
+from decimal import Decimal
+from unittest.mock import Mock
+
+import pytest
+
+from aegis_ira import dispatch, execution as ex, execution_recovery, guard, vault
+from test_ira_acquisition import US
+from test_ira_capital import following
+from test_ira_checkpoint import MARKET
+from test_ira_inventory import MS
+from test_ira_reentry import exercise, forbidden, observations, pin, run, state
+
+
+@pytest.fixture
+def opening(exercise):
+    x = exercise(2)
+    calls = x.peer.calls.copy()
+    assert run(x) == "confirmed"
+    pin(x, MARKET)
+    x.before = ex.capture(x.db, x.binding)
+    assert ex.capture(x.cold, x.binding) == x.before
+    x.next, x.current, stamp = following(x.plan, x.evidence, Decimal("2.10"))
+    x.start = stamp - 1500 * MS
+    yield x
+    assert x.peer.calls == calls
+
+
+def _times(start):
+    return start, start + 1500 * MS, start + 1700 * MS, start + 2000 * MS
+
+
+def _begin(x, read, clock):
+    return dispatch.begin_next(x.db, x.binding, x.next, read, clock, checkpoint_source=x.source)
+
+
+def test_full_capture_before_read_and_exact_two_second_admission(opening, monkeypatch):
+    x = opening
+    with pytest.raises(ValueError):
+        dispatch.begin(x.db, x.binding, x.next, x.current, x.current.observed)
+    assert ex.capture(x.db, x.binding) == x.before
+    replay = execution_recovery._capture
+    events = []
+    ticks = iter(_times(x.start))
+
+    def capture(ledger, binding):
+        image = replay(ledger, binding)
+        events.append("capture")
+        return image
+
+    def read():
+        events.append("read")
+        return x.current
+
+    def clock():
+        events.append("clock")
+        return next(ticks)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(execution_recovery, "_capture", capture)
+        assert _begin(x, read, clock) == ()
+    assert events == ["capture", "clock", "read", "clock", "clock", "clock"]
+    assert x.db.execute("SELECT issued FROM roth_execution.openings WHERE opening=%s",
+                        (x.next.opening,)).fetchone() == (_times(x.start)[2],)
+    x.plan = x.next
+    x.pair = observations(x.plan, [])
+    pin(x, vault.Market(close=x.plan.close, lineage=x.plan.lineage, shared_sha256="e" * 64))
+    assert run(x, restored=True) == "matched_held" and run(x) == "confirmed"
+
+
+def _observed(evidence, when):
+    holdings = tuple(item.model_copy(update=dict(observed=when)) for item in evidence.inventory)
+    return evidence.model_copy(update=dict(observed=when, inventory=holdings))
+
+
+def test_account_and_holding_bounds_clock_reversal_and_final_cutoff(opening):
+    x = opening
+    start, received, issued, end = _times(x.start)
+
+    def refuse(times, evidence):
+        # Ordinary evidence freshness at issue is insufficient for a timed acquisition.
+        assert guard.evaluate(x.next, evidence, times[2]).stage == "idle"
+        read = Mock(return_value=evidence)
+        with pytest.raises(ValueError):
+            _begin(x, read, iter(times).__next__)
+        read.assert_called_once_with()
+        assert ex.capture(x.db, x.binding) == x.before
+
+    early = _observed(x.current, start - US)
+    mixed = x.current.model_copy(update=dict(inventory=(*x.current.inventory[:-1], early.inventory[-1])))
+    for evidence in (early, mixed):
+        refuse((start, received, issued, issued), evidence)
+    refuse((start, received + MS, received, end), x.current)
+    refuse((start, received, issued, issued - US), x.current)
+    refuse((start, received, issued, end + US), x.current)
+    _, cutoff = guard.opening_window(x.next.close, x.next.opening)
+    times = _times(cutoff - 2000 * MS)
+    refuse(times, _observed(x.current, times[1]))
+
+
+@pytest.mark.parametrize("phase", ["read", "final"])
+@pytest.mark.parametrize("fault", ["pin", "bytes"])
+def test_checkpoint_change_aborts_before_commit(opening, phase, fault):
+    x = opening
+    ticks = iter(_times(x.start))
+    changed = []
+
+    def change():
+        if fault == "pin":
+            x.source.pins.anchor = None
+        else:
+            x.source.objects.data[x.source.expected.digest] = b"changed"
+        changed.append(x.db.execute("SELECT count(*) FROM roth_execution.openings").fetchone()[0])
+
+    def read():
+        if phase == "read":
+            change()
+        return x.current
+
+    def clock():
+        stamp = next(ticks)
+        if phase == "final" and stamp == _times(x.start)[-1]:
+            change()
+        return stamp
+
+    with pytest.raises(ValueError):
+        _begin(x, read, clock)
+    assert changed == [1 if phase == "read" else 2]
+    assert ex.capture(x.db, x.binding) == x.before
+
+
+def test_final_clock_cannot_rewrite_a_provisional_row_in_place(opening):
+    x = opening
+    ticks = iter(_times(x.start))
+    touched = []
+
+    def clock():
+        stamp = next(ticks)
+        if stamp == _times(x.start)[-1]:
+            touched.append(x.db.execute("""
+                UPDATE roth_execution.history SET event='{}'
+                WHERE sequence=(SELECT max(sequence) FROM roth_execution.history)
+                AND event->'plan'->>'opening'=%s
+            """, (x.next.opening.isoformat(),)).rowcount)
+        return stamp
+
+    with pytest.raises(ValueError):
+        _begin(x, lambda: x.current, clock)
+    assert touched == [1]
+    assert ex.capture(x.db, x.binding) == x.before
+
+
+def test_final_readback_time_cannot_extend_the_two_second_budget(opening, monkeypatch):
+    x = opening
+    elapsed = 0
+    get = x.source.objects.get
+    ticks = iter(_times(x.start))
+    measured = []
+    last = False
+
+    def clock():
+        nonlocal last
+        stamp = next(ticks)
+        last = stamp == _times(x.start)[-1]
+        return stamp
+
+    def delayed(digest):
+        nonlocal elapsed
+        if last:
+            elapsed = 2_000_000_001
+        return get(digest)
+
+    def monotonic():
+        measured.append(elapsed)
+        return elapsed
+
+    monkeypatch.setattr(x.source.objects, "get", delayed)
+    monkeypatch.setattr(dispatch, "monotonic_ns", monotonic)
+    with pytest.raises(ValueError):
+        _begin(x, lambda: x.current, clock)
+    assert measured == [0, 2_000_000_001]
+    assert ex.capture(x.db, x.binding) == x.before
+
+
+def test_manual_halt_wins_while_single_writer_reads(opening):
+    x = opening
+    other = x.other()
+    other.execute("SET lock_timeout = '1s'")
+    with ex._writer(other, x.binding) as owned:
+        assert owned
+        with pytest.raises(ValueError):
+            _begin(x, forbidden, forbidden)
+
+    def interrupt():
+        with ex._writer(other, x.binding) as competing:
+            assert not competing
+        ex.halt(other, x.binding)
+        return x.current
+
+    with pytest.raises(ValueError):
+        _begin(x, interrupt, iter(_times(x.start)).__next__)
+    assert state(x.db) == ("manual", False, 1)
+    assert x.db.execute("SELECT count(*) FROM roth_execution.openings").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("phase", ["capture", "read", "final"])
+def test_earlier_history_rewrite_invalidates_the_complete_witness(opening, monkeypatch, phase):
+    x = opening
+    other = x.other()
+    other.execute("SET lock_timeout = '1s'")
+    changes = []
+    replay = execution_recovery._capture
+
+    def rewrite():
+        # Same bytes, new PostgreSQL row version. A content hash alone would miss it.
+        changes.append(other.execute("""
+            UPDATE roth_execution.history SET event=event
+            WHERE sequence=(SELECT min(sequence) FROM roth_execution.history)
+        """).rowcount)
+        return x.current
+
+    def capture(ledger, binding):
+        image = replay(ledger, binding)
+        rewrite()
+        return image
+
+    ticks = iter(_times(x.start))
+
+    def clock():
+        stamp = next(ticks)
+        if phase == "final" and stamp == _times(x.start)[-1]:
+            rewrite()
+        return stamp
+
+    with monkeypatch.context() as patch:
+        if phase == "capture":
+            patch.setattr(execution_recovery, "_capture", capture)
+        read = {"capture": forbidden, "read": rewrite, "final": lambda: x.current}[phase]
+        with pytest.raises(ValueError):
+            _begin(x, read, clock)
+    assert changes == [1]
+    assert ex.capture(x.db, x.binding) == x.before

@@ -19,13 +19,13 @@ SEALED_519 = {
     "sizing", "transition", "vault",
 }
 MODULES = SEALED_519 | {
-    "acquisition", "directory", "income", "pacing", "projection", "quiet", "quiet_source", "recheck",
+    "acquisition", "capacity", "directory", "income", "pacing", "projection", "quiet", "quiet_source", "recheck",
     "reentry", "reentry_orders", "reentry_reads", "uncertain",
 }
 
 
 def _dependencies(source):
-    # Importing the files alone misses the conditional import in execution._previous.
+    # Importing the files alone misses the conditional imports during a compound claim.
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.ImportFrom):
             if node.level:
@@ -52,7 +52,7 @@ def _missing(folder, modules):
 
 def test_old_list_would_miss_deferred_import():
     missing = _missing(ROOT / "aegis_ira", SEALED_519)
-    assert {("dispatch", "pacing"), ("execution", "reentry")} <= missing
+    assert {("dispatch", "pacing"), ("execution", "reentry"), ("execution", "capacity")} <= missing
     assert ("execution", "reentry") in _missing(ROOT / "aegis_ira", SEALED_519 | {"pacing"})
 
 
