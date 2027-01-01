@@ -20,6 +20,7 @@ const { check, encode, execute, hash } = await import(location("aegis_roth", "pi
 const { json, pins, readObjects, write } = await import(location("aegis_roth", "store.mjs"))
 const { snapshot, launch, checkModel } = await import(location("aegis_ira", "runner.mjs"))
 const { bells, sessionUntil } = await import(location("aegis_corona", "bells.mjs"))
+const projectionReader = await import(installed ? "../AegisMaxRoth55/watch568/pipe.mjs" : "../aegis_roth/pipe.mjs")
 const held = { version: 1, held: true, trading: false, bound: false }
 const bytes = x => Buffer.from(JSON.stringify(x))
 const same = (a, b) => bytes(a).equals(bytes(b))
@@ -40,6 +41,7 @@ export function command(mode) {
   const pos = args.indexOf("/usr/bin/timeout")
   check(pos > 0 && args.includes("--net") === (mode !== "read"))
   args[pos + 3] = mode === "project" ? "65s" : mode === "drill" ? "25s" : "65s"
+  if (mode === "project") return projectionReader.readerCommand(args)
   if (mode !== "project") {
     // Inherit all startup checks, scratch lifecycle and network isolation.
     const guest = readFileSync(new URL("ops_entry.py", import.meta.url), "utf8").replaceAll("\r\n", "\n")
@@ -53,7 +55,8 @@ export function command(mode) {
 
 function exchange(mode, input) {
   try {
-    const output = execute(command(mode), input, mode === "project" ? 524288 : 1024,
+    const output = execute(command(mode), mode === "project" ? projectionReader.readerInput(input) : input,
+      mode === "project" ? 524288 : 1024,
       mode === "drill" ? 32000 : 73000)
     check(output.length > 0)
     return output

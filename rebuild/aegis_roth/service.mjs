@@ -2,11 +2,15 @@ import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
-import { budget, check, remaining, transact } from "./pipe.mjs"
-import { json, load, maximumArchive, nextPublication, pins, restore, scrub, seedMarket, update, weight, write } from "./store.mjs"
 import { createDisplay, probe } from "./display.mjs"
 
 const folder = dirname(fileURLToPath(import.meta.url))
+// The display is restricted to its original read list. The three writer
+// paths and the observer must share the same version of the archive reader.
+const version = folder === "C:\\ProgramData\\AegisMaxRoth55" && process.argv[2] !== "Display" ? "./watch568/" : "./"
+const { budget, check, remaining, transact } = await import(version + "pipe.mjs")
+const { json, load, maximumArchive, nextPublication, pins, restore, scrub, seedMarket, update, weight, write } =
+  await import(version + "store.mjs")
 const root = "C:\\Users\\AegisSvc\\AppData\\Local\\AegisMaxRoth55"
 
 export function observation(row, boot, observed) {

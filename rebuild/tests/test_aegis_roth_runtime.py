@@ -51,7 +51,7 @@ def candidate(tmp_path, monkeypatch):
             ("runtime/python3", 0o755, b"interpreter"), ("runtime/python", 0o777, "python3"),
             (kit.JOURNAL, 0o664, b"prior journal"), ("rebuild/requirements.txt", 0o644, b"locked")]
     base = _base(tmp_path, monkeypatch, rows)
-    rows[-2] = (kit.JOURNAL, 0o664, (ROOT / kit.JOURNAL).read_bytes())
+    rows[-2] = (kit.JOURNAL, 0o664, (ROOT / kit.JOURNAL_SOURCE).read_bytes())
     note = ("Aegis Max Roth offline recovery candidate 5.58\n"
             f"Base SHA256 {kit.image.KIT}\nJournal, reviewed policy, rate and spin rules from {kit.SOURCE}\n")
     expected = _tar(rows + [

@@ -331,7 +331,7 @@ def collect(previous: evidence.Record, state: dict | None, day: date, destinatio
     cross = None
     if state is not None:
         log.market_context(state, day, market, yields)
-        cross, _, _ = log.aegis_amendments.screen(state, record, previous.actions, terms, unheld=unheld)
+        cross = log.screen(state, record, previous.actions, terms, unheld=unheld)[0]
     _check_pairs(previous, record, pairs, tracked, terms, provider)
     health = _warnings(state, cross, source)
     if health["near"]:

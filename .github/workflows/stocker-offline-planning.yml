@@ -126,6 +126,9 @@ jobs:
           .\aegis_capture\test_task.ps1 -Duplicate
           .\aegis_capture\test_task.ps1 -Inventory
           .\aegis_capture\test_task.ps1 -Watch
+          .\aegis_roth\test_promotion.ps1
+          .\aegis_roth\test_watch_upgrade.ps1
+          .\aegis_roth\test_watch_task.ps1
           .\aegis_capture\test_spin.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_capture\test_lab_export.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_jobs.ps1
@@ -135,7 +138,7 @@ jobs:
       - name: Verify isolated dashboard routing offline
         run: node --test aegis_backup/test_support_route.mjs
       - name: Verify the held Roth display, archive transport and interrupted replay
-        run: node --test aegis_roth/display.test.mjs aegis_roth/store.test.mjs aegis_roth/stream.test.mjs aegis_roth/retention.test.mjs
+        run: node --test aegis_roth/display.test.mjs aegis_roth/store.test.mjs aegis_roth/stream.test.mjs aegis_roth/retention.test.mjs aegis_roth/promotion.test.mjs aegis_roth/watch.test.mjs
       - name: Verify held IRA isolation and generation checks
         run: node --test aegis_ira/runner.test.mjs
       - name: Verify Roth dashboard, session clock, reels and offline model evidence

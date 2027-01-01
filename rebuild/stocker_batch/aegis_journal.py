@@ -17,6 +17,7 @@ from . import aegis_amendments, aegis_books as books, aegis_cash, aegis_market, 
 from . import aegis_reviewed, testudo, testudo_scaling
 from .aegis_books import require
 from .json_fields import unique_keys
+from .planning import PlanningRefused
 from .v3_allocation import BILL
 
 VERSION = "aegis-max-daily/1"
@@ -86,6 +87,9 @@ class Verified:
     state: dict
     reading: aegis_max.Reading
     lineage: str
+    # Only a fresh native reconstruction collects these in-memory proofs.
+    comparisons: tuple | None = None
+    pending: object | None = None
 
     def preview(self, account, *, expected_account, prior_exposure, multiplier, buying_power, bill_id):
         """Generate only an unapprovable execution preview from this exact research tip."""
@@ -122,7 +126,8 @@ def _ballot(controller, reading):
 
 
 def _ordinary_audit(day, audit):
-    require(type(audit) is list and all(row["rule"] not in ("unowned-rate", "spin-identity") for row in audit))
+    require(type(audit) is list and all(row["rule"] in ("foreign-special", "unowned-window", "rename-warmup")
+                                         for row in audit))
 
 
 def _check_reviews(day, review, audit, lineage):
@@ -132,12 +137,18 @@ def _check_reviews(day, review, audit, lineage):
         review.outcome(audit, digest(encode(audit)), lineage)
 
 
-def restore(root, seed, anchor, controller, reading, receipts, observations, repair=True, *, predecessor=False):
+def restore(root, seed, anchor, controller, reading, receipts, observations, repair=True, *, predecessor=False,
+            rebuilt=None):
     """Recompute the full controller path from accepted marks, including all elections."""
     pin = anchor
     expected = None
     history = root / "history"
     paths = sorted(history.glob("*.json"))
+    comparisons = {}
+    if rebuilt is not None:
+        require(type(rebuilt) is Verified and rebuilt.comparisons and not repair and not predecessor)
+        comparisons = {day: (entry, audit) for day, entry, audit in rebuilt.comparisons}
+        require(len(comparisons) == len(rebuilt.comparisons) and list(comparisons) == sorted(comparisons))
     if predecessor:
         require(not repair and len(paths) >= 2)
         paths = paths[:-1]
@@ -156,7 +167,14 @@ def restore(root, seed, anchor, controller, reading, receipts, observations, rep
         review = aegis_reviewed.lookup(day)
         if review is not None:
             review.inputs(pin, receipts[day], observations[day], row["supplement"])
-        _check_reviews(day, review, row.get("action_reviews", []), lineage)
+        if day in comparisons:
+            from aegis_capture import daily
+
+            audit = row.get("action_reviews")
+            daily.audit(day, audit)
+            require(review is None and comparisons.pop(day) == (lineage, digest(encode(audit))))
+        else:
+            _check_reviews(day, review, row.get("action_reviews", []), lineage)
         close = aegis_max.Close.model_validate_json(encode(row["close"]))
         require(close.session == day)
         reading = controller.advance(close)
@@ -181,6 +199,10 @@ def restore(root, seed, anchor, controller, reading, receipts, observations, rep
         require(row["positions"] == _positions(state))
     books.validate(state, controller)
     require(state["context"]["session"] == state["session"] and state["spy"][-1] == controller.index[-1])
+    if rebuilt is not None:
+        require(not comparisons and pin == rebuilt.lineage and reading == rebuilt.reading
+                and serialize(state) == serialize(rebuilt.state))
+        return Verified(state, reading, pin, rebuilt.comparisons, rebuilt.pending)
     if expected is not None and promote:
         write(cache, data, cache=True)
     return Verified(state, reading, pin)
@@ -217,6 +239,20 @@ def _advance(controller, state, close):
     return reading, decision(reading), _ballot(controller, reading)
 
 
+def screen(state, observation, previous, terms, *, unheld, controller=None, automatic=True):
+    """Collector preflight and native replay use the same ordered screen."""
+    try:
+        cross, reference, rows = aegis_amendments.screen(state, observation, previous, terms, unheld=unheld)
+    except PlanningRefused as error:
+        if not automatic or error.reason not in ("TESTUDO_PRIOR_ACTION_CONFLICT", "TESTUDO_ANNOUNCEMENT_CONFLICT"):
+            raise
+        from aegis_capture import daily
+
+        return (*daily.compare(state, observation, previous, terms, unheld, error, controller), True)
+    _ordinary_audit(observation.receipt.session, rows)
+    return cross, reference, rows, None, False
+
+
 def transition(tip, controller, observation, previous, supplement, decode, *, unheld=None):
     """Rebuild a canonical close from inputs only. Only the caller's controller advances."""
     day = observation.receipt.session
@@ -229,24 +265,39 @@ def transition(tip, controller, observation, previous, supplement, decode, *, un
     require(len(extra) <= 1)
     context = market_context(tip.state, day, prices, yields)
     terms = extra[0] if extra else {}
-    proof = None
+    comparisons, pending = tip.comparisons, tip.pending
+    automatic = False
     if review is None:
-        cross, reference, audit = aegis_amendments.screen(tip.state, observation, previous, terms, unheld=unheld)
-        _ordinary_audit(day, audit)
+        cross, reference, audit, proof, automatic = screen(
+            tip.state, observation, previous, terms, unheld=unheld, controller=controller,
+            automatic=comparisons is not None and pending is None)
     else:
         cross, reference, audit, proof = review.compare(tip.state, observation, previous, terms, unheld=unheld)
         require((proof is not None) == isinstance(review, aegis_reviewed.SpinClose))
+    if automatic or pending is not None:
+        books.validate(tip.state, controller)
     state, close = books.advance(tip.state, controller, cross, context)
     if proof is not None:
         proof.check_tip(state)
     raw = serialize(state)
     audit.extend(_renames(tip.state, cross))
+    if pending is not None:
+        require(not audit and reference is None and proof is None)
+        pending = pending.check(tip.state, state, observation, previous, terms, cross, controller)
+    if automatic:
+        from aegis_capture import daily
+
+        daily.audit(day, audit)
+        require(reference is not None)
     if reference is None:
         require(review is None)
         reading, result, ballot = _advance(controller, state, close)
     else:
         # Use the independent copy until the full entry has been verified.
         result, ballot = _compare(tip, controller, context, reference, raw, close)
+        if automatic and proof is not None:
+            daily.original(tip, controller, context, reference, raw, close, proof, (result, ballot))
+            pending = daily.Pending.from_proof(proof, audit[-1])
     positions = _positions(state)
     entry = encode(dict(version=VERSION, session=str(day), previous=tip.lineage,
                         receipt=observation.receipt_sha256, observation=observation.digest,
@@ -258,10 +309,12 @@ def transition(tip, controller, observation, previous, supplement, decode, *, un
     lineage = digest(entry)
     if review is not None:
         review.outcome(audit, digest(encode(audit)), lineage)
+    if automatic:
+        comparisons += ((day, lineage, digest(encode(audit))),)
     if reference is not None:
         reading, actual, votes = _advance(controller, state, close)
         require((actual, votes) == (result, ballot))
-    return Verified(state, reading, lineage), entry, raw
+    return Verified(state, reading, lineage, comparisons, pending), entry, raw
 
 
 def append(root, tip, controller, observation, previous, supplement, decode, *, unheld=None):
