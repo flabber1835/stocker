@@ -128,9 +128,10 @@ def _through_monday(root):
             assert witnessed == [expected]
             receipts[day], digests[day] = current.receipt_sha256, current.digest
             prior = current.actions
-    # The ordinary journal reader can recompute from marks, even though a cold
-    # build will have to re-run the historical amendment rule for December.
-    restored = log.restore(root, b"", ANCHOR, original, None, receipts, digests, repair=False)
+        restored = log.restore(root, b"", ANCHOR, deepcopy(original), None, receipts, digests, repair=False)
+    # Discarding the private comparison must also close the warm restart path.
+    with pytest.raises(ValueError):
+        log.restore(root, b"", ANCHOR, original, None, receipts, digests, repair=False)
     assert (tip.lineage, tip.reading) == (restored.lineage, restored.reading)
     assert log.serialize(tip.state) == log.serialize(restored.state)
     assert december.actions.groups[CASH][0]["rate"] == Decimal("0.832")

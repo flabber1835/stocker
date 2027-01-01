@@ -39,6 +39,13 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 
 @pytest.mark.parametrize("fault", [None, "missing", "skipped", "failure", "error", "duplicate"])
 @pytest.mark.parametrize("target", [
+    "tests.test_roth_reviewed_restore::test_reviewed_close_detached_restore_and_january_projection",
+    "tests.test_ira_funding_entry::test_isolated_funding_guest_uses_the_packaged_rounding_reserve",
+    "tests.test_roth_reviewed::test_witness_is_private_even_on_failure",
+    "tests.test_roth_reviewed::test_release_mismatch_blocks_cached_restart[missing]",
+    "tests.test_roth_reviewed::test_release_mismatch_blocks_cached_restart[runtime]",
+    "tests.test_roth_reviewed::test_refusal_precedes_controller_and_writes[owned]",
+    "tests.test_roth_reviewed::test_refusal_precedes_controller_and_writes[lineage]",
     "tests.test_ira_dispatch::test_conflicting_final_cannot_release_sibling[expired_at-after_partial]",
     "tests.test_ira_dispatch::test_conflicting_final_cannot_release_sibling[currency-submit]",
     "tests.test_roth_rate_replay::test_two_verified_reviews_survive_independent_restore",
@@ -72,6 +79,8 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_roth_rate::test_preserve",
     "tests.test_roth_rate_rule::test_preserve",
     "tests.test_roth_rate_replay::test_preserve",
+    "tests.test_roth_reviewed::test_preserve",
+    "tests.test_roth_reviewed_restore::test_preserve",
     "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history",
     "tests.test_aegis_archive_days::test_day[True]",
     "tests.test_aegis_preserve_epoch::test_preserve",
@@ -110,7 +119,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 49
+    assert len(offline_ci.REQUIRED) == 56
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
@@ -151,6 +160,7 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
         for file in (backup.parent / directory).glob("*.py"):
             files[f"{directory}/{file.name}"] = dict(executed_lines=[1])
     files["tools/aegis_preserve_epoch.py"] = dict(executed_lines=[1])
+    files["stocker_batch/aegis_reviewed.py"] = dict(executed_lines=[1])
     report.write_text(json.dumps(dict(meta=dict(branch_coverage=True), totals=totals, files=files)))
     offline_ci.coverage(report)
     output = capsys.readouterr().out
@@ -162,6 +172,7 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
                    "aegis_capture/diagnose.py",
                    "aegis_capture/difference.py", "aegis_capture/preserve.py", "aegis_capture/rate.py",
                    "aegis_capture/rate_rule.py", "aegis_capture/replay.py",
+                   "stocker_batch/aegis_reviewed.py",
                    "aegis_ops/ops_entry.py", "aegis_ira/evidence.py", "aegis_ira/broker.py", "aegis_ira/execution.py",
                    "aegis_ira/execution_recovery.py", "aegis_ira/vault.py", "aegis_ira/transition.py",
                    "aegis_ira/qualification.py",

@@ -8,6 +8,13 @@ from xml.etree import ElementTree
 
 
 REQUIRED = frozenset({
+    "tests.test_roth_reviewed_restore::test_reviewed_close_detached_restore_and_january_projection",
+    "tests.test_ira_funding_entry::test_isolated_funding_guest_uses_the_packaged_rounding_reserve",
+    "tests.test_roth_reviewed::test_witness_is_private_even_on_failure",
+    "tests.test_roth_reviewed::test_release_mismatch_blocks_cached_restart[missing]",
+    "tests.test_roth_reviewed::test_release_mismatch_blocks_cached_restart[runtime]",
+    "tests.test_roth_reviewed::test_refusal_precedes_controller_and_writes[owned]",
+    "tests.test_roth_reviewed::test_refusal_precedes_controller_and_writes[lineage]",
     "tests.test_ira_dispatch::test_conflicting_final_cannot_release_sibling[expired_at-after_partial]",
     "tests.test_ira_dispatch::test_conflicting_final_cannot_release_sibling[currency-submit]",
     "tests.test_roth_rate_replay::test_two_verified_reviews_survive_independent_restore",
@@ -79,6 +86,8 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_roth_rate",
     "tests.test_roth_rate_rule",
     "tests.test_roth_rate_replay",
+    "tests.test_roth_reviewed",
+    "tests.test_roth_reviewed_restore",
     "tests.test_roth_pipe",
     "tests.test_roth_bells",
     "tests.test_roth_corona",
@@ -175,6 +184,7 @@ def coverage(report: Path) -> None:
                    "aegis_ira/timing", "aegis_timing/timing_entry", "aegis_capture/diagnose",
                    "aegis_capture/difference", "aegis_capture/preserve", "aegis_capture/rate",
                    "aegis_capture/rate_rule", "aegis_capture/replay",
+                   "stocker_batch/aegis_reviewed",
                    "aegis_ira/guard", "aegis_ira/guard_exercise", "aegis_ira/entry",
                    "aegis_ira/transition", "aegis_ira/vault", "aegis_ira/qualification", "aegis_ops/ops_entry",
                    "aegis_ira/evidence", "aegis_ira/execution", "aegis_ira/execution_recovery", "aegis_ira/broker",

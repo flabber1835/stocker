@@ -85,14 +85,14 @@ function Get-RothFundingDigest([byte[]]$Bytes) {
 }
 
 function Get-RothFundingSource($Leaf) {
-    if ($Leaf -ceq 'funding.py') { return [IO.Path]::GetFullPath("$PSScriptRoot\..\aegis_ira\funding.py") }
+    if ($Leaf -cin 'funding.py','sizing.py') { return [IO.Path]::GetFullPath("$PSScriptRoot\..\aegis_ira\$Leaf") }
     return Join-Path $PSScriptRoot $Leaf
 }
 
 function New-RothFundingPackage($Check,[byte[]]$Sealed) {
     Assert-AegisTransport ($Sealed.Length -gt 0 -and $Sealed.Length -le 16384)
     $payload=[ordered]@{HOLD=[Text.Encoding]::ASCII.GetBytes('HELD');'owner.bin'=$Sealed}
-    foreach ($leaf in 'worker.ps1','funding.mjs','funding.py','funding_entry.py') {
+    foreach ($leaf in 'worker.ps1','funding.mjs','funding.py','sizing.py','funding_entry.py') {
         $path=Get-RothFundingSource $leaf
         Assert-AegisRegular $path $false
         $length=[IO.FileInfo]::new($path).Length
@@ -101,7 +101,7 @@ function New-RothFundingPackage($Check,[byte[]]$Sealed) {
     }
     $pins=[ordered]@{}
     foreach ($leaf in $payload.Keys) { $pins[$leaf]=Get-RothFundingDigest $payload[$leaf] }
-    $record=[ordered]@{version=1;build=$Check.build;sid=$Check.sid;run=$Check.run;boot=$Check.boot;ops=$Check.ops;files=$pins}
+    $record=[ordered]@{version=2;build=$Check.build;sid=$Check.sid;run=$Check.run;boot=$Check.boot;ops=$Check.ops;files=$pins}
     $payload['release.json']=[Text.Encoding]::ASCII.GetBytes(($record|ConvertTo-Json -Compress -Depth 4))
     $Check.pin=Get-RothFundingDigest $payload['release.json']
     return $payload

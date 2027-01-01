@@ -7,6 +7,11 @@ loading any helper. Keep the 5.15 operations sources, the 5.11 prior
 sources and their 5.9, support and backup dependencies in their original
 packaged layout. Include the reviewed 5.20 installer, task and worker
 files alongside those sources. Never import an unverified installed helper.
+For [manifest v2](aegis-roth-replay-continuity.md) stage both
+`aegis_ira/funding.py` and `aegis_ira/sizing.py` as siblings of the
+`aegis_funding` directory in the authenticated build tree. Preserve the
+original 5.9, 5.11 and 5.15 trees including their original sizing files.
+Verify projection and restore with the installed kit before consuming the claim.
 
 In Windows PowerShell 5.1 dot-source the reviewed `aegis_funding/install.ps1`.
 Call `Invoke-RothFundingInstall $Build520 $PinnedSid $Proof54 -CheckOnly`

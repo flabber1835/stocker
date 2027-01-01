@@ -230,11 +230,15 @@ function Test-FundingPackage($Base) {
         [IO.File]::WriteAllBytes((Join-Path $qualificationRoot $Leaf),$Bytes)
     }
     $payload=New-RothFundingPackage $check ([byte[]]@(123,56,11))
-    Expect-Funding ($payload.Count -eq 7 -and $check.pin -cmatch '\A[0-9a-f]{64}\z')
+    Expect-Funding ($payload.Count -eq 8 -and $check.pin -cmatch '\A[0-9a-f]{64}\z')
     Publish-RothFundingPackage $check $payload
     $manifest=Read-FundingPackage $testTarget $check.pin
-    Expect-Funding ($manifest.boot -eq $check.boot -and $manifest.ops -ceq $check.ops -and
+    Expect-Funding ($manifest.version -eq 2 -and $manifest.boot -eq $check.boot -and $manifest.ops -ceq $check.ops -and
         $manifest.sid -ceq $check.sid -and $manifest.run -ceq $check.run -and $manifest.build -ceq $check.build)
+    foreach ($name in 'funding.py','sizing.py') {
+        $source=(Get-FileHash -LiteralPath "$PSScriptRoot\..\aegis_ira\$name").Hash.ToLowerInvariant()
+        Expect-Funding ($manifest.files.$name -ceq $source -and (Get-RothFundingDigest $payload[$name]) -ceq $source)
+    }
     Reject-Funding { Publish-RothFundingPackage $check $payload }
     foreach ($name in $payload.Keys) {
         $item=Join-Path $testTarget $name

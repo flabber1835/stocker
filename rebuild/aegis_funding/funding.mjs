@@ -46,7 +46,7 @@ function transfer(mode, input, limit) {
 
 function modules(...names) {
   return new Map(names.map(name => {
-    const release = name === "projection" ? "59" : name === "funding" ? "520" : "515"
+    const release = name === "projection" ? "59" : ["funding", "sizing"].includes(name) ? "520" : "515"
     return [name + ".py", readFileSync(location("aegis_ira", name + ".py", release))]
   }))
 }

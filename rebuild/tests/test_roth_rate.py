@@ -204,11 +204,7 @@ def test_missing_identity_proof_cannot_report_absence(saved, monkeypatch, case):
     assert result == ("NO" if case == "linked" else "UNKNOWN", "NO")
 
 
-@pytest.mark.parametrize(("case", "expected"), [
-    ("none", "NO"), ("main", "YES"), ("retiring", "YES"), ("ex-only", "UNKNOWN"),
-    ("missing", "UNKNOWN"), ("bad-pin", "UNKNOWN"), ("bad-qty", "UNKNOWN"), ("alias", "UNKNOWN"),
-])
-def test_entitlement_requires_pinned_complete_historical_evidence(tmp_path, monkeypatch, case, expected):
+def _ownership_snapshot(tmp_path, monkeypatch, case="none"):
     first, prior, ex, end = days = ["2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"]
     monkeypatch.setattr(proof, "START", date.fromisoformat(first))
     monkeypatch.setattr(proof.aegis_max, "BOUNDARY", date.fromisoformat(end))
@@ -235,4 +231,13 @@ def test_entitlement_requires_pinned_complete_historical_evidence(tmp_path, monk
         z.writestr("books/qty.npz", _arrays(amounts))
     pin = "d" * 64 if case == "bad-pin" else sha256(path.read_bytes()).hexdigest()
     monkeypatch.setattr(proof.aegis_max, "FROZEN", pin)
+    return path
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("none", "NO"), ("main", "YES"), ("retiring", "YES"), ("ex-only", "UNKNOWN"),
+    ("missing", "UNKNOWN"), ("bad-pin", "UNKNOWN"), ("bad-qty", "UNKNOWN"), ("alias", "UNKNOWN"),
+])
+def test_entitlement_requires_pinned_complete_historical_evidence(tmp_path, monkeypatch, case, expected):
+    path = _ownership_snapshot(tmp_path, monkeypatch, case)
     assert rate._rate_ownership(path, "7") == expected

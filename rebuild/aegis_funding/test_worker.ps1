@@ -83,15 +83,33 @@ $null=New-Item -ItemType Directory -Path $rootTest
 $run520='5'*32
 try {
     $hashes520=[ordered]@{}
-    foreach ($item in 'HOLD','owner.bin','worker.ps1','funding.py','funding.mjs','funding_entry.py') {
+    foreach ($item in 'HOLD','owner.bin','worker.ps1','funding.py','funding.mjs','funding_entry.py','sizing.py') {
         [IO.File]::WriteAllText("$rootTest\$item",'fixture')
         $hashes520[$item]=(Get-FileHash -LiteralPath "$rootTest\$item").Hash.ToLowerInvariant()
     }
-    $manifest520=[ordered]@{version=1;build='b'*40;sid='fixture';run=$run520;boot=$bootFixture;ops='d'*64;files=$hashes520}
+    $manifest520=[ordered]@{version=2;build='b'*40;sid='fixture';run=$run520;boot=$bootFixture;ops='d'*64;files=$hashes520}
+    # A valid manifest hash alone cannot authorize the old format or an incomplete module list.
+    foreach ($fault in 'old','omitted','extra') {
+        $bad=$manifest520|ConvertTo-Json -Compress -Depth 4|ConvertFrom-Json
+        if ($fault -ceq 'old') { $bad.version=1 }
+        if ($fault -ceq 'omitted') { $bad.files.PSObject.Properties.Remove('sizing.py') }
+        if ($fault -ceq 'extra') { $bad.files|Add-Member -NotePropertyName 'other.py' -NotePropertyValue ('e'*64) }
+        [IO.File]::WriteAllText("$rootTest\release.json",($bad|ConvertTo-Json -Compress -Depth 4))
+        $badPin=(Get-FileHash -LiteralPath "$rootTest\release.json").Hash.ToLowerInvariant()
+        Expect-FundingBlock { Read-FundingPackage $rootTest $badPin }
+    }
     [IO.File]::WriteAllText("$rootTest\release.json",($manifest520|ConvertTo-Json -Compress -Depth 4))
     $pin520=(Get-FileHash -LiteralPath "$rootTest\release.json").Hash.ToLowerInvariant()
     $package520=Read-FundingPackage $rootTest $pin520
     Expect-FundingBlock { Read-FundingPackage $rootTest ('e'*64) }
+    [IO.File]::Delete("$rootTest\sizing.py")
+    Expect-FundingBlock { Read-FundingPackage $rootTest $pin520 }
+    [IO.File]::WriteAllText("$rootTest\sizing.py",'substituted')
+    Expect-FundingBlock { Read-FundingPackage $rootTest $pin520 }
+    [IO.File]::WriteAllText("$rootTest\sizing.py",'fixture')
+    [IO.File]::WriteAllText("$rootTest\extra.py",'fixture')
+    try { Expect-FundingBlock { Read-FundingPackage $rootTest $pin520 } }
+    finally { [IO.File]::Delete("$rootTest\extra.py") }
     [IO.File]::WriteAllText("$rootTest\funding.py",'changed')
     Expect-FundingBlock { Read-FundingPackage $rootTest $pin520 }
     [IO.File]::WriteAllText("$rootTest\funding.py",'fixture')

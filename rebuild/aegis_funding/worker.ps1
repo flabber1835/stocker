@@ -30,13 +30,13 @@ function Assert-FundingFile($Path,$Expected) {
 
 function Read-FundingPackage($Root,$Digest520) {
     $package=Read-FundingManifest $Root $Digest520
-    $leaves='worker.ps1','funding.mjs','funding_entry.py','funding.py','HOLD','owner.bin'
-    if ($package.version -isnot [int] -or $package.version -ne 1 -or
+    $leaves='worker.ps1','funding.mjs','funding_entry.py','funding.py','sizing.py','HOLD','owner.bin'
+    if ($package.version -isnot [int] -or $package.version -ne 2 -or
         $package.build -isnot [string] -or $package.build -cnotmatch '\A[a-f0-9]{40}\z' -or
         $package.run -isnot [string] -or $package.run -cnotmatch '\A[a-f0-9]{32}\z' -or
         $package.boot -isnot [long] -or $package.boot -le 0 -or $package.sid -isnot [string] -or
-        @($package.PSObject.Properties).Count -ne 7 -or @($package.files.PSObject.Properties).Count -ne 6 -or
-        @(Get-ChildItem -LiteralPath $Root -Force).Count -ne 7) { throw 'Unexpected package' }
+        @($package.PSObject.Properties).Count -ne 7 -or @($package.files.PSObject.Properties).Count -ne $leaves.Count -or
+        @(Get-ChildItem -LiteralPath $Root -Force).Count -ne ($leaves.Count+1)) { throw 'Unexpected package' }
     foreach ($leaf in $leaves) { Assert-FundingFile (Join-Path $Root $leaf) $package.files.$leaf }
     return $package
 }
