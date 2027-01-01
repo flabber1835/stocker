@@ -106,6 +106,7 @@ class FilledOrder(_Private):
 
 
 class Posting(Activity):
+    created_offset_ns: guard.OffsetNs = Field(default=0, exclude_if=lambda value: value == 0)
     effective: date
     net: Decimal | None
     symbol: str | None
@@ -224,7 +225,7 @@ def _activity(row, account, read):
     key, kind = row["id"], row["activity_type"]
     _activity_key(key)
     _check(type(kind) is str and re.fullmatch("[A-Z_]{1,32}", kind) and row.get("currency", "USD") == "USD")
-    created = None if row.get("created_at") is None else _stamp(row["created_at"])
+    created, remainder = (None, 0) if row.get("created_at") is None else guard.fill_time(row["created_at"])
     _check(created is None or read.since < created <= read.received)
     asset = None if row.get("asset_id") is None else _id(row["asset_id"])
     values = dict(key=key, kind=kind, asset=asset, created=created, digest=_digest(row))
@@ -245,7 +246,8 @@ def _activity(row, account, read):
     if kind in _FEES | {"DIV"}:
         _check(row["status"] == "executed" and row["currency"] == "USD" and net is not None and
                (net < 0 if kind in _FEES else net > 0))
-    return Posting(**values, effective=date.fromisoformat(row["date"]), net=net, symbol=row.get("symbol"),
+    return Posting(**values, created_offset_ns=remainder, effective=date.fromisoformat(row["date"]),
+                   net=net, symbol=row.get("symbol"),
                    order=order, subtype=row.get("activity_sub_type"))
 
 

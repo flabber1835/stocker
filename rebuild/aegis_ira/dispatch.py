@@ -242,7 +242,7 @@ def _observe(ledger, command, peer, clock, *, handoff=None):
 def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], guard.Evidence],
          clock: Callable[[], datetime], *, eligible: Callable[[], Permission] | None = None,
          send_before: datetime | None = None) -> str:
-    """Poll one attempted order, attempt one untouched order or verify final inventory."""
+    """Advance one delivery. A terminal compound replay can require a separate no-send recheck."""
     ex._check_adapter(binding, peer)
     with ex._writer(db, binding) as owned:
         if not owned:
@@ -277,7 +277,18 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
                                  WHERE account=%s AND opening=%s AND stage=%s""",
                               (plan.account, plan.opening, stage)).fetchone():
                 _require(ex._previous(ledger, binding) == plan)
+                if binding.compound and prefix and stage != "rotation":
+                    return "recheck"
                 return "confirmed"
+            if binding.compound and stage != "rotation":
+                # Do not turn an interrupted final attestation into a late order or
+                # consume stale dispatch evidence. Recovery has its own paired read.
+                current = _time(clock)
+                if current is None:
+                    ex._stop(ledger, "stage_evidence")
+                    return "held"
+                if current >= guard.opening_window(plan.close, plan.opening)[1]:
+                    return "recheck"
         if command:
             try:
                 existing = peer._read(command, "GET")
