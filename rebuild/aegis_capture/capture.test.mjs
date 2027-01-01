@@ -8,9 +8,9 @@ import { command, decode, encode, hash } from "../aegis_roth/pipe.mjs"
 import { pins, seedMarket } from "../aegis_roth/store.mjs"
 import { inspect } from "./capture.mjs"
 import { wire } from "./synthetic.mjs"
-import { compare, heldCommand, noticeCommand, offline } from "./review.mjs"
-import { transferHeld, transferNotices } from "./transfer.mjs"
-import { checkedNotices } from "./witness.mjs"
+import { compare, heldCommand, noticeCommand, offline, spinCommand } from "./review.mjs"
+import { spinManifest, transferHeld, transferNotices, transferSpin } from "./transfer.mjs"
+import { checkedNotices, checkedSpin } from "./witness.mjs"
 import { seal } from "./vault.mjs"
 
 const provider = { key: "synthetic", secret: "never-disclose" }
@@ -238,12 +238,13 @@ test("a sealed conflict can be inspected after the deadline through the offline 
   assert.throws(() => offline(() => command("restore").filter(arg => arg !== "--net")))
 })
 
-function replayFixture(t, notices = false) {
+function replayFixture(t, diagnostic = false) {
   const { options, expected, path } = retained(t)
   const code = new Map()
   const files = {}
   const names = ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advance.py"]
-  if (notices) names.push("notices.py")
+  if (diagnostic) names.push("notices.py")
+  if (diagnostic === "spin") names.push("spin.py")
   for (const name of names) {
     const dir = name === "advance.py" ? "../aegis_roth/" : "./"
     const data = readFileSync(new URL(dir + name, import.meta.url))
@@ -382,8 +383,8 @@ test("comparison preserves scale, rejects unbounded terms, and never compares pr
   }
 })
 
-function transferFixture(t, result = "R548.TWO.63.60", notices = false) {
-  const { options, path, packet } = replayFixture(t, notices)
+function transferFixture(t, result = "R548.TWO.63.60", diagnostic = false) {
+  const { options, path, packet } = replayFixture(t, diagnostic)
   const { root, pkg, output: pairedPrivate } = options
   const extra = () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "witness-test-")))
@@ -413,7 +414,7 @@ function transferFixture(t, result = "R548.TWO.63.60", notices = false) {
     shared_sha256: "e".repeat(64), supplement: hash(files.get("context.json")), trading: false, voters: 60
   })
   const run = { ...options, pairedPrivate, pairedProgram, output, transfer: () => response }
-  return { run, path, packet, response, old, current, published }
+  return { run, path, packet, response, old, current, published, extra }
 }
 
 test("held transport checks both result counts, original bytes, module pins and exactly one claim", t => {
@@ -540,12 +541,13 @@ const refusal = "C548.24.69.07"
 const row = "MSFT:cash_dividends:2027-01-05:P:CHANGED:1001:payable_date=N>2027-01-04,rate=1>0.832"
 const notice = "R553|" + row + "|UNKNOWN:unknown:2026-12-31:B:MISSING:????:none|MORE"
 
-function noticeFixture(t, refresh = false) {
-  const f = transferFixture(t, refusal, true)
+function noticeFixture(t, refresh = false, diagnostic = true) {
+  const f = transferFixture(t, refusal, diagnostic)
   const { run, old, current, published } = f
   const chain = { sid: "S-1-5-21-1", ops: "a".repeat(64), capture: "b".repeat(64), review: "c".repeat(64),
-    replay: "d".repeat(64), diagnostic: "e".repeat(64) }
+    replay: "d".repeat(64), diagnostic: "e".repeat(64), engine: "b".repeat(32), boot: JSON.rawJSON("639343801000000001") }
   Object.assign(old, chain)
+  old.latest = run.pkg.latest - 5000
   writeFileSync(join(run.pairedProgram, "release.json"), bytes(old))
   Object.assign(run.pkg, chain, { paired: hash(bytes(old)), historicalSelection: old.selection,
     prior: old.prior, reviewRun: old.reviewRun, replayRun: old.replayRun, diagnosticRun: old.diagnosticRun })
@@ -651,5 +653,142 @@ test("announcement output is a closed ASCII grammar with bounded, typed public v
       "rate==1>2", "rate=1>123456789", "rate=1>1.1234567890123456789", "record_date=X>2026-02-29",
       "payable_date=2100-01-01>X", "none\n"].map(value => "R553|" + base + value)]) {
     assert.throws(() => checkedNotices(Buffer.from(report)), /^Error: Invalid held witness$/)
+  }
+})
+
+const flexNotice = "R553|FLEX:spin_offs:2027-01-04:B:CHANGED:0001:other"
+const spinMatch = "R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000"
+
+function spinFixture(t, refresh = true) {
+  const f = noticeFixture(t, refresh, "spin")
+  const { run, current, extra } = f
+  run.noticeProgram = extra()
+  run.noticePrivate = run.output
+  run.output = extra()
+  const old = { ...run.pkg, version: 1, build: "3a0d3b9ba35434953f4d0341bb9ae612ea261ae0",
+    files: { ...run.pkg.files }, latest: run.pkg.latest - 1000 }
+  delete old.files["spin.py"]
+  writeFileSync(join(run.noticeProgram, "release.json"), bytes(old))
+  writeFileSync(join(run.noticePrivate, "notice.code"), flexNotice)
+  Object.assign(run.pkg, { notice: hash(bytes(old)), noticeSelection: old.selection, noticeRun: old.run,
+    run: "8".repeat(32) })
+  if (refresh) {
+    f.published = bytes({ ...JSON.parse(f.published), slot: "evening" })
+    writeFileSync(join(run.root, "published.json"), f.published)
+    run.pkg.selection = hash(Buffer.concat([current, Buffer.from("|"), f.published]))
+  }
+  writeFileSync(join(run.output, "spin.claim"), run.pkg.run)
+  run.pkg = spinManifest(bytes(run.pkg))
+  run.transfer = () => Buffer.from(spinMatch)
+  return { ...f, priorNotice: old }
+}
+
+test("spin review requires seven pinned helpers and its own worker claim on the same held selection", t => {
+  for (const refresh of [false, true]) {
+    const { run, packet, priorNotice, current, published } = spinFixture(t, refresh)
+    const { files } = run.pkg
+    assert.throws(() => spinCommand(command, priorNotice.files))
+    assert.throws(() => noticeCommand(command, files))
+    assert.throws(() => heldCommand(command, files, "R548.TWO.63.60"))
+    const selections = new Set([run.pkg.historicalSelection, run.pkg.noticeSelection, run.pkg.selection])
+    assert.equal(selections.size, refresh ? 3 : 1)
+    let calls = 0
+    run.transfer = (args, input, maximum, timeout) => {
+      calls++
+      assert.deepEqual(input, packet)
+      assert.deepEqual(args, spinCommand(command, files))
+      assert.ok(args.includes("--net") && args.at(-1) === "restore")
+      assert.ok(args.at(-2).includes("from aegis_capture.replay import spin_review"))
+      assert.ok(args.at(-2).includes("data = spin_review(") && args.at(-2).includes("len(data) <= 128"))
+      assert.equal(maximum, 128)
+      assert.equal(timeout, 1000000)
+      return Buffer.from(spinMatch)
+    }
+    assert.equal(transferSpin(run), spinMatch)
+    assert.deepEqual(readdirSync(run.output), ["spin.claim"])
+    assert.deepEqual(readFileSync(join(run.root, "current.json")), current)
+    assert.deepEqual(readFileSync(join(run.root, "published.json")), published)
+    assert.equal(readFileSync(join(run.noticePrivate, "notice.code"), "ascii"), flexNotice)
+    writeFileSync(join(run.output, "spin.code"), spinMatch)
+    assert.equal(transferSpin(run), "C554.12")
+    assert.equal(calls, 1)
+  }
+})
+
+test("a substitute announcement or unrelated release cannot authorize spin review", t => {
+  const { run, priorNotice } = spinFixture(t)
+  let calls = 0
+  run.transfer = () => { calls++; return Buffer.from(spinMatch) }
+  for (const name of ["notice", "noticeRun", "noticeSelection", "historicalSelection", "paired", "selection",
+    "sid", "engine", "receipt", "prior", "claim", "review", "ops"]) {
+    const pkg = { ...run.pkg, [name]: "9".repeat(run.pkg[name].length) }
+    assert.equal(transferSpin({ ...run, pkg }), "C554.11", name)
+  }
+  const attempt = changes => transferSpin({ ...run, pkg: { ...run.pkg, ...changes } })
+  assert.equal(attempt({ run: priorNotice.run }), "C554.11")
+  assert.equal(attempt({ files: priorNotice.files }), "C554.11")
+  assert.equal(attempt({ files: { ...run.pkg.files, "spin.py": "0".repeat(64) } }), "C554.11")
+  assert.equal(run.pkg.boot, "639343801000000001")
+  assert.equal(Number(run.pkg.boot), Number("639343801000000002"))
+  for (const changes of [{ build: "a".repeat(40) }, { latest: run.pkg.latest + 1 }, { boot: start },
+    { boot: JSON.rawJSON("639343801000000002") }, { boot: run.pkg.boot },
+    { version: 2 }, { selection: run.pkg.selection }, { ops: "0".repeat(64) }, { paired: "0".repeat(64) }]) {
+    const altered = bytes({ ...priorNotice, ...changes })
+    writeFileSync(join(run.noticeProgram, "release.json"), altered)
+    assert.equal(attempt({ notice: hash(altered) }), "C554.11")
+  }
+  writeFileSync(join(run.noticeProgram, "release.json"), bytes(priorNotice))
+  for (const code of [notice, flexNotice + "\n", "C553.24", flexNotice.replace("0001", "0000")]) {
+    writeFileSync(join(run.noticePrivate, "notice.code"), code)
+    assert.equal(transferSpin(run), "C554.11")
+  }
+  assert.equal(calls, 0)
+})
+
+test("spin response is withheld after custody changes or timeout, with no automatic second dispatch", t => {
+  for (const change of [
+    run => writeFileSync(join(run.noticeProgram, "release.json"), "{}"),
+    run => writeFileSync(join(run.noticePrivate, "notice.claim"), run.pkg.run),
+    run => writeFileSync(join(run.noticePrivate, "notice.code"), notice),
+    run => writeFileSync(join(run.pairedPrivate, "rate.code"), "R548.ONE.63.60"),
+    run => writeFileSync(join(run.output, "spin.claim"), run.pkg.noticeRun),
+    run => writeFileSync(join(run.root, "published.json"), "{}")
+  ]) {
+    const { run } = spinFixture(t)
+    let calls = 0
+    run.transfer = () => { calls++; change(run); return Buffer.from(spinMatch) }
+    assert.equal(transferSpin(run), "C554.14")
+    assert.equal(calls, 1)
+  }
+  const { run } = spinFixture(t)
+  const startAt = run.pkg.latest - 1200000
+  let calls = 0
+  run.transfer = () => { calls++; return Buffer.from(spinMatch) }
+  assert.equal(transferSpin({ ...run, before: "0" }), "C554.10")
+  for (const [ticks, stage] of [[[0, 1200000], 12], [[0, 10, 1200000], 15]]) {
+    assert.equal(transferSpin({ ...run, clock: () => startAt + ticks.shift() }), "C554." + stage)
+  }
+  assert.equal(calls, 1)
+  run.transfer = () => { throw Error(provider.secret) }
+  assert.equal(transferSpin(run), "C554.13")
+  run.transfer = () => Buffer.from(spinMatch + provider.secret)
+  assert.equal(transferSpin(run), "C554.15")
+})
+
+test("spin reports permit only scoped category codes, a nonempty change mask and fixed guest failures", () => {
+  for (const report of [spinMatch, "C554.20", "C554.39", "R554|HELD|VYFY11DDDDD|MNEOMNEOMNE|000000000001",
+    spinMatch.replace("MATCH", "STEP20"), spinMatch.replace("MATCH", "STEP29")]) {
+    assert.equal(checkedSpin(Buffer.from(report)), report)
+  }
+  for (const report of [spinMatch + "\n", spinMatch + "|MORE", "C554.10", "C554.40", "C553.20", flexNotice,
+    spinMatch.replace("FYWY", "FYMM"), spinMatch.replace("FYAY", "FYFY"),
+    spinMatch.replace("001", "101"), spinMatch.replace("11DD", "1ODD"),
+    spinMatch.replace("MATCH", "STEP22").replace("FYWY", "FYVY"),
+    "x".repeat(129), ...["STEP19", "STEP30", "MATCHED", "CANDIDATE"].map(code => spinMatch.replace("MATCH", code)),
+    ...["000000000000", "10000000000", "1000000000000", "11111111111O"].map(bits =>
+      spinMatch.replace("001000000000", bits)),
+    ...["DYAY11DDDDM", "FFAY11DDDDM", "FYAY1DDDDDM", "FYAY111DDDM", "FYAY11DDDM", "FYAY11DDDD\xff"].map(
+      codes => spinMatch.replace("FYAY11DDDDM", codes))]) {
+    assert.throws(() => checkedSpin(Buffer.from(report, "latin1")), /^Error: Invalid held witness$/)
   }
 })

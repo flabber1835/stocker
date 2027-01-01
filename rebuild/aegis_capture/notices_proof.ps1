@@ -29,7 +29,7 @@ function ConvertTo-NoticesTime($Text) {
     return $utc
 }
 
-function Assert-NoticesSlots($Check,$Historical) {
+function Assert-NoticesSlots($Check,$Historical,$Notice=$null) {
     $dir=$Check.service
     $sid=$Check.sid
     Assert-RothReaderPrivate $dir $true $sid
@@ -78,9 +78,18 @@ function Assert-NoticesSlots($Check,$Historical) {
     Assert-AegisTransport ($required -ge 1 -and $receipts.Count -eq $required -and
         $active.Equals($receipts[($required-1)],[StringComparison]::Ordinal) -and
         (Get-RateDigest ($current+'|'+$receipts[0])).Equals($Historical,[StringComparison]::Ordinal))
+    if ($Notice) {
+        # A new publication can intervene between the two diagnostics. The
+        # 5.53 start deadline was 25 minutes before its next scheduled writer.
+        $cut=[datetimeoffset]::FromUnixTimeMilliseconds($Notice.latest).UtcDateTime
+        $index=@($windows | Where-Object { $_ -lt $cut.AddMinutes(25) }).Count-1
+        Assert-AegisTransport ($index -ge 0 -and $index -lt $required -and
+            (Get-RateDigest ($current+'|'+$receipts[$index])).Equals($Notice.selection,[StringComparison]::Ordinal) -and
+            (ConvertTo-NoticesTime (($receipts[$index]|ConvertFrom-Json).verified)) -lt $cut)
+    }
 }
 
-function Confirm-RothNoticesProof($Check,$CompletedManifest,[switch]$Worker) {
+function Confirm-RothNoticesProof($Check,$CompletedManifest,[switch]$Worker,$Notice=$null) {
     Assert-AegisTransport ($CompletedManifest -is [string] -and $CompletedManifest -cmatch '\A[a-f0-9]{64}\z' -and
         $Check.run -is [string] -and $Check.run -cmatch '\A[a-f0-9]{32}\z')
     Assert-RothReaderAccess $Check.pairedProgram $true $Check.sid
@@ -93,7 +102,8 @@ function Confirm-RothNoticesProof($Check,$CompletedManifest,[switch]$Worker) {
         $old.latest -gt 1798762800000L -and $old.latest -le $Check.latest -and
         $Check.run -cnotin $old.run,$old.prior,$old.claim,$old.reviewRun,$old.replayRun,$old.diagnosticRun -and
         (Read-RateClaimCode $Check.pairedPrivate $Check.sid $old.run) -ceq 'C548.24.69.07')
-    Assert-NoticesSlots $Check $old.selection
+    if ($Notice) { Assert-AegisTransport ($old.latest -le $Notice.latest) }
+    Assert-NoticesSlots $Check $old.selection $Notice
 
     # Reconstruct the entire chain in order. The 5.48 pin binds every prior
     # manifest, and each manifest binds its own immutable files and run ID.

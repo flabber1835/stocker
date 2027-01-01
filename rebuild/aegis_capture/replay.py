@@ -6,6 +6,7 @@ from decimal import Decimal
 from inspect import unwrap
 import json
 from os.path import lexists
+import re
 
 from aegis_backup import archive, archive_commit as commit, archive_days, archive_store as store
 from aegis_backup import archive_replay, capture, database, envelope, recovery, roth_guest
@@ -136,7 +137,7 @@ def _comparison(state, observation, previous, terms, unheld, witnessed):
 
 
 @contextmanager
-def _paired():
+def _paired(proof=None):
     """One comparison per cold build. All earlier dates retain the installed behavior."""
     require(cold.ledger is log and log.aegis_amendments is aegis_amendments)
     original = aegis_amendments.screen
@@ -154,6 +155,8 @@ def _paired():
             return original(state, observation, previous, terms, unheld=unheld)
         # journal.transition independently advances the reference controller and compares
         # serialized books, close, decision and votes whenever the reference is present.
+        if proof is not None:
+            return proof.compare(_comparison, state, observation, previous, terms, unheld, witnessed)
         return _comparison(state, observation, previous, terms, unheld, witnessed)
 
     aegis_amendments.screen = screen
@@ -222,9 +225,15 @@ def _evidence(status, selected, digest, entry, key, witnessed):
     return payload
 
 
-def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, diagnostic=False):
+def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, diagnostic=False,
+         describe=False, proof=None):
     stage = "C548.20"
     try:
+        if describe:
+            require(diagnostic and proof is None)
+        if proof is not None:
+            require(not diagnostic and not evidence and expected is None)
+            _unapproved()
         if diagnostic:
             require(not evidence and expected is None)
             _unapproved()
@@ -258,31 +267,39 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
             with store.writer(scratch):
                 commit.copy_frames(shared, scratch, frames, days)
                 stage = "C548.24"
-                with _paired() as first:
+                with _paired(proof) as first:
                     tip, key = advance._candidate(work, scratch, old, row, context, tools)
                 require(not diagnostic)  # An unexpected success is not a diagnosis.
                 stage = "C548.25"
+                if proof is not None:
+                    proof.check_tip(tip.state)
                 candidate = archive._market_result(work, tip, key)
                 original = _audit(work, tip, row, context, pins["lineage"], first)
                 store.check_day(scratch, _DAY, digest)
                 stage = "C548.26"
                 with recovery._scratch() as detached:
-                    with _paired() as second:
+                    with _paired(proof) as second:
                         replay = archive._rebuild(detached, scratch, key, tip.lineage, tools,
                                                   store.size(scratch, key), scratch)
                     stage = "C548.27"
+                    if proof is not None:
+                        proof.check_tip(replay.state)
                     result = archive._market_result(detached, replay, key)
                     require(first == second and canonical_json(result) == canonical_json(candidate)
                             and original == _audit(detached, replay, row, context, pins["lineage"], second))
                     new = capture.read_json(detached / "manifest/shared.json")
                     advance._continuity(old, new, _DAY, digest)
-                    if evidence:
+                    if evidence or proof is not None:
                         require(envelope.frame_digest(detached / "manifest") == key
                                 and log.encode(first) == log.encode(second))
             stage = "C548.29"
         stage = "C548.28"
         require(envelope.frame_digest(frame) == digest and roth_guest._shared(shared, pins) == selected)
         archive._held(root)
+        if proof is not None:
+            _unapproved()
+            require(not lexists(work) and len(first) == 2 and first[1]["rule"] == "spin-identity")
+            return "MATCH"
         status = _SUCCESS[len(first) - 1]
         if evidence:
             _unapproved()
@@ -300,6 +317,9 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
                 _unapproved()
                 archive._held(root)
                 require(envelope.frame_digest(frame) == digest and roth_guest._shared(shared, pins) == selected)
+                if describe:
+                    from . import spin
+                    return spin.inspect(failure, _comparison)
                 return notices.report(failure, _comparison)
             except Exception:
                 return b"C553.24"
@@ -319,6 +339,30 @@ def rehearse(shared, pins, frame, root, digest):
 def announcements(shared, pins, frame, root, digest):
     """Only a reproduction of the exact prior refusal can yield scoped public terms."""
     return _run(shared, pins, frame, root, digest, diagnostic=True)
+
+
+def spin_review(shared, pins, frame, root, digest):
+    """One fresh 5.53 reproduction before a conditional, entirely separate scratch replay."""
+    try:
+        from . import spin
+
+        args = (shared, pins, frame, root, digest)
+        guards = aegis_amendments.screen, getattr(log, "_ordinary_audit", None)
+        review = _run(*args, diagnostic=True, describe=True)
+        if type(review) is bytes and re.fullmatch(rb"C553\.2[0-9]", review):
+            return b"C554." + review[-2:]
+        require(type(review) is spin.Review)
+        if review.proof is None:
+            return review.status("HELD")
+        require(type(review.proof) is spin.Proof)
+        status = _run(*args, proof=review.proof)
+        require((aegis_amendments.screen, getattr(log, "_ordinary_audit", None)) == guards)
+        if status != "MATCH":
+            require(re.fullmatch(r"C548\.2[0-9](?:\.[0-9]{2}\.[0-9]{2})?", status))
+            status = "STEP" + status[5:7]
+        return review.status(status)
+    except Exception:
+        return b"C554.30"
 
 
 def witness(shared, pins, frame, root, digest, *, expected):

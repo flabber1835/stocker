@@ -43,6 +43,9 @@ def exercise(run, actual):
                 if actual == "notices":
                     from test_roth_announcements import install_notice
                     install_notice(trial, patch)
+                elif actual == "spin":
+                    from test_roth_spin import install_spin
+                    install_spin(trial, patch)
                 cases.append(trial)
             return folder
 
@@ -55,12 +58,17 @@ def exercise(run, actual):
             assert "aegis_capture" not in sys.modules and not (root / "shared").exists()
             raise SystemExit(3) from None
         case, = cases
-        if actual == "notices":
-            assert case.stages == ["strict", "build"]
+        if actual in ("notices", "spin"):
+            assert case.stages == (["strict", "build", "strict", "build", "restore"]
+                                   if actual == "spin" else ["strict", "build"])
             assert Path(sys.modules["aegis_capture.notices"].__file__) == root / "reviewed/aegis_capture/notices.py"
         else:
             assert case.stages == ["strict", "build", "dual", "restore", "dual"]
             assert "aegis_capture.notices" not in sys.modules
+        if actual == "spin":
+            assert Path(sys.modules["aegis_capture.spin"].__file__) == root / "reviewed/aegis_capture/spin.py"
+        else:
+            assert "aegis_capture.spin" not in sys.modules
         assert all(not path.exists() for path in case.scratch)
 
 

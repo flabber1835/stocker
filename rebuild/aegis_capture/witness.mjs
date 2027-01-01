@@ -121,3 +121,23 @@ export function checkedNotices(response) {
   }
   return text
 }
+
+// Two symbols and their identifiers, two rates, then five dates. Only
+// category codes leave the comparison, never raw identifiers or terms.
+const spinCodes = /^(?:[MNEOFVWA][MNEOY]){2}[MNEO1]{2}[MNEOD]{5}$/
+
+export function checkedSpin(response) {
+  check(Buffer.isBuffer(response) && response.length > 0 && response.length <= 128)
+  const text = response.toString("latin1")
+  if (/^C554\.[23][0-9]$/.test(text)) return text
+  const fields = text.split("|")
+  const [prefix, result, prior, current, changed] = fields
+  check(fields.length === 5 && prefix === "R554" && /^(?:HELD|STEP2[0-9]|MATCH)$/.test(result) &&
+    spinCodes.test(prior) && spinCodes.test(current) && /^[01]{12}$/.test(changed) && changed.includes("1"))
+  if (result !== "HELD") {
+    const mask = [...prior].map((code, i) => code === current[i] ? "0" : "1").join("") + "0"
+    check(/^F[YEMN][WAEMN][YEMN]11DDDD[MND]$/.test(prior) && /^FYAY11DDDD[MND]$/.test(current) &&
+      ("AW".includes(prior[2]) || prior[3] === "Y") && prior.slice(4) === current.slice(4) && changed === mask)
+  }
+  return text
+}
