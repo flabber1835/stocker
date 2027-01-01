@@ -3,7 +3,8 @@
 from decimal import Decimal, ROUND_CEILING, localcontext
 from typing import TYPE_CHECKING
 
-from .guard import DefensiveBill, Plan, ZERO, defensive_shape, fixed
+from . import daily_fees
+from .guard import DefensiveBill, Plan, StockReturn, ZERO, defensive_shape, fixed, return_shape
 from .guard_journal import _require as require
 
 if TYPE_CHECKING:
@@ -27,6 +28,13 @@ def bill_policy(binding: "Binding", previous: Plan | None, plan: Plan) -> Defens
     return None
 
 
+def return_policy(binding: "Binding", previous: Plan | None, plan: Plan) -> StockReturn:
+    if (binding.stock_return and previous and previous.exposure in (ZERO, Decimal("0.55"))
+            and previous.exposure < plan.exposure and return_shape(plan)):
+        return binding.stock_return
+    return None
+
+
 def verify(binding: "Binding", plan: Plan) -> None:
     """Recheck the immutable basis. The journal separately proves the cash movements."""
     plan = Plan.model_validate(plan)
@@ -35,6 +43,11 @@ def verify(binding: "Binding", plan: Plan) -> None:
             and binding.capital > 0 and plan.commitments is not None
             and plan.commitments <= min(plan.power, plan.settled) and plan.settled <= plan.cash
             and abs(plan.cash - plan.power) <= 1)
+    if binding.stock_return is not None:
+        require(binding.order_protocol == daily_fees.PROTOCOL and binding.reuse_posted)
+    if plan.stock_return is not None:
+        require(plan.opening > binding.first and plan.stock_return == binding.stock_return
+                and return_shape(plan))
     if plan.defensive_bill is not None:
         require(plan.opening > binding.first and plan.defensive_bill == binding.defensive_bill
                 and defensive_shape(plan))

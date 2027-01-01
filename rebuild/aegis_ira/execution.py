@@ -17,7 +17,7 @@ from stocker_batch.postgres import canonical_json
 
 from . import broker, daily_fees, guard_journal as journal
 from . import guard_recovery as replay
-from .guard import DefensiveBill, Digest, Evidence, Money, Plan, Record, evaluate, fingerprint, fixed
+from .guard import DefensiveBill, Digest, Evidence, Money, Plan, Record, StockReturn, evaluate, fingerprint, fixed
 from .guard_journal import Intent, _require
 
 
@@ -30,6 +30,7 @@ class Binding(Record):
     order_protocol: Literal["simulated-http-v1", "simulated-daily-v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
     compound: bool = Field(default=False, exclude_if=lambda value: not value)
     defensive_bill: DefensiveBill = None
+    stock_return: StockReturn = None
 
 
 class _Delivery(Record):
@@ -99,6 +100,7 @@ def _transaction(db, binding, *, fresh=False, fixture=False, sending=False, read
                  access="exclusive"):
     binding = Binding.model_validate(binding)
     _require(binding.defensive_bill is None or binding.compound and binding.reuse_posted)
+    _require(binding.stock_return is None or binding.order_protocol == daily_fees.PROTOCOL and binding.reuse_posted)
     _require(binding.account.int and int(binding.mandate, 16) and binding.capital > 0)
     test = re.fullmatch("stocker_offline_test_[a-f0-9]{32}", db.info.dbname)
     _require(binding.order_protocol != daily_fees.PROTOCOL or test and binding.compound)
@@ -235,7 +237,8 @@ def _bound(binding, plan):
         return
     _require((plan.account, plan.capital, plan.reuse_posted) ==
              (binding.account, binding.capital, binding.reuse_posted) and plan.opening >= binding.first
-             and plan.commitments is None and plan.defensive_bill is None and binding.defensive_bill is None)
+             and plan.commitments is None and plan.proceeds_policy is None
+             and binding.defensive_bill is None and binding.stock_return is None)
 
 
 def _opening(db, binding, plan):
@@ -248,7 +251,7 @@ def _opening(db, binding, plan):
     original, commands, receipts = journal._read(db, binding.account, row[:4])
     _require(original == plan)
     if binding.order_protocol == daily_fees.PROTOCOL:
-        daily_fees.check_pin(db, binding, plan)
+        daily_fees.check_pin(db, binding, plan, row[2], commands, receipts, row[4])
         daily_fees.review(db, plan, commands, receipts)
     return row[2], commands, receipts, row[4]
 
@@ -256,6 +259,13 @@ def _opening(db, binding, plan):
 def lookup(db, binding, plan) -> tuple[Intent, ...]:
     with _locked(db, binding, readonly=True) as ledger:
         return _opening(ledger, binding, plan)[1]
+
+
+def _check_confirmation(ledger, plan, stage, receipts, issued):
+    cash, balances, _, _ = journal._inventory(plan, receipts, issued)
+    _require(ledger.execute("""
+        SELECT proof FROM roth_execution.confirmed WHERE account=%s AND opening=%s AND stage=%s
+    """, (plan.account, plan.opening, stage)).fetchone() == (_proof(plan, stage, cash, balances),))
 
 
 def _previous(ledger, binding):
@@ -287,10 +297,7 @@ def _previous(ledger, binding):
             _require(delivery.attempted_at and delivery.seen_at and delivery.seen)
             _observation(command, delivery, result, ledger.original(command)[1],
                          daily=binding.order_protocol == daily_fees.PROTOCOL)
-    cash, balances, _, _ = journal._inventory(plan, receipts, issued)
-    _require(ledger.execute("""
-        SELECT proof FROM roth_execution.confirmed WHERE account=%s AND opening=%s AND stage=%s
-    """, (binding.account, plan.opening, stage)).fetchone() == (_proof(plan, stage, cash, balances),))
+    _check_confirmation(ledger, plan, stage, receipts, issued)
     return plan
 
 
@@ -302,6 +309,7 @@ def _predecessor(ledger, binding, plan, source):
     previous = _previous(ledger, binding)
     _require(previous and previous.opening == plan.close)
     _require(plan.defensive_bill == capital.bill_policy(binding, previous, plan))
+    _require(plan.stock_return == capital.return_policy(binding, previous, plan))
     stage, _, receipts, _ = _opening(ledger, binding, previous)
     _require(stage != "rotation" and all(row[0] == "filled" for row in receipts.values()))
     return reentry._pinned(ledger, binding, previous, source, False)
