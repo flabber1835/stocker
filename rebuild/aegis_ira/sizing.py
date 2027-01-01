@@ -1,5 +1,6 @@
 """Cash-only Max illustration. Return coarse group counts, never a purchase plan."""
 
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal, localcontext
 import re
@@ -51,6 +52,27 @@ def _read(model):
     return book, nav, prices, target, equities
 
 
+def _reserve_rounding(allocation: sizing.Allocation, capacity: Decimal, marks: dict) -> sizing.Allocation:
+    """Before sealing only. Never cover an allocation or cash shortfall by clipping."""
+    budgets = allocation.budgets
+    minimum = Decimal(funding.MINIMUM_CENTS).scaleb(-2)
+    if not budgets or any(amount < minimum for amount in budgets.values()):
+        return allocation
+    spare = capacity - sum(budgets.values(), Decimal(0))
+    if spare < 0:
+        return allocation
+    missing = rc1_posted.rounding_buffer(budgets, capacity) - spare
+    if missing <= 0:
+        return allocation
+    require(missing <= Decimal("0.10") and missing == missing.quantize(Decimal("0.01")))
+    # Plan._ordered sorts unique stock symbols before BIL. Preserve the
+    # allocator's own entry-slot iteration order for the separate preview.
+    last = max(budgets, key=lambda sid: (sid == BILL, marks[sid]["symbol"]))
+    if budgets[last] - missing < minimum:
+        return allocation
+    return replace(allocation, budgets={**budgets, last: budgets[last] - missing})
+
+
 def _funded(allocation, capacity):
     # Preserve the opening allocator's permanent-ID priority, including its
     # distinct key for the defensive sleeve. Never spend pending proceeds.
@@ -87,7 +109,10 @@ def rehearse(model: dict, capacity: Decimal) -> dict:
                     and 0 <= sum(buys.values()) - sleeve <= core and 0 <= sleeve <= capacity - core)
             # Flooring may omit an entire entrant or sleeve. Never count a
             # partial basket or distribute unused shadow cash to other names.
-            if buys.keys() != required or not _funded(allocation, capacity):
+            if buys.keys() != required:
+                return dict(funding="insufficient", equities=0, sleeve=False)
+            allocation = _reserve_rounding(allocation, capacity, model["marks"])
+            if not _funded(allocation, capacity):
                 return dict(funding="insufficient", equities=0, sleeve=False)
             return dict(funding="illustrated", equities=len(equities), sleeve=BILL in required)
     except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):

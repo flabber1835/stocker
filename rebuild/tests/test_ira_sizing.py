@@ -12,9 +12,13 @@ from stocker_batch.aegis_max import Reading
 from test_testudo_scaling import example
 
 
-def model(target=.375, *, full=False):
+def model(target=.375, *, full=False, swap=False):
     portfolio, decision, marks = example()
     book = portfolio.book
+    if swap:
+        # Reverse stock symbol order and put one stock alphabetically after BIL.
+        marks["A"] = marks["A"].model_copy(update=dict(symbol="ZZZ"))
+        marks["B"] = marks["B"].model_copy(update=dict(symbol="AAA"))
     if full:
         book = book.model_copy(update=dict(cash=D(0), holdings=book.holdings[:2], claims=(), entries=()))
         portfolio = portfolio.model_copy(update=dict(book=book))
@@ -66,8 +70,14 @@ def test_exposure_endpoints_and_cash_minimum():
     assert sizing.rehearse(full, D(10000)) == result("illustrated", 3)
 
 
-def test_group_cannot_consume_last_cent_reserved_for_rounding_or_skip_a_small_entry():
-    assert sizing.rehearse(model(1., full=True), D(300)) == result("insufficient")
+def test_full_group_reserves_one_cent_only_when_the_last_symbol_can_afford_it():
+    assert sizing.rehearse(model(1., full=True), D(300)) == result("illustrated", 2)
+    # At $6 the gross budgets are $2 and $4. Only the last symbol can be trimmed.
+    assert sizing.rehearse(model(1., full=True), D(6)) == result("illustrated", 2)
+    assert sizing.rehearse(model(1., full=True, swap=True), D(6)) == result("insufficient")
+
+
+def test_group_cannot_skip_a_small_entry_or_sleeve():
     value = model()
     value["portfolio"]["book"]["entries"][0]["intended"] = "0.0001"
     assert sizing.rehearse(value, D(10000)) == result("insufficient")
