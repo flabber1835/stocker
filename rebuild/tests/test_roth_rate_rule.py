@@ -21,6 +21,7 @@ def _changed(*, held=False):
     state, raw = frame(owned=held)
     if not held:
         state["prices"]["S0"] = state["assets"][str(KEY)]["raw"]
+    raw.catalog.entries = raw.eligible
     old = _cash(1, str(EX), PAYABLE, rate=Decimal("1"))
     raw.actions = _capture(DAY, [dict(old, rate=Decimal(".832"))])
     return state, Observation(**vars(raw)), _capture(PRIOR, [old])

@@ -106,8 +106,11 @@ def _rule_identity(state, observation, terms, key, symbol, code):
     for group in (assets, dormant):
         _check(all(other["sid"] != sid and figis.isdisjoint(other["figi"])
                    for uid, other in group.items() if uid != key), Refusal.PAST_ALIAS)
-    _check(all(figis.isdisjoint((item.decision.composite, item.decision.share_class))
-               for uid, item in eligible.items() if uid != key), Refusal.PRESENT_ALIAS)
+    # An excluded listing can still identify the same security. Only the
+    # target must be eligible. Other classifications cannot hide an alias.
+    _check(all(item.decision is not None
+               and figis.isdisjoint((item.decision.composite, item.decision.share_class))
+               for uid, item in observation.catalog.entries.items() if str(uid) != key), Refusal.PRESENT_ALIAS)
     _check(all(right["ticker"] != symbol and right["cusip"] != code
                for right in state.get("receivables", {}).values()), Refusal.RIGHT)
     _check(not any(c.security_id == sid for p in state["books"].values() for c in p.book.claims), Refusal.CLAIM)
