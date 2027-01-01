@@ -57,11 +57,13 @@ function Confirm-RothPairedProof($Program,$Private,$Check,$Completion,$Completed
     Assert-AegisTransport ((Read-RateClaimCode $Private $Check.sid $old.run) -ceq $Completion)
     # Reconstructing the historical release cannot by itself bind its run ID.
     # An independent postflight anchor is mandatory even on the first call.
-    Assert-AegisTransport ($CompletedManifest -is [string] -and $CompletedManifest -ceq $pin)
+    Assert-AegisTransport ($CompletedManifest -is [string] -and
+        $CompletedManifest.Equals($pin,[StringComparison]::Ordinal))
     $proof=[ordered]@{paired=$pin;pairedRun=$old.run;result=$Completion}
     if ($Check.ContainsKey('paired') -or $Check.ContainsKey('pairedRun') -or $Check.ContainsKey('result')) {
         foreach ($key in $proof.Keys) {
-            Assert-AegisTransport ($Check[$key] -is [string] -and $Check[$key] -ceq $proof[$key])
+            Assert-AegisTransport ($Check[$key] -is [string] -and
+                $Check[$key].Equals($proof[$key],[StringComparison]::Ordinal))
         }
     } else {
         foreach ($key in $proof.Keys) { $Check[$key]=$proof[$key] }

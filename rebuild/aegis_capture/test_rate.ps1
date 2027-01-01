@@ -445,6 +445,7 @@ try {
             Reject-Rate { Test-PairedProof $later $success $null }
             Reject-Rate { Test-PairedProof $later $success ('a'*64) }
             Reject-Rate { Test-PairedProof $later $success @($original548.pin) }
+            Reject-Rate { Test-PairedProof $later $success ($original548.pin+[char]0) }
             $proof=Test-PairedProof $bound
             Expect-Rate (($proof.Keys -join '|') -ceq 'paired|pairedRun|result' -and
                 $proof.paired -ceq $original548.pin -and $proof.pairedRun -ceq $original548.run -and
@@ -452,6 +453,8 @@ try {
             foreach ($key in $proof.Keys) {
                 $bad=$bound.Clone()
                 $bad[$key]='0'*$proof[$key].Length
+                Reject-Rate { Test-PairedProof $bad }
+                $bad[$key]=$proof[$key]+[char]0
                 Reject-Rate { Test-PairedProof $bad }
                 $bad.Remove($key)
                 Reject-Rate { Test-PairedProof $bad }
