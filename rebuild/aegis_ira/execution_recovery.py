@@ -47,19 +47,6 @@ def inspect(data: bytes, digest: str) -> ex.Binding:
     return _parse(data, digest).binding
 
 
-def _observation(command, delivery, previous, issued):
-    if delivery.seen is None:
-        _require(not delivery.cancel and previous[0] == "unknown")
-        return
-    _require(delivery.attempted and not delivery.retired)
-    ex._delivery_time(delivery, previous, issued)
-    receipt = delivery.seen.receipt(command)
-    if receipt:
-        _require(replay._match(command, issued, receipt) == previous)
-    elif previous[0] != "unknown":
-        _require(previous[0] == "partial")
-
-
 def _deliveries(db, binding, image, halted):
     seen = {}
     stages = {}
@@ -69,6 +56,11 @@ def _deliveries(db, binding, image, halted):
     observed = None
     for event in (image.history if image else ()):
         if not isinstance(event, journal.Stage):
+            if event.filled is not None:
+                _require(event.request in seen)
+                seen_order = seen[event.request].seen
+                _require(seen_order and all(stamp <= (event.filled, 0) for stamp in seen_order.order_times()))
+                _require(seen_order.first_fill_by is None or seen_order.first_fill_by <= (event.filled, 0))
             continue
         plan = event.plan
         ex._bound(binding, plan)
@@ -104,7 +96,7 @@ def _deliveries(db, binding, image, halted):
                     observed = delivery.seen_at
             else:
                 _require(delivery.seen_at is None)
-            _observation(command, delivery, receipts[command], event.issued)
+            ex._observation(command, delivery, receipts[command], event.issued)
             can_send = receipts[command][0] == "filled"
             seen[command.request] = delivery
             commands_by_request[command.request] = command

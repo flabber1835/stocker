@@ -46,6 +46,63 @@ def test_reject_wrong_order_or_ambiguous_amounts(change):
         broker.decode(LEG, canonical_json({**WIRE, **change}))
 
 
+@pytest.mark.parametrize("key", ["account_id", "order_id"])
+@pytest.mark.parametrize("conflict", [None, "", str(UUID(int=777)), 21])
+def test_optional_identity_must_match_even_on_an_unfilled_ack(key, conflict):
+    ack = dict(WIRE, status="accepted", filled_qty="0", filled_avg_price=None, filled_at=None,
+               account_id=str(LEG.account), order_id=WIRE["id"])
+    assert broker.decode(LEG, canonical_json(ack)).broker == UUID(WIRE["id"])
+    with pytest.raises(broker.Malformed):
+        broker.decode(LEG, canonical_json(ack | {key: conflict}))
+
+
+def test_absent_or_null_order_times_keep_the_original_image():
+    old = broker.decode(LEG, canonical_json(WIRE))
+    empty = broker.decode(LEG, canonical_json(dict(WIRE, created_at=None, submitted_at=None)))
+    assert not old.order_times() and old == empty
+    assert {"created_at", "submitted_at"}.isdisjoint(empty.model_dump())
+    assert broker.Observation.model_validate_json(old.model_dump_json()) == old
+
+
+def test_creation_and_submission_are_independent_and_keep_nanoseconds():
+    row = dict(WIRE, created_at="2026-12-31T14:35:00.000000002Z", submitted_at=NOW.isoformat(),
+               filled_at="2026-12-31T14:35:00.000000002+00:00")
+    order = broker.decode(LEG, canonical_json(row))
+    assert order.created_at == order.instant == (NOW.replace(microsecond=1), -998)
+    assert order.submitted_at == (NOW, 0)
+    assert order.order_times() == (order.created_at, order.submitted_at)
+    assert broker.Observation.model_validate_json(order.model_dump_json()) == order
+
+
+@pytest.mark.parametrize("key", ["created_at", "submitted_at"])
+def test_one_order_time_binds_direct_and_supplemental_fills(key):
+    stamp = "2026-12-31T14:35:00.000000002Z"
+    raw = canonical_json(dict(WIRE, filled_at=None) | {key: stamp})
+    order = broker.decode(LEG, raw)
+    assert order.order_times() == ((NOW.replace(microsecond=1), -998),)
+    assert order.receipt(LEG) is None
+    with pytest.raises(broker.Malformed):
+        broker.decode(LEG, raw, timestamps={order.broker: (NOW.replace(microsecond=1), -999)})
+    with pytest.raises(broker.Malformed):
+        broker.decode(LEG, canonical_json(dict(WIRE, filled_at="2026-12-31T14:35:00.000000001Z") | {key: stamp}))
+
+
+@pytest.mark.parametrize("key", ["created_at", "submitted_at"])
+@pytest.mark.parametrize("bad", ["", False, "2026-12-31T14:34:00", "2026-12-31T14:34:00.0000000001Z"])
+def test_malformed_optional_order_times_are_not_missing(key, bad):
+    with pytest.raises(broker.Malformed):
+        broker.decode(LEG, canonical_json(WIRE | {key: bad}))
+
+
+@pytest.mark.parametrize("bad", [(NOW.replace(tzinfo=None), 0), (NOW, -1000), (NOW, False)])
+def test_noncanonical_stored_order_time_cannot_supply_a_receipt(bad):
+    order = broker.decode(LEG, canonical_json(WIRE))
+    with pytest.raises(ValueError):
+        broker.Observation.model_validate(order.model_dump() | {"created_at": bad})
+    with pytest.raises(ValueError):
+        order.model_copy(update={"submitted_at": bad}).receipt(LEG)
+
+
 def test_duplicate_json_keys_and_framing():
     raw = canonical_json(WIRE)
     for data in (b'{"type":"market",' + raw[1:], b" " * 65536 + raw, raw + b"[]",
