@@ -8,6 +8,11 @@ from xml.etree import ElementTree
 
 
 REQUIRED = frozenset({
+    "tests.test_aegis_roth_runtime::test_independent_candidate_inventory",
+    "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[rule]",
+    "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[release]",
+    "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[storage]",
+    "tests.test_aegis_roth_runtime::test_packaged_rule_loads_without_checkout",
     "tests.test_roth_reviewed_restore::test_reviewed_close_detached_restore_and_january_projection",
     "tests.test_ira_funding_entry::test_isolated_funding_guest_uses_the_packaged_rounding_reserve",
     "tests.test_roth_reviewed::test_witness_is_private_even_on_failure",
@@ -77,6 +82,7 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_aegis_archive_rehearsal",
     "tests.test_aegis_rehearsal_image",
     "tests.test_aegis_roth_image",
+    "tests.test_aegis_roth_runtime",
     "tests.test_aegis_roth_guest",
     "tests.test_roth_advance",
     "tests.test_roth_collect",
@@ -176,7 +182,7 @@ def coverage(report: Path) -> None:
         raise ValueError("Missing branch coverage")
     backup = Path(__file__).resolve().parents[1] / "aegis_backup"
     supporting = [backup / f"{name}.py" for name in (
-        "portable", "publish", "database", "envelope", "journal", "recovery", "roth_image", "roth_guest",
+        "portable", "publish", "database", "envelope", "journal", "recovery", "roth_image", "roth_guest", "roth_runtime",
     )]
     for module in ("aegis_roth/advance", "aegis_roth/collect", "aegis_roth/guest", "aegis_roth/provider",
                    "aegis_corona/projection", "aegis_ira/session", "aegis_ira/opening", "aegis_ira/observer",

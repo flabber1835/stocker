@@ -11,7 +11,7 @@ from uuid import UUID
 import pytest
 
 from aegis_backup import archive, archive_commit as commit, archive_days, archive_store as store
-from aegis_backup import capture, database, envelope, recovery
+from aegis_backup import capture, database, envelope, recovery, roth_guest
 from aegis_capture import replay
 from aegis_ira import projection, sizing
 from aegis_roth import advance
@@ -28,6 +28,7 @@ import test_roth_rate_rollover as sample
 
 
 PRIOR, DEC, MON = sample.PRIOR, sample.DEC, sample.MON
+TUE = MON + timedelta(days=1)
 FIRST = sample.closing_calendar(PRIOR).previous_session(PRIOR).date()
 CLAIM = Claim(security_id="S1", amount="1.25", kind="dividend", source=SOURCE, remaining=1)
 CONTEXT = b'{"schema":"aegis-context/5"}'
@@ -115,7 +116,7 @@ def _frames(root, monkeypatch):
     # Substitute only the synthetic market encoding, keeping real SQL reads,
     # archive framing, ownership checks, journal reconstruction and decisions.
     records, frames = {}, {}
-    for day in (PRIOR, DEC, MON):
+    for day in (PRIOR, DEC, MON, TUE):
         obs = records[day] = sample._obs(day, "1" if day == PRIOR else "0.832")
         obs.receipt.captured_at = sample.closing_calendar(day).session_close(day).to_pydatetime() + timedelta(hours=1)
         bill = UUID(int=3333)
@@ -152,6 +153,19 @@ def _copy(source, pins, target):
     commit.copy_frames(source, target, frames, days)
     store._record(commit.path(target, digest), log.read(commit.path(source, digest)))
     return target
+
+
+def _wrong_roster(source, pins, target):
+    shared = _copy(source, pins, target)
+    digest = pins["shared_sha256"]
+    receipt = commit.select(shared, digest, pins["lineage"])
+    assert receipt["books"] == 64 and roth_guest._shared(shared, pins) == dict(receipt, status="retained")
+    # Alter only the copied canonical receipt. It remains selectable by its manifest and lineage.
+    wrong = dict(receipt, books=63)
+    log.write(commit.path(shared, digest), canonical_json(wrong), cache=True)
+    assert commit.select(shared, digest, pins["lineage"]) == wrong
+    with pytest.raises(ValueError):
+        roth_guest._shared(shared, pins)
 
 
 def _private_review(home, shared, pins, frame, monkeypatch):
@@ -221,40 +235,67 @@ def test_reviewed_close_detached_restore_and_january_projection(tmp_path, monkey
 
     monkeypatch.setattr(reviewed, "CLOSES", (approved,))
     settle, paid = log.books.delayed_settlement, []
+    build, rebuilt = cold.build, []
 
     def observe(book, market, *args, **kwargs):
         result = settle(book, market, *args, **kwargs)
-        if CLAIM in book.claims and market.session == MON:
-            assert CLAIM not in result.claims
-            paid.append(result.open_credit + result.close_credit)
+        credit = result.open_credit + result.close_credit
+        if market.session >= MON and (CLAIM in book.claims or credit):
+            assert market.session == MON and CLAIM in book.claims and CLAIM not in result.claims
+            paid.append(credit)
         return result
 
+    def counted_build(*args, **kwargs):
+        # Each independent reconstruction through Monday must pay once, even on a Tuesday restart.
+        start = len(paid)
+        tip, controller = build(*args, **kwargs)
+        assert paid[start:] == ([CLAIM.amount] if tip.reading.session >= MON else [])
+        rebuilt.append(tip.reading.session)
+        return tip, controller
+
     monkeypatch.setattr(log.books, "delayed_settlement", observe)
-    for day, count, following in [(DEC, 63, MON), (MON, 64, MON + timedelta(days=1))]:
+    monkeypatch.setattr(cold, "build", counted_build)
+    for prior, day, count, following in [(PRIOR, DEC, 63, MON), (DEC, MON, 64, TUE),
+                                         (MON, TUE, 64, TUE + timedelta(days=1))]:
         now = sample.closing_calendar(day).session_close(day).to_pydatetime() + timedelta(hours=1)
+        assert pins["close"] == str(prior)
         if day == MON:
             _wrong_detached_reader(_copy(shared, pins, tmp_path / "mixed"), pins, frames[MON], monkeypatch)
-            paid.clear()
+        if day == TUE:
+            _wrong_roster(shared, pins, tmp_path / "wrong-count")
+        paid.clear()
+        rebuilt.clear()
+        predecessor = pins["lineage"]
         receipt = advance.advance(shared, pins, frames[day], day)
         assert receipt["close"] == str(day) and receipt["books"] == count and receipt["voters"] == 60
         assert receipt["recovery_hold"] and not receipt["trading_enabled"]
         pins = {k: receipt[k] for k in pins}
         shared = _copy(shared, pins, tmp_path / str(day))
+        assert roth_guest._shared(shared, pins) == dict(receipt, status="retained")
         model = projection.project(shared, pins)
         assert all(model[k] == v for k, v in pins.items()) and model["next"] == str(following)
         assert not model["blocked"] and len(model["portfolio"]["book"]["holdings"]) == 20
         if day == DEC:
             assert not paid and pins["lineage"] == approved.lineage
             assert sizing.rehearse(model, Decimal("125000.00"))["funding"] == "illustrated"
-        else:
+        elif day == MON:
             assert paid == [CLAIM.amount] * 3  # candidate, detached restore and fresh projection
+        else:
+            assert paid == [CLAIM.amount] * 4  # also the Monday predecessor
         retained = tmp_path / f"restore-{day}"
         archive.restore(shared, pins["shared_sha256"], pins["lineage"], retain=retained)
+        assert rebuilt == [prior, day, day, day, day]
         latest = log.read(retained / "replay/latest.gz")
         assert latest[:64] == pins["lineage"].encode()
         state = log.unpack(latest[64:])
+        assert state["session"] == str(day) and len(state["books"]) == count
         assert state["books"][voter].book.claims == ((CLAIM,) if day == DEC else ())
         assert state["delayed"] == ({SOURCE: str(MON)} if day == DEC else {})
+        row = json.loads(log.read(retained / f"replay/history/{day}.json"))
+        assert row["previous"] == predecessor and len(row["ballot"]) == 60
+        if day >= MON:
+            assert "action_reviews" not in row
         if day == MON:
             assert len(state["books"][str(MON)].book.entries) == 20
-            assert "action_reviews" not in json.loads(log.read(retained / f"replay/history/{MON}.json"))
+        if day == TUE:
+            assert len(state["books"][str(MON)].book.holdings) == 20
