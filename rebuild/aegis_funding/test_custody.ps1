@@ -77,6 +77,25 @@ function Test-Refusal {
     }
 }
 
+# Use literal JSON so that a serializer cannot silently turn 1.0 into 1.
+$numbers='{"one":1.0,"whole":1,"zero":0.0,"part":0.55,"near":0.55000000000000001,"exp":1e-5}'|ConvertFrom-Json
+Assert-FundingTargets $numbers.one $numbers.whole
+Assert-FundingTargets $numbers.whole $numbers.one
+Assert-FundingTargets $numbers.zero 0
+Assert-FundingTargets $numbers.exp $numbers.exp
+Assert-FundingTargets $numbers.exp ([decimal]0.00001)
+Assert-FundingTargets $numbers.part $numbers.part
+Reject-Custody { Assert-FundingTargets $numbers.part $numbers.near }
+Reject-Custody { Assert-FundingTargets ([double]0.55) $numbers.near }
+Reject-Custody { Assert-FundingTargets $numbers.near ([double]0.55) }
+Reject-Custody { Assert-FundingTargets $numbers.zero ([double]1e-40) }
+Reject-Custody { Assert-FundingTargets $numbers.whole $numbers.part }
+foreach ($bad in '1',$true,$null,@(1),-0.01,1.01,[double]::NaN,[double]::PositiveInfinity) {
+    Reject-Custody { Assert-FundingTargets $bad $bad }
+    Reject-Custody { Assert-FundingTargets 1 $bad }
+    Reject-Custody { Assert-FundingTargets $bad 1 }
+}
+
 $parent=(Resolve-Path -LiteralPath $TemporaryRoot).ProviderPath
 $root=Join-Path $parent ('funding-custody-'+[guid]::NewGuid().ToString('N'))
 $baseDir="$root\AegisMaxRoth54"
@@ -102,7 +121,7 @@ try {
     $key=Save-Fixture "$service\shared\archive" 'held archive'
     [IO.File]::Move("$service\shared\archive","$service\shared\$key.aegis")
     $verified=[ordered]@{status='verified';close='2026-12-31';lineage='e'*64;shared_sha256=$key
-        recovery_hold=$true;trading_enabled=$false;books=63;voters=60;target=1.0}
+        recovery_hold=$true;trading_enabled=$false;books=63;voters=60;target=[decimal]0.55}
     $sha=Save-Fixture "$service\shared\$key.verified.json" $verified
     $null=Save-Fixture "$service\shared\2026-12-31.sha256" (('8'*64)+[char]10)
     $null=Save-Fixture "$service\shared\aegis-archive.role" ('aegis-archive/1 shared'+[char]10)
@@ -111,7 +130,9 @@ try {
             size=[IO.FileInfo]::new("$service\shared\$leaf").Length}
     }
     $result=$verified+@{next='2027-01-04';deadline=[datetimeoffset]::Parse('2027-01-04T21:45:00Z').ToUnixTimeMilliseconds()}
-    $result.target=1
+    # Exercise the same fractional JSON in both the host and worker paths.
+    Expect-Custody (((Get-Content -LiteralPath "$service\shared\$key.verified.json" -Raw |
+        ConvertFrom-Json).target) -is [decimal])
     function Save-Selected {
         $seal=Save-Fixture "$service\current.json" @{result=$result;previous=$previous;objects=$objects;source='independent'}
         [IO.File]::Copy("$service\current.json","$service\$key.selection.json",$true)

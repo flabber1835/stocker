@@ -19,6 +19,14 @@ updated pin. Check the eight separately installed market reader files,
 rollback material and original settings with the existing runtime verifier.
 Never use the reader's pre-upgrade selection as proof of today's close.
 
+Both Windows checks must accept the JSON numbers that Windows PowerShell
+5.1 decodes as Int32, Decimal or Double for the stock target. Require
+both values to be in the inclusive range zero to one and to agree.
+Compare decimal fractions without first rounding them to binary floating
+point. Allow the same whole number to arrive as 1.0 or 1. Reject strings,
+booleans, nulls and arrays. Preserve all file, digest and replay checks.
+This compares the recorded decision only. It introduces no trading tolerance.
+
 Check the independent December 31 selection for January 4 and link it to
 the December 30 seed, verification object, previous checkpoint and exact
 independent publication. Keep the original close receipt. A scheduled
