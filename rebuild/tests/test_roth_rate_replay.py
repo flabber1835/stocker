@@ -1,0 +1,216 @@
+"""Disposable frames and actual journal comparison. No host, collector or provider."""
+
+from copy import deepcopy
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+import shutil
+from types import SimpleNamespace as NS
+
+import pytest
+
+from aegis_backup import archive, archive_days, archive_store as store, capture, envelope
+from aegis_capture import replay as probe
+from stocker_batch import aegis_amendments, aegis_journal as log, aegis_max as am, rc1_actions
+from stocker_batch.postgres import canonical_json
+from test_aegis_roth_guest import guest_home
+from test_roth_advance import _frame
+
+
+DAY = date(2026, 12, 31)
+PRIOR = date(2026, 12, 30)
+REPORT = "R540|1|0.832|XXX|2027-01-04|CHANGED|NO|NO"
+
+
+def _actions(amount):
+    item = dict(id="synthetic", symbol="ESLT", ex_date="2026-12-21", payable_date="2027-01-04",
+                rate=Decimal(amount))
+    return NS(groups={"cash_dividends": [item]})
+
+
+def _state(day, count=63):
+    lot = NS(book=NS(holdings=()), model_dump=lambda **k: dict(synthetic=True))
+    return dict(session=str(day), context=dict(session=str(day)), assets={},
+                books={str(i): lot for i in range(count)})
+
+
+def _append(root, row, context, parent, case):
+    # Keep the real dual-controller journal, including comparison of all book
+    # state, close, ballot and decision. Stub only the synthetic model inputs.
+    work = root / "replay"
+    work.mkdir(mode=0o700)
+    for name in ("history", "context"):
+        (work / name).mkdir(mode=0o700)
+    prior = log.Verified(_state(PRIOR), NS(next_open=DAY), parent)
+    helpers = [am.Helper(DAY - timedelta(days=i+1), 61) for i in range(60)]
+    reading = am.Reading(DAY, date(2027, 1, 4), 60, 0, False, False, False, .55, .55, 100., 0.)
+    controller = NS(helpers=helpers, advance=lambda _: reading)
+    obs = NS(receipt=NS(session=DAY, version="rc1-daily-1"), receipt_sha256=row[1], digest=row[2],
+             actions=_actions("0.832"))
+    return log.append(work, prior, controller, obs, _actions("1"), context, lambda *a: (None, None))
+
+
+@pytest.fixture
+def trial(guest_home, monkeypatch, tmp_path):
+    """Use actual private store, previous manifest, selection and restored journal proof."""
+    g = guest_home
+    root = g.shared.parent
+    log.write(root / "HOLD", archive.HOLD)
+    frame = _frame(root / "day", DAY)
+    digest = envelope.frame_digest(frame)
+    original = aegis_amendments.screen
+    case = NS(args=(g.shared, g.pins, frame, root, digest), report=REPORT, fault=None, stages=[], advances=[],
+              original=original, scratch=[])
+    monkeypatch.setattr(capture, "BIN", tmp_path)
+    monkeypatch.setattr(archive, "_reserve", lambda *a: None)
+    monkeypatch.setattr(archive_days, "_check", lambda *a: None)
+    monkeypatch.setattr(probe.advance.aegis_context, "_clock", lambda: datetime(2027, 1, 6, 22, tzinfo=UTC))
+    monkeypatch.setattr(log, "market_context", lambda *a: NS(rate_asof=PRIOR, rise_bp=0))
+    monkeypatch.setattr(log.books, "validate", lambda *a: None)
+
+    def prior(shared, pins, files, work, pin):
+        assert (shared, pins, files, pin) == (g.shared, g.pins, frame, digest)
+        assert aegis_amendments.screen is original
+        case.stages.append("strict")
+        shutil.copytree(g.original, work / "held")
+        case.scratch.append(work)
+        return case.report
+
+    def rate(state, observation, previous, terms, *, unheld):
+        assert case.stages[-1] in ("build", "restore")
+        case.stages.append("dual")
+        cross = NS(assets={})
+        def fingerprint(source):
+            return rc1_actions.fingerprint("cash_dividends", source.groups["cash_dividends"][0])
+        audit = dict(rule="unowned-rate", symbol="ESLT", ex_date="2026-12-21",
+                     prior=fingerprint(previous), current=fingerprint(observation.actions))
+        if case.fault == "wrong-review":
+            audit["prior"] = audit["current"]
+        if case.fault == "mutate":
+            observation.actions.groups["cash_dividends"][0]["rate"] = Decimal("0.8320")
+        if case.fault == "private":
+            raise RuntimeError("private details")
+        reference = deepcopy(cross)
+        if case.fault == "diverged":
+            reference.assets["unrelated"] = 1
+        return cross, None if case.fault == "no-reference" else reference, [audit]
+
+    def books(*args):
+        case.advances.append(case.stages[-1])
+        state = _state(DAY, 62 if case.fault == "missing-book" else 63)
+        if case.fault == "baseline" and len(case.advances) == 2:
+            state["second_path_only"] = True
+        close = am.Close(session=DAY, op=50000., nav=50000., gap=1., safe=1., dam=0., green=1.,
+                         stops=0, spy=.01, vol=0., l20=.01, l40=.01, spy_index=1., rates=False, helpers={})
+        return state, close
+
+    def build(work, selected, old, row, context, tools):
+        case.stages.append("build")
+        assert tools == tmp_path and selected != g.shared and work == case.scratch[0]
+        assert not any(selected.glob("*.verified.json"))
+        tip = _append(work, row, context, old["lineage"], case)
+        receipt = deepcopy(old)
+        receipt.update(close=str(DAY), lineage=tip.lineage)
+        receipt["strategy"]["history"][str(DAY)] = tip.lineage
+        day_pin = store.put(selected, frame, day=DAY)
+        receipt["market"]["days"].append(dict(session=str(DAY), sha256=day_pin))
+        if case.fault == "rewrite":
+            receipt["strategy"]["history"][str(PRIOR)] = "f"*64
+        if case.fault == "different-epoch":
+            # Keep both journal entries identical. Only the prefix check can
+            # catch a replacement seed that produced the same terminal state.
+            assert receipt["epoch"] != day_pin
+            receipt["epoch"] = day_pin
+        manifest = work / "manifest"
+        manifest.mkdir(mode=0o700)
+        log.write(manifest / "shared.json", canonical_json(receipt))
+        return tip, store.put(selected, manifest)
+
+    def restore(detached, selected, key, lineage, tools, size, destination):
+        assert detached not in case.scratch and selected == destination and tools == tmp_path
+        assert store.size(selected, key) == size
+        case.scratch.append(detached)
+        case.stages.append("restore")
+        manifest = probe.commit.manifest(detached, selected, key, lineage)
+        store.open_into(selected, manifest["market"]["days"][-1]["sha256"], detached / "day")
+        row, context = archive_days._read(detached / "day", DAY)
+        tip = _append(detached, row, context, manifest["strategy"]["history"][str(PRIOR)], case)
+        if case.fault == "changed-state":
+            tip.state["later"] = True
+        if case.fault == "changed-frame":
+            (frame / "context.json").write_bytes(b"untrusted")
+        if case.fault == "changed-source":
+            log.write(g.shared / "extra", b"untrusted")
+        return tip
+
+    monkeypatch.setattr(probe, "review", prior)
+    monkeypatch.setattr(probe, "rate_screen", rate)
+    monkeypatch.setattr(log.books, "advance", books)
+    monkeypatch.setattr(probe.advance, "_candidate", build)
+    monkeypatch.setattr(archive, "_rebuild", restore)
+    return case
+
+
+def _run(trial):
+    result = probe.rehearse(*trial.args)
+    assert aegis_amendments.screen is trial.original
+    assert all(not path.exists() for path in trial.scratch)
+    return result
+
+
+def test_private_rehearsal_checks_both_dual_paths_and_discards_artifacts(trial, capsys):
+    shared, _, frame, _, digest = trial.args
+    prior = {p.name: p.read_bytes() for p in shared.iterdir()}
+    assert _run(trial) == "R544.OK.63.60"
+    assert trial.stages == ["strict", "build", "dual", "restore", "dual"]
+    assert trial.advances == ["dual"] * 4
+    assert prior == {p.name: p.read_bytes() for p in shared.iterdir()} and envelope.frame_digest(frame) == digest
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("changed", ["1.0", "0.823", "USD", "2027-01-05", "EQUAL", "UNKNOWN", "YES"])
+def test_exact_original_facts_must_be_reproduced_before_the_override(trial, changed):
+    field = ["1.0", "0.823", "USD", "2027-01-05", "EQUAL", "UNKNOWN", "YES"].index(changed) + 1
+    tokens = REPORT.split("|")
+    tokens[field] = changed
+    trial.report = "|".join(tokens)
+    assert _run(trial) == "C544.21" and trial.stages == ["strict"]
+
+
+@pytest.mark.parametrize("fault,stage", [
+    ("wrong-review", 24), ("no-reference", 24), ("private", 24), ("mutate", 24), ("baseline", 24),
+    ("diverged", 24),
+    ("missing-book", 25), ("rewrite", 27), ("changed-state", 27), ("changed-source", 28), ("changed-frame", 28),
+    ("different-epoch", 27),
+])
+def test_any_disagreement_is_held_and_silent(trial, capsys, fault, stage):
+    trial.fault = fault
+    assert _run(trial) == f"C544.{stage}"
+    assert capsys.readouterr() == ("", "")
+
+
+def test_journal_must_have_only_the_new_review(trial, monkeypatch):
+    monkeypatch.setattr(log, "_renames", lambda *a: [dict(rule="unexpected")])
+    assert _run(trial) == "C544.25"
+
+
+def test_prior_path_and_original_screen_survive_missing_rehearsal(monkeypatch):
+    def original(*args, **kwargs):
+        return "normal"
+    monkeypatch.setattr(aegis_amendments, "screen", original)
+    with pytest.raises(ValueError):
+        with probe._paired():
+            assert aegis_amendments.screen({}, NS(receipt=NS(session=PRIOR)), None, {}) == "normal"
+    assert aegis_amendments.screen is original
+
+
+def test_duplicate_rehearsal_stops_before_second_comparison(trial):
+    state = _state(PRIOR)
+    obs = NS(receipt=NS(session=DAY), actions=_actions("0.832"))
+    trial.stages.append("build")
+    with probe._paired() as witnessed:
+        aegis_amendments.screen(state, obs, _actions("1"), {})
+        with pytest.raises(ValueError):
+            aegis_amendments.screen(state, obs, _actions("1"), {})
+        assert len(witnessed) == 1
+    assert trial.stages == ["build", "dual"]
+    assert aegis_amendments.screen is trial.original

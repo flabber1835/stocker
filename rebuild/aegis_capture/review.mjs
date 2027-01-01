@@ -4,7 +4,9 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { verify } from "./vault.mjs"
 
-const installed = fileURLToPath(import.meta.url) === "C:\\ProgramData\\AegisMaxRoth540\\review.mjs"
+const file = fileURLToPath(import.meta.url)
+const rehearsal = file === "C:\\ProgramData\\AegisMaxRoth544\\review.mjs"
+const installed = rehearsal || file === "C:\\ProgramData\\AegisMaxRoth540\\review.mjs"
 const base = new URL(installed ? "../AegisMaxRoth55/" : "../aegis_roth/", import.meta.url)
 const local = "C:\\Users\\AegisSvc\\AppData\\Local"
 const report = "Q533.CONFLICT.OK|ESLT:cash_dividends:2026-12-21:changed:rate"
@@ -24,12 +26,57 @@ function raw(dir, name, limit) {
   return data
 }
 
+const helpers = ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advance.py"]
+
+function sources(pkg, hash) {
+  const code = new Map()
+  const pins = {}
+  for (const name of helpers) {
+    const dir = !installed && name === "advance.py" ? base : new URL(".", import.meta.url)
+    const data = raw(fileURLToPath(dir), name, 1 << 20)
+    const pin = hash(data)
+    check(typeof pkg.files[name] === "string" && pkg.files[name].toLowerCase() === pin)
+    code.set(name, data)
+    pins[name] = pin
+  }
+  return { code, pins }
+}
+
+function loader(pins) {
+  check(Object.keys(pins).length === helpers.length &&
+    helpers.every(name => typeof pins[name] === "string" && /^[a-f0-9]{64}$/.test(pins[name])))
+  return `
+def load_replay(root, pipe):
+    from hashlib import sha256
+    expected = ${JSON.stringify(Object.fromEntries(helpers.map(name => [name, pins[name]])))}
+    trusted = root / "reviewed"
+    trusted.mkdir(mode=0o700)
+    modules = receive(pipe, trusted / "aegis_capture", expected.__contains__, [5 << 20])
+    check({item.name for item in modules.iterdir()} == set(expected))
+    for name, digest in expected.items():
+        path = modules / name
+        check(0 < path.stat().st_size <= 1 << 20 and sha256(path.read_bytes()).hexdigest() == digest)
+    engine = trusted / "aegis_roth"
+    engine.mkdir(mode=0o700)
+    (modules / "advance.py").rename(engine / "advance.py")
+    for folder in (modules, engine):
+        check(folder.name not in sys.modules)
+        (folder / "__init__.py").touch(mode=0o600, exist_ok=False)
+    sys.path.insert(0, str(trusted))
+    from aegis_capture.replay import rehearse
+    from aegis_roth import advance
+    check(Path(advance.__file__) == engine / "advance.py" and
+          Path(sys.modules[rehearse.__module__].__file__) == modules / "replay.py")
+    return rehearse
+`
+}
+
 // Keep the guest's network namespace, restricted Linux account and offline
 // audit hook. Replace only its operation inside the disposable scratch tree.
-export function offline(command) {
+export function offline(command, pins = null) {
   const args = command("restore")
   check(args.includes("--net") && args.at(-3) === "-c" && args.at(-1) === "restore")
-  const code = ["difference.py", "rate.py"].map(name =>
+  const code = pins ? loader(pins) : ["difference.py", "rate.py"].map(name =>
     readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n")).join("\n")
   args[args.length - 2] = "__name__='aegis_rate'\n" + args.at(-2) + "\n" + code + `
 def run(root, action, pipe, output):
@@ -38,12 +85,17 @@ def run(root, action, pipe, output):
     header = json.loads(exact(pipe, int.from_bytes(exact(pipe, 2))), object_pairs_hook=unique_keys)
     check(header.keys() == {"pins", "digest"} and header["pins"].keys() == {"shared_sha256","lineage","close"})
     check(header["pins"]["close"] == "2026-12-30" and re.fullmatch(r"[a-f0-9]{64}", header["digest"]))
+    ${pins ? "rehearse = load_replay(root, pipe)" : ""}
     budget = [2 << 30]
     shared = receive(pipe, root / "shared", OBJECT.fullmatch, budget)
     budget[0] = min(budget[0], LIMIT)
     frame = receive(pipe, root / "day", DAY.__contains__, budget)
     check({p.name for p in frame.iterdir()} == DAY and not pipe.read(1))
-    try:
+    ${pins ? `try:
+        terms = rehearse(shared, header["pins"], frame, root, header["digest"])
+        check(terms == "R544.OK.63.60" or re.fullmatch(r"C544[.]2[0-9]", terms))
+    except Exception:
+        terms = "C544.20"` : `try:
         terms = review(shared, header["pins"], frame, root, header["digest"])
     except Exception as failure:
         # No exception text or locals leave the offline guest.
@@ -54,7 +106,7 @@ def run(root, action, pipe, output):
         while trace is not None:
             stage = stages.get(trace.tb_frame.f_code, stage)
             trace = trace.tb_next
-        terms = "C540." + str(stage)
+        terms = "C540." + str(stage)`}
     output.write(terms.encode("ascii"))
 
 try:
@@ -84,11 +136,12 @@ function terms(response) {
   return fields.join("|")
 }
 
-export async function compare({ root, folder, directory, output, pkg, clock, transfer, before }) {
+export async function compare({ root, folder, directory, output, pkg, clock, transfer, before, replay = false }) {
   let stage = 10
   try {
     const { command, hash, encode, decode, limit } = await import(new URL("pipe.mjs", base))
     const { json, load, pins, readObjects } = await import(new URL("store.mjs", base))
+    check(typeof replay === "boolean" && (!installed || replay === rehearsal))
     const start = clock()
     check(Number.isSafeInteger(start) && typeof before === "string" && String(pkg.latest) === before &&
       Number.isSafeInteger(pkg.latest) && start < pkg.latest && /^[a-f0-9]{32}$/.test(pkg.run) &&
@@ -126,8 +179,9 @@ export async function compare({ root, folder, directory, output, pkg, clock, tra
     check(result === report && receipt.equals(bytes(expected)))
     stage = 13
     const shared = readObjects(join(root, "shared"), row)
-    const frame = encode({ pins: source, digest }, shared, decode(wire, "collect").files)
-    const args = offline(command)
+    const modules = replay ? sources(pkg, hash) : null
+    const frame = encode({ pins: source, digest }, ...(replay ? [modules.code] : []), shared, decode(wire, "collect").files)
+    const args = offline(command, modules?.pins)
     check(selection().selected === selected && receipt.equals(evidence()))
     const launch = clock()
     check(Number.isSafeInteger(launch) && start <= launch && launch < pkg.latest)
@@ -139,18 +193,25 @@ export async function compare({ root, folder, directory, output, pkg, clock, tra
     const end = clock()
     check(Number.isSafeInteger(end) && end >= launch && end - start < 1200000)
     stage = 16
+    if (replay) {
+      check(Buffer.isBuffer(response) && response.length <= 16)
+      const code = response.toString("latin1")
+      check(code === "R544.OK.63.60" || /^C544\.2[0-9]$/.test(code))
+      return code
+    }
     return terms(response)
-  } catch { return "C540." + stage }
+  } catch { return (replay ? "C544." : "C540.") + stage }
 }
 
 if (import.meta.main) {
-  let code = "C540.10"
+  let code = rehearsal ? "C544.10" : "C540.10"
   if (installed && process.argv.length === 2) {
     try {
       const { budget, execute } = await import(new URL("pipe.mjs", base))
       budget(1050000)
       code = await compare({ root: join(local, "AegisMaxRoth55"), folder: fileURLToPath(base),
-        directory: join(local, "AegisMaxRoth533"), output: join(local, "AegisMaxRoth540"),
+        directory: join(local, "AegisMaxRoth533"), output: join(local, rehearsal ? "AegisMaxRoth544" : "AegisMaxRoth540"),
+        replay: rehearsal,
         pkg: JSON.parse(raw(fileURLToPath(new URL(".", import.meta.url)), "release.json", 32768)),
         transfer: execute, clock: Date.now, before: process.env.AEGIS_RATE_BEFORE })
     } catch {}
