@@ -22,6 +22,7 @@ import test_roth_rate_rollover as market
 
 MATCH = b"R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000"
 EXPECTED = MATCH.decode("ascii")
+HELD = "R554|HELD|FYFO11DDDDM|FYWY11DDDDM|001100000000"
 KEY, SID = str(UUID(int=25)), "S24"
 FAMILY = "spin_offs"
 
@@ -75,7 +76,7 @@ def install_spin(trial, patch):
         result, close = advance(before, controller, cross, context)
         result.update(assets=cross.assets, identities=cross.identities, announcements=cross.announcements)
         for portfolio in result["books"].values():
-            portfolio.book.entries = portfolio.book.claims = ()
+            portfolio.book.entries = portfolio.book.claims = portfolio.book.pending = ()
         return result, close
 
     def build(root, row, context, parent, _case):
@@ -98,6 +99,15 @@ def install_spin(trial, patch):
     patch.setattr(replay, "rate_screen", rate_rule.rate_screen)
     patch.setattr(replay, "review", fresh)
     patch.setattr(wire, "_append", build)
+    return case
+
+
+def install_duplicate(trial, monkeypatch, *, old_cusip="Y2573F102"):
+    state, obs, previous = case = install_spin(trial, monkeypatch)
+    old = _row(new_symbol="FLEX", new_cusip=old_cusip)
+    previous.groups[FAMILY] = [old]
+    state["announcements"][KEY] = [_watch(old)]
+    obs.actions.groups[FAMILY] = [_row(new_symbol="AXMVV")]
     return case
 
 
@@ -387,3 +397,129 @@ def test_plain_cash_and_spin_evidence_cannot_cross(trial, monkeypatch, capsys):
     assert json.loads(proof)["reviews"] == log.digest(log.encode(trial.audits[0]))
     assert reviewed.CLOSES == () and aegis_amendments.screen is trial.original
     assert capsys.readouterr() == ("", "")
+
+
+def _listing(obs, symbol="AXMVV", *, status="excluded", composite=None):
+    uid = UUID(int=564)
+    asset = market.figi.Identity(asset_id=uid, ticker=symbol, exchange="NASDAQ")
+    decision = market.figi.Decision(status=status, composite=composite)
+    obs.catalog.entries[uid] = market.figi_cache.Entry(asset, DAY, decision, PRIOR)
+
+
+def test_duplicate_is_private_and_reproved_on_each_independent_build(trial, monkeypatch, capsys):
+    _, obs, previous = case = install_duplicate(trial, monkeypatch)
+    _listing(obs)
+    before = deepcopy(case)
+    for wrong in (EXPECTED, HELD.encode(), HELD + "\n", HELD.replace("FO", "FY"), "R564|DUPLICATE|63|60"):
+        assert replay.duplicate_witness(*trial.args, expected=wrong) == b"C564.30"
+    _refused(trial, HELD, capsys, 20)
+    assert trial.stages == []
+    assert replay.spin_review(*trial.args) == HELD.encode()
+    checked, prove = [], spin.duplicate
+
+    def observe(*args):
+        checked.append(trial.stages[-1])
+        return prove(*args)
+
+    monkeypatch.setattr(spin, "duplicate", observe)
+    proof = replay.duplicate_witness(*trial.args, expected=HELD)
+    assert proof.isascii() and len(proof) <= 1024 and proof == canonical_json(json.loads(proof))
+    assert json.loads(proof)["result"] == "R564|DUPLICATE|63|60"
+    assert checked == ["build", "build", "restore"] and case == before
+    assert trial.stages == ["strict", "build"] * 3 + ["restore"]
+    assert trial.advances == ["build", "build", "restore", "restore"]
+    old, new = (cap.groups[FAMILY][0] for cap in (previous, obs.actions))
+    assert trial.audits == [[replay._expected(previous, obs.actions), dict(
+        rule="spin-identity", symbol="FLEX", ex_date="2027-01-04",
+        prior=_watch(old)["fingerprint"], current=_watch(new)["fingerprint"])]] * 2
+    assert all(not path.exists() for path in trial.scratch)
+    assert reviewed.CLOSES == () and aegis_amendments.screen is trial.original
+    assert capsys.readouterr() == ("", "")
+
+
+def test_unrelated_identifier_has_identical_prior_refusal_but_no_conditional_run(trial, monkeypatch, capsys):
+    install_duplicate(trial, monkeypatch, old_cusip="594918104")
+    assert replay.spin_review(*trial.args) == HELD.encode()
+    assert replay.duplicate_witness(*trial.args, expected=HELD) == b"R564|OTHER"
+    assert trial.stages == ["strict", "build"] * 2 and not trial.advances and not trial.audits
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("fault,stage", [
+    ("ordinary", 31), ("parent", 31), ("ticker", 31), ("extra", 31), ("rates", 31), ("invalid", 31),
+    ("alias", 32), ("flexv", 34), ("eligible", 34), ("directory", 35), ("overlap", 36), ("asset", 37),
+    ("pending", 38), ("rights", 38), ("entries", 31), ("claims", 31), ("holdings", 31), ("watch", 31),
+    ("repeated", 39),
+])
+def test_duplicate_cannot_excuse_other_changes_or_exposure(trial, monkeypatch, fault, stage):
+    state, obs, previous = (install_spin if fault == "ordinary" else install_duplicate)(trial, monkeypatch)
+    old, new = (cap.groups[FAMILY][0] for cap in (previous, obs.actions))
+    if fault == "parent":
+        old["source_cusip"] = new["source_cusip"] = "594918104"
+    elif fault == "ticker":
+        new["new_symbol"] = "AXM"
+    elif fault == "extra":
+        old["extra"] = new["extra"] = "private"
+    elif fault == "rates":
+        old["source_rate"] = new["source_rate"] = 1
+    elif fault == "invalid":
+        old["new_cusip"] = "Y2573F103"
+    elif fault == "alias":
+        _listing(obs, composite=state["assets"][KEY]["figi"][0])
+    elif fault == "flexv":
+        _listing(obs, "FLEXV")
+    elif fault == "eligible":
+        _listing(obs, status="eligible")
+    elif fault == "directory":
+        monkeypatch.setitem(NATIVE, "cusips", {str(UUID(int=564)): "05460J100"})
+    elif fault == "overlap":
+        for cap in previous, obs.actions:
+            cap.groups[FAMILY].append(_row(id=str(UUID(int=565))))
+    elif fault == "asset":
+        state["assets"][KEY]["cusip"] = "594918104"
+    elif fault == "rights":
+        state["receivables"] = {"claim": dict(sid="other", ticker="AXMVV", cusip="05460J100",
+                                               family="cash_dividends", effective="2026-12-22")}
+    elif fault in ("pending", "entries", "claims", "holdings"):
+        key = list(state["books"])[-1]
+        item = state["books"][key]
+        book = item.book.model_copy(update={fault: (NS(security_id="S1"), NS(security_id=SID))})
+        state["books"][key] = item.model_copy(update={"book": book})
+    state["announcements"][KEY] = [] if fault == "watch" else [_watch(old)]
+    if fault == "repeated":
+        state["announcements"][KEY] *= 2
+    assert replay.duplicate_witness(*trial.args, expected=HELD) == f"C564.{stage}".encode("ascii")
+    assert trial.stages == ["strict", "build"] and not trial.advances and not trial.audits
+
+
+@pytest.mark.parametrize("fault,stage", [
+    ("baseline", b"44"), ("missing-book", b"45"), ("changed-state", b"47"),
+    ("different-epoch", b"47"), ("changed-source", b"48"), ("changed-frame", b"48"),
+])
+def test_duplicate_refuses_changed_evidence_and_removes_scratch(trial, monkeypatch, capsys, fault, stage):
+    install_duplicate(trial, monkeypatch)
+    trial.fault = fault
+    assert replay.duplicate_witness(*trial.args, expected=HELD) == b"C564." + stage
+    assert all(not path.exists() for path in trial.scratch)
+    assert aegis_amendments.screen is trial.original and capsys.readouterr() == ("", "")
+
+
+def test_duplicate_retains_when_issued_notice_and_holds_regular_way_ticker(monkeypatch):
+    case = _case(monkeypatch, before=_row(new_symbol="FLEX", new_cusip="Y2573F102"),
+                 after=_row(new_symbol="AXMVV"))
+    state, obs, previous = case
+    with pytest.raises(PlanningRefused) as refused:
+        replay._comparison(*case, NATIVE, market._absence, [])
+    proof = spin.duplicate(refused.value, replay._comparison)
+    actual, reference, _ = proof.compare(replay._comparison, *case, NATIVE, market._absence, [])
+    assert actual == reference and actual.announcements == {KEY: [_watch(_row(new_symbol="AXMVV"))]}
+    checkpoint = dict(state, session=str(DAY), assets=actual.assets, identities=actual.identities,
+                      prices={r["sid"]: r["raw"] for r in actual.assets.values()}, announcements=actual.announcements)
+    proof.check_tip(checkpoint)
+    with pytest.raises(ValueError):
+        spin.reconstruct(state, obs, previous, NATIVE, unheld=market._absence, match=EXPECTED)
+    current = market._obs(market.MON)
+    current.actions.groups[FAMILY] = [_row(new_symbol="AXM")]
+    with pytest.raises(PlanningRefused) as changed:
+        aegis_amendments.screen(checkpoint, current, obs.actions, NATIVE)
+    assert changed.value.reason == "TESTUDO_ANNOUNCEMENT_CONFLICT"

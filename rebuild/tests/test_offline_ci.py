@@ -52,6 +52,10 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_aegis_roth_runtime::test_packaged_rule_loads_without_checkout",
     "tests.test_roth_reviewed_restore::test_reviewed_close_detached_restore_and_january_projection",
     "tests.test_roth_spin_restore::test_spin_detached_watch_ex_date_and_next_restart",
+    "tests.test_roth_spin_restore::test_duplicate_parent_rebuilds_and_restores_native_watch_privately",
+    "tests.test_roth_spin::test_duplicate_is_private_and_reproved_on_each_independent_build",
+    "tests.test_roth_spin::test_unrelated_identifier_has_identical_prior_refusal_but_no_conditional_run",
+    "tests.test_roth_spin::test_duplicate_cannot_excuse_other_changes_or_exposure[rights-38]",
     "tests.test_roth_spin::test_matching_spin_requires_two_cold_builds_and_existing_paths_stay_held",
     "tests.test_roth_spin::test_ex_date_uses_new_terms_once_and_old_or_missing_terms_still_block",
     "tests.test_roth_spin::test_identity_or_exposure_disagreement_stops_comparison[entry]",
@@ -168,7 +172,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 99
+    assert len(offline_ci.REQUIRED) == 103
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED

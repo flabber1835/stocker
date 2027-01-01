@@ -22,7 +22,8 @@ sys.addaudithook(portable._offline)
 def exercise(run, actual):
     """Use the trial's simulated market and independent store through the real guest pipe."""
     receive = run.__globals__["receive"]
-    spin = actual in ("spin", "spin-witness", "spin-mismatch")
+    duplicate = actual in ("duplicate", "duplicate_other")
+    spin = duplicate or actual in ("spin", "spin-witness", "spin-mismatch")
     with TemporaryDirectory() as temp, pytest.MonkeyPatch.context() as patch:
         root = Path(temp)
         cases = []
@@ -44,6 +45,9 @@ def exercise(run, actual):
                 if actual == "notices":
                     from test_roth_announcements import install_notice
                     install_notice(trial, patch)
+                elif duplicate:
+                    from test_roth_spin import install_duplicate
+                    install_duplicate(trial, patch, old_cusip="Y2573F102" if actual == "duplicate" else "594918104")
                 elif spin:
                     from test_roth_spin import install_spin
                     install_spin(trial, patch)
@@ -63,7 +67,7 @@ def exercise(run, actual):
             assert "aegis_capture" not in sys.modules and not (root / "shared").exists()
             raise SystemExit(3) from None
         case, = cases
-        if actual == "spin-mismatch":
+        if actual in ("spin-mismatch", "duplicate_other"):
             assert case.stages == ["strict", "build"] and not case.audits
             assert all(not path.exists() for path in case.scratch)
             return

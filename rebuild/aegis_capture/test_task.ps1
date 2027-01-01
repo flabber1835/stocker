@@ -1,15 +1,16 @@
 #requires -Version 5.1
 # No Windows scheduler, credentials, service, filesystem state or outbound calls.
-param([switch]$Rate,[switch]$Replay,[switch]$Notices,[switch]$Spin)
+param([switch]$Rate,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\..\aegis_backup\smb.ps1"
 . "$PSScriptRoot\..\aegis_backup\rehearsal_task.ps1"
 . "$PSScriptRoot\task.ps1"
+if ($Duplicate) { $Spin=$true }
 if ($Spin) { $Notices=$true }
 if ($Notices) { $Replay=$true }
 if ($Replay) { $Rate=$true }
-if ($Rate) { . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay -Notices:$Notices -Spin:$Spin }
+if ($Rate) { . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate }
 
 function Expect-Capture([bool]$Condition) {
     if (!$Condition) { throw "Capture assertion failed at line $($MyInvocation.ScriptLineNumber)" }
@@ -34,6 +35,10 @@ if ($Rate) {
             if ($Spin) {
                 $expectedName='Aegis 5.54 Roth Spin Review'
                 $expectedRelease='554'
+                if ($Duplicate) {
+                    $expectedName='Aegis 5.64 Roth Duplicate Review'
+                    $expectedRelease='564'
+                }
             }
         }
     }
@@ -179,6 +184,7 @@ function Test-CaptureTask($Fault) {
         if ($Fault -eq 'old548') { return @{Name='Aegis 5.48 Roth Paired Replay'} }
         if ($Fault -eq 'old553') { return @{Name='Aegis 5.53 Roth Announcement Review'} }
         if ($Fault -eq 'old554') { return @{Name='Aegis 5.54 Roth Spin Review'} }
+        if ($Fault -eq 'old564') { return @{Name='Aegis 5.64 Roth Duplicate Review'} }
         [pscustomobject]@{Name='Aegis 5.29 Roth Directory'}
         if ($tracker.item) { return $tracker.item }
     }
@@ -215,7 +221,7 @@ function Test-CaptureTask($Fault) {
     }
     $cred=[pscustomobject]@{UserName="$env:COMPUTERNAME\AegisSvc";Password='synthetic'}
     $cred | Add-Member ScriptMethod GetNetworkCredential { return $this }
-    if ($Fault -in 'old','old533','old540','old544','old546','old548','old553','old554','collision','principal','password','pin','writer') {
+    if ($Fault -in 'old','old533','old540','old544','old546','old548','old553','old554','old564','collision','principal','password','pin','writer') {
         if ($Fault -eq 'principal') { $cred.UserName='other' }
         if ($Fault -eq 'password') { $cred.Password='' }
         if ($Fault -eq 'pin') { $check.pin+='x' }
@@ -264,5 +270,6 @@ foreach ($fault533 in '','collision','old','principal','password','pin','writer'
 if ($Rate) { Test-CaptureTask 'old533'; Test-CaptureTask 'old544'; Test-CaptureTask 'old546' }
 if ($Notices) { Test-CaptureTask 'old548' }
 if ($Spin) { Test-CaptureTask 'old553' } elseif ($Rate) { Test-CaptureTask 'old554' }
+if ($Duplicate) { Test-CaptureTask 'old554' } elseif ($Rate) { Test-CaptureTask 'old564' }
 if ($Replay) { Test-CaptureTask 'old540' } elseif ($Rate) { Test-CaptureTask 'old548' }
 Write-Output "Held $expectedRelease task synthetic guards passed."

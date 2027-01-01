@@ -1,6 +1,7 @@
 """Carry the proved notice through fresh, private SQL restores. No approved close."""
 
 from datetime import timedelta
+import json
 from uuid import UUID
 
 import pytest
@@ -11,8 +12,10 @@ from aegis_ira import projection
 from aegis_roth import advance
 from deploy import aegis_cold_journal as cold
 from stocker_batch import aegis_journal as log, aegis_reviewed, rc1_actions
+from stocker_batch.postgres import canonical_json
 import test_roth_reviewed_restore as recovery
 from test_roth_reviewed_restore import DEC, MON, PRIOR, TUE, sample
+from test_roth_spin import HELD, KEY
 from test_aegis_actions import spinoff
 
 
@@ -22,7 +25,7 @@ def _terms(symbol):
                    ex_date=str(MON), process_date=str(MON), payable_date=str(MON))
 
 
-def _inputs(root, monkeypatch):
+def _inputs(root, monkeypatch, *, duplicate=False):
     assets, capture = sample._assets, recovery._capture
 
     def unowned():
@@ -37,7 +40,12 @@ def _inputs(root, monkeypatch):
         # Keep the unrelated helper's cash claim but no special-flag revision.
         current = capture(day, [dict(row, special=False) if row["symbol"] == "T1" else row for row in rows])
         if day >= PRIOR:
-            current.groups["spin_offs"] = [_terms("AXMVV" if day == PRIOR else "AXM")]
+            row = _terms("AXMVV" if day == PRIOR else "AXM")
+            if duplicate and day == PRIOR:
+                row = dict(_terms("FLEX"), new_cusip="Y2573F102")
+            elif duplicate and day == DEC:
+                row = _terms("AXMVV")
+            current.groups["spin_offs"] = [row]
             rc1_actions._validate(current.groups, current.start, current.end, set(), frozen=True)
         return current
 
@@ -53,6 +61,42 @@ def _inputs(root, monkeypatch):
     previous = advance.advance(shared, pins, frames[PRIOR], PRIOR)
     pins = {k: previous[k] for k in pins}
     return home, recovery._copy(shared, pins, home / "shared"), pins, frames
+
+
+def test_duplicate_parent_rebuilds_and_restores_native_watch_privately(tmp_path, monkeypatch):
+    if not (recovery.TOOLS / "initdb").exists():
+        pytest.skip("PostgreSQL 16 tools unavailable")
+    tmp_path.chmod(0o700)
+    home, shared, pins, frames = _inputs(tmp_path, monkeypatch, duplicate=True)
+    original = {p.name: log.digest(p.read_bytes()) for p in shared.iterdir()}
+    digest = envelope.frame_digest(frames[DEC])
+    args = shared, pins, frames[DEC], home, digest
+    assert replay.spin_review(*args) == HELD.encode()
+    audit, builds = replay._audit, []
+
+    def observe(root, tip, *rest):
+        watch, = tip.state["announcements"][KEY]
+        assert watch["fingerprint"] == rc1_actions.fingerprint("spin_offs", _terms("AXMVV"))
+        entry = log.read(root / f"replay/history/{DEC}.json")
+        builds.append((root, entry, envelope.frame_digest(root / "manifest") if builds else None))
+        return audit(root, tip, *rest)
+
+    monkeypatch.setattr(replay, "_audit", observe)
+    evidence = replay.duplicate_witness(*args, expected=HELD)
+    (first, entry, _), (second, restored, key) = builds
+    assert first != second and not first.exists() and not second.exists() and entry == restored
+    reviews = json.loads(entry)["action_reviews"]
+    assert [(row["rule"], row["symbol"]) for row in reviews] == [
+        ("unowned-rate", "ESLT"), ("spin-identity", "FLEX")]
+    source = json.loads(log.read(frames[DEC] / "day.json"))
+    assert evidence == canonical_json(dict(
+        format="aegis-held-review/1", close=str(DEC), result="R564|DUPLICATE|63|60", books=63, voters=60,
+        held=True, admitted=False, trading=False, prior_shared=pins["shared_sha256"], previous=pins["lineage"],
+        receipt=source["receipt_sha256"], observation=source["digest"], frame=digest,
+        supplement=log.digest(log.read(frames[DEC] / "context.json")), reviews=log.digest(log.encode(reviews)),
+        lineage=log.digest(entry), shared_sha256=key))
+    assert original == {p.name: log.digest(p.read_bytes()) for p in shared.iterdir()}
+    assert envelope.frame_digest(frames[DEC]) == digest and aegis_reviewed.CLOSES == ()
 
 
 def test_spin_detached_watch_ex_date_and_next_restart(tmp_path, monkeypatch):
