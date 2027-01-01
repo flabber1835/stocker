@@ -477,6 +477,32 @@ def test_rotation_waits_for_confirmation_permission_and_posting(disposable_datab
         replay(conn, disposable_databases, move_sale if condition == "allowed" else None)
 
 
+@pytest.mark.parametrize("lookup", [False, True], ids=["submit", "after_partial"])
+@pytest.mark.parametrize("field", ["expired_at", "canceled_at", "failed_at", "replaced_at", "currency"])
+def test_conflicting_final_cannot_release_sibling(db, disposable_databases, field, lookup):
+    change = {field: "EUR" if field == "currency" else NOW.isoformat()}
+    if lookup:
+        peer = Fixture(status="partially_filled")
+        assert step(db, peer) == "partial"
+        peer.first.update(status="filled", filled_qty="54.99", **change)
+    else:
+        peer = Fixture(failure=lambda order: order.update(change))
+    assert step(db, peer) == "conflict"
+    assert ex.halted(db, BINDING) == "invalid_order"
+    first, second = ex.lookup(db, BINDING, PLAN)
+    assert ex.status(db, BINDING, first) == ("partial" if lookup else "unknown")
+    assert ex.status(db, BINDING, second) == "ready"
+    assert peer.calls == ["GET", "POST"] + (["GET"] if lookup else [])
+    replay(db, disposable_databases)
+
+    # An independently consistent lookup can account for the fill, never clear the incident.
+    del peer.first[field]
+    assert step(db, peer) == "filled"
+    assert step(db, peer, 1) == "held"
+    assert ex.halted(db, BINDING) == "invalid_order"
+    assert peer.calls.count("POST") == 1
+
+
 def test_partial_then_final_never_repeats_original_post(db, disposable_databases):
     peer = Fixture(status="partially_filled")
     assert step(db, peer) == "partial"
