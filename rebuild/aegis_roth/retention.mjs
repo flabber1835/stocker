@@ -84,10 +84,10 @@ function custody(root, attempt) {
   directory(path)
   flushDirectory(root)
   const saved = new Map()
+  let failed = false
 
-  function read(name) {
+  function read(name, { length, sha256 } = saved.get(name)) {
     const file = join(path, name)
-    const { length, sha256 } = saved.get(name)
     const stat = lstatSync(file)
     check(stat.isFile() && stat.nlink === 1 && stat.size === length && realpathSync.native(file) === resolve(file))
     const bytes = readFileSync(file)
@@ -95,6 +95,7 @@ function custody(root, attempt) {
     return bytes
   }
   function save(name, bytes, sha256 = hash(bytes)) {
+    check(!failed || name === "failure.json")
     directory(path)
     const fd = openSync(join(path, name), "wx", 0o600)
     try {
@@ -102,18 +103,30 @@ function custody(root, attempt) {
       fsyncSync(fd)
     } finally { closeSync(fd) }
     flushDirectory(path)
-    saved.set(name, { length: bytes.length, sha256 })
-    check(read(name).equals(bytes))
+    const entry = { length: bytes.length, sha256 }
+    check(read(name, entry).equals(bytes))
+    saved.set(name, entry)
   }
   function verify(files) {
+    check(!failed)
     directory(path)
     check(json(readdirSync(path).sort()).equals(json([...saved.keys()].sort())))
     for (const name of saved.keys()) {
       const bytes = read(name)
-      if (files && name !== "native.json" && name !== "supplement.json") check(bytes.equals(files.get(name)))
+      if (files && ["day.json", "context.json", "observation.gz"].includes(name)) check(bytes.equals(files.get(name)))
     }
   }
-  return { save, verify }
+  function fail() {
+    // A failed stdin or child can race the stdout reader. Freeze its prefix.
+    failed = true
+    directory(path)
+    const attempt_sha256 = hash(read("attempt.json"))
+    const reason = saved.has("supplement.json") ? "after_supplement" :
+      saved.has("native.json") ? "before_supplement" : "before_native"
+    save("failure.json", json({ version: 1, attempt, attempt_sha256, reason,
+      held: true, admitted: false, trading: false }))
+  }
+  return { save, verify, fail }
 }
 
 // Reproduce aegis_backup.envelope._write_frame over the three sorted evidence files.
@@ -133,6 +146,7 @@ async function checkpoints(input, store, binding) {
   const { digest, receipt_sha256, session } = native.header
   const day = json({ digest, receipt_sha256, session })
   const seal = json({ ...binding, ...native.header, day_sha256: hash(day) })
+  store.verify()
   store.save("observation.gz", native.bytes, native.header.sha256)
   store.save("day.json", day)
   store.save("native.json", seal)
@@ -149,23 +163,35 @@ async function checkpoints(input, store, binding) {
   return frame
 }
 
-export async function retain(source, { root, selected, session, predecessor }, decode, maxBuffer) {
+export async function retain(run, { root, selected, session, predecessor }, decode, maxBuffer) {
   const { close, shared_sha256, lineage } = selected
   check(Object.keys(selected).sort().join(" ") === "close lineage shared_sha256" &&
     date(close) && pin(shared_sha256) && pin(lineage) && date(session) && session > close &&
     (predecessor === null || pin(predecessor)) &&
     Number.isSafeInteger(maxBuffer) && maxBuffer > 0 && maxBuffer <= 384 << 20)
-  const input = reader(source)
   const attempt = randomUUID()
   const store = custody(root, attempt)
-  const frame = await checkpoints(input, store, { version: 1, attempt, selected: { close, shared_sha256, lineage },
-    predecessor, held: true, admitted: false, trading: false, session })
-
-  const bytes = await input.rest(maxBuffer)
-  const { result, files } = decode(bytes, "collect")
-  check(bytes.subarray(4, 4 + bytes.readUInt32BE()).equals(json(result)) &&
-    result.captured === session && result.digest === frame &&
-    (predecessor === null ? !Object.hasOwn(result, "predecessor") : result.predecessor === predecessor))
-  store.verify(files)
-  return bytes
+  const binding = { version: 1, attempt, selected: { close, shared_sha256, lineage },
+    predecessor, held: true, admitted: false, trading: false, session }
+  const start = json({ ...binding, created: new Date().toISOString(), state: "acquisition_unconfirmed" })
+  store.save("attempt.json", start)
+  try {
+    store.verify()
+    let frame
+    const bytes = await run(async source => {
+      const input = reader(source)
+      frame = await checkpoints(input, store, { ...binding, attempt_sha256: hash(start) })
+      return input.rest(maxBuffer)
+    })
+    // The clean child exit and verified input must both precede final readback.
+    const { result, files } = decode(bytes, "collect")
+    check(bytes.subarray(4, 4 + bytes.readUInt32BE()).equals(json(result)) &&
+      result.captured === session && result.digest === frame &&
+      (predecessor === null ? !Object.hasOwn(result, "predecessor") : result.predecessor === predecessor))
+    store.verify(files)
+    return bytes
+  } catch (error) {
+    try { store.fail() } catch { /* Preserve the original failure even if custody was lost. */ }
+    throw error
+  }
 }

@@ -56,7 +56,7 @@ function frameDigest(files) {
   return stream.update(index).update(size).digest("hex")
 }
 
-function verify(bytes, decode) {
+export function verify(bytes, decode) {
   check(Buffer.isBuffer(bytes) && bytes.length <= 384 << 20)
   const { result, files } = decode(bytes, "collect")
   const { digest, captured, report } = result

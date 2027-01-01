@@ -24,7 +24,7 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
 
 function head(key) {
   return `<!doctype html>
-<html lang="en" data-corona="58" data-reels="523"><head><meta charset="utf-8">
+<html lang="en" data-corona="58" data-reels="539"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#020309">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -155,8 +155,15 @@ function mount(data, artTools, wire) {
     if (!paint) return
     if (now - previous >= 32) {
       previous = now
-      paint(now / 1000)
-      holdings.paint(now / 1000)
+      try {
+        paint(now / 1000)
+      } catch {
+        // A lost canvas must not stop the countdown, status or next poll.
+        paint = null
+        within(".cp-sky").hidden = true
+        return
+      }
+      if (data.model) holdings.paint(now / 1000)
     }
     if (!motion.matches) frame = requestAnimationFrame(draw)
   }
@@ -175,9 +182,10 @@ function mount(data, artTools, wire) {
     within(".rx-warn").hidden = !data.pending
     within(".rx-session").textContent = data.result ? "The reels show the Roth session result in USD." :
       "Account performance is unavailable."
-    screen.dataset.state = data.overdue ? "stale" : "suspended"
+    // A fresh response confirming an overdue close is a known suspension.
+    // Only the separate unavailable screen is gray.
+    screen.dataset.state = "suspended"
     screen.dataset.model = data.model ? "ready" : "missing"
-    within(".cp-screen .rx-signal").setAttribute("aria-label", data.overdue ? "Status stale" : "Automatic trading suspended")
     within(".rx-phase").textContent = data.bell === null ? "Market clock unavailable" :
       data.open ? "Casino closes in" : "Casino opens in"
     within(".rx-note").textContent = data.overdue ? "Market data overdue" : "Model holdings unavailable"
@@ -189,7 +197,7 @@ function mount(data, artTools, wire) {
       hide()
       return false
     }
-    data = next
+    data = next.overdue || !next.model ? { ...next, model: null, result: null, sessionDate: null } : next
     since = start
     if (start !== initial) updateSummary()
     const key = JSON.stringify(data.model)
@@ -198,15 +206,16 @@ function mount(data, artTools, wire) {
       if (data.model) {
         holdings ??= createHoldings(screen)
         holdings.update(data.model.slots)
-        paint = createCorona(canvas, data.model.days, lightSampler(data.model.days))
       } else {
-        paint = null
-        if (holdings) {
-          holdings.update([])
-          within(".cp-title").textContent = "Core holdings"
-        }
+        holdings?.update([])
+        within(".cp-title").textContent = "Trading suspended"
       }
-      canvas.hidden = !data.model
+      // On iOS a canvas may be unavailable after memory pressure.
+      try {
+        paint = data.model ? createCorona(canvas, data.model.days, lightSampler(data.model.days)) :
+          createCorona(canvas, null)
+      } catch { paint = null }
+      canvas.hidden = !paint
       within(".cp-grid").hidden = !data.model
       within(".rx-note").hidden = Boolean(data.model)
       portrait = key
@@ -296,14 +305,14 @@ export function renderFace(input) {
   const data = JSON.stringify(state).replaceAll("<", "\\u003c")
   const note = overdue ? "Market data overdue" : "Model holdings unavailable"
   return head(key) + `<main hidden>
-<section class="cp-screen" data-state="${overdue ? "stale" : "suspended"}" data-model="${model ? "ready" : "missing"}">
-<div class="rx-signal" role="img" aria-label="${overdue ? "Status stale" : "Automatic trading suspended"}"></div>
+<section class="cp-screen" data-state="suspended" data-model="${model ? "ready" : "missing"}">
+<div class="rx-signal" role="img" aria-label="Automatic trading suspended"></div>
 <div class="rx-clock"><span class="rx-phase">${bell ? (bell.open ? "Casino closes in" : "Casino opens in") : "Market clock unavailable"}</span>
 <time role="timer" aria-live="off" class="rx-remaining"></time></div>
 <canvas class="cp-sky" width="540" height="1170" aria-hidden="true"></canvas>
 ${door}
 <section class="cp-core" aria-label="Model holdings">
-<h2 class="cp-title" aria-live="polite">Core holdings</h2>
+<h2 class="cp-title" aria-live="polite">${model ? "Core holdings" : "Trading suspended"}</h2>
 <div class="cp-grid"${model ? "" : " hidden"}></div>
 <p class="rx-note"${model ? " hidden" : ""}>${model ? "" : note}</p>
 </section></section>

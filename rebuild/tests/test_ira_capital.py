@@ -113,7 +113,7 @@ def test_initial_cap_and_reservations_are_pinned_independently():
 
 def following(first, evidence, cash):
     day = closing_calendar(first.opening).next_session(first.opening).date()
-    stamp = wire.NOW + (day - first.opening)
+    stamp = wire.NOW + (day - wire.NOW.date())
     lines = tuple(line.model_copy(update=dict(start=wire.POSITIONS[line.asset, line.symbol], buy=D(0),
                                               raw_close=D(105))) for line in first.lines)
     funds = dict(cash=cash, power=cash, settled=cash)

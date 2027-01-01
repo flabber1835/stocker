@@ -75,6 +75,11 @@ def _deliveries(db, binding, image, halted):
             _require(last[1] == "buy" and event.evidence.sales)
             required.add((plan.opening, "rotation"))
         stage, commands, receipts, issued = ex._opening(db, binding, plan)
+        if event.quiet is not None:
+            _require(binding.compound and last and last[0] == plan.close and stage == "idle"
+                     and not commands and not receipts and issued == event.issued)
+            journal._verify_quiet(event, stages[last[0]][0])
+            required.add((plan.opening, stage))
         last = plan.opening, stage
         stages[plan.opening] = plan, stage, commands, receipts, issued
         group = [c for c in commands if c.request in event.requests]
@@ -186,7 +191,7 @@ def restore(db, binding, data, digest):
         """).fetchone())
         if image.history:
             source = canonical_json(image.history.model_dump(mode="json"))
-            replay._restore_locked(ledger, binding.account, image.history, source, digest)
+            replay._restore_locked(ledger, binding.account, image.history, source, digest, compound=binding.compound)
         else:
             ledger.execute("INSERT INTO roth_execution.fence VALUES (%s,%s)", (binding.account, digest))
         for row in image.delivery:

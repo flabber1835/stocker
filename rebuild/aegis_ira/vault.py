@@ -44,6 +44,8 @@ def _events(image, market):
     events = image.history.history
     stages = [event for event in events if isinstance(event, Stage)]
     require(stages and stages[-1].plan.close == market.close and stages[-1].plan.lineage == market.lineage)
+    if stages[-1].quiet is not None:
+        require(stages[-1].quiet.shared == market.shared_sha256)
     return events
 
 
@@ -90,6 +92,10 @@ def seal(db, binding, market: Market, *, previous: tuple[Anchor, bytes] | None =
         anchor, data = previous
         old, _ = _open(binding, anchor, data)
         _continues(image, old)
+        additions = events[len(old.history.history):]
+        for event in additions:
+            if isinstance(event, Stage) and event.quiet is not None:
+                require(len(additions) == 1 and event.quiet.anchor == anchor.digest)
         if digest == anchor.tip.journal:
             require(market == anchor.tip.market)
             return previous

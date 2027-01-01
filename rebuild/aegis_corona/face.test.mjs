@@ -404,9 +404,10 @@ test("model requires a fresh held current generation and complete, narrow eviden
   }
 })
 
-function refreshFixture() {
-  const payload = presentation({ ...input, portrait: { days, slots }, expires: now + 140000 })
-  const page = renderFace({ ...input, portrait: { days, slots }, expires: now + 140000 })
+function refreshFixture(overdue = false, fault = "") {
+  const current = { ...input, portrait: { days, slots }, expires: now + 140000, overdue }
+  const payload = presentation(current)
+  const page = renderFace(current)
   const callbacks = {}, timeouts = [], nodes = new Map()
   const element = () => ({
     dataset: {}, addEventListener() {}, setAttribute() {}, removeAttribute() {}, append() {},
@@ -419,11 +420,23 @@ function refreshFixture() {
   const register = (name, fn) => { callbacks[name] = fn }
   const document = { hidden: false, querySelector: query, createElement: element, addEventListener: register }
   const state = { elapsed: 0, updates: 0, pauses: 0, syncs: 0, calls: 0, resets: 0, payload }
+  query(".cp-sky").getContext = () => fault === "null" ? null : {}
+  state.rings = []
+  state.frames = []
   const api = () => { state.resets++; query(".rx-door").dataset.view = "door" }
   api.sync = () => { state.syncs++ }
   api.suspend = () => { state.pauses++ }
   const art = {
-    lightSampler() {}, createCorona() { return () => {} },
+    lightSampler(history) { assert.ok(history.length) },
+    createCorona(canvas, rows) {
+      assert.equal(canvas, query(".cp-sky"))
+      if (!canvas.getContext() || fault === "init") throw Error("Unavailable canvas")
+      state.rings.push(rows?.length ?? "decorative")
+      return time => {
+        if (fault === "draw") throw Error("Lost canvas")
+        state.frames.push(time)
+      }
+    },
     createHoldings() { return { paint() {}, update(rows) { state.updates++; state.tiles = rows.length } } }
   }
   const script = page.match(/<script nonce="test">([\s\S]*)<\/script>/)[1]
@@ -463,8 +476,48 @@ test("periodic snapshots preserve the door, rolling or settled view, holdings an
   state.payload = { ...state.payload, model: null, overdue: true }
   await poll()
   assert.equal(query(".cp-grid").hidden, true)
-  assert.equal(query(".cp-screen").dataset.state, "stale")
+  assert.equal(query(".cp-screen").dataset.state, "suspended")
+  assert.equal(query(".cp-sky").hidden, false)
+  assert.equal(query(".cp-title").textContent, "Trading suspended")
+  assert.equal(state.tiles, 0)
+  assert.deepEqual(state.rings, [16, "decorative"])
   assert.equal(state.updates, 2)
+})
+
+test("a known overdue close keeps a decorative corona and red hold until recovery", async () => {
+  const { state, poll, query } = refreshFixture(true)
+  assert.deepEqual(state.frames, [0])
+  assert.equal(query(".cp-sky").hidden, false)
+  assert.equal(query(".rx-note").hidden, false)
+  assert.equal(query(".cp-grid").hidden, true)
+  assert.equal(state.updates, 0)
+  // A contradictory refresh must never initialize a market portrait.
+  state.payload = { ...state.payload, model: { days, slots } }
+  await poll()
+  assert.equal(query(".rx-note").textContent, "Market data overdue")
+  assert.equal(query(".cp-screen").dataset.state, "suspended")
+  assert.deepEqual(state.rings, ["decorative"])
+  state.payload = { ...state.payload, overdue: false }
+  await poll()
+  assert.deepEqual(state.rings, ["decorative", 16])
+  assert.equal(query(".cp-grid").hidden, false)
+  assert.equal(query(".rx-note").hidden, true)
+  state.offline = true
+  await poll()
+  assert.equal(query("main").hidden, true)
+  assert.equal(query("#unavailable").hidden, false)
+})
+
+test("lost canvas cannot hide the hold or stop status refresh", async () => {
+  for (const fault of ["null", "init", "draw"]) {
+    const { query, poll, state } = refreshFixture(true, fault)
+    assert.equal(query("main").hidden, false)
+    assert.equal(query(".cp-sky").hidden, true)
+    await poll()
+    assert.equal(state.calls, 1)
+    assert.equal(query(".rx-note").textContent, "Market data overdue")
+    assert.equal(query(".cp-screen").dataset.state, "suspended")
+  }
 })
 
 test("casino countdown follows both bells on initial render and visible refresh", async () => {
@@ -473,7 +526,7 @@ test("casino countdown follows both bells on initial render and visible refresh"
     const label = open ? "Casino closes in" : "Casino opens in"
     const html = renderFace({ ...input, bell: { ...input.bell, open } })
     assert.ok(html.includes('<span class="rx-phase">' + label + '</span>'))
-    assert.ok(html.includes('data-reels="523"'))
+    assert.ok(html.includes('data-reels="539"'))
     state.payload = { ...state.payload, open }
     await poll()
     assert.equal(query(".rx-phase").textContent, label)
@@ -583,6 +636,9 @@ test("status alone cannot provide a result, and an expired view hides everything
   assert.equal(querySelector("#unavailable").hidden, false)
   assert.equal(renderFace({ ...input, expires: now }), renderMissing("test"))
   const overdue = renderFace({ ...input, portrait: { days, slots }, overdue: true })
-  assert.match(overdue, /data-state="stale" data-model="missing"/)
+  assert.match(overdue, /data-state="suspended" data-model="missing"/)
+  assert.match(overdue, /data-state="suspended"\] \{--rx-signal:#ff414e\}/)
+  assert.match(overdue, /aria-label="Automatic trading suspended"/)
+  assert.match(overdue, />Trading suspended<\/h2>/)
   assert.doesNotMatch(overdue, /"scores"/)
 })

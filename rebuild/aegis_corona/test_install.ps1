@@ -93,6 +93,179 @@ function Test-CoronaIdentity {
 }
 Test-CoronaIdentity
 
+function Test-CoronaHeldHealth {
+    $ctx=$ctx.Clone()
+    $ctx.overdue=$true
+    $ctx.sid=$sid58
+    $ctx.build='a'*40
+    $ctx.proof='b'*64
+    $ctx.engineProof=@{sid=$sid58;image='image';build='engine';shared_sha256='c'*64}
+    $ctx.folder='synthetic'
+    $ctx.root=$program58
+    $ctx.others=@{Observe='Observe';Backup='Backup';Market='Market';Drill='Drill'}
+    $full539=$full523.Replace('523','539')
+    $html58=$full539
+    $trace=@{legacy=0;held=0;fault=''}
+    function Invoke-RothSetup($StepName,$Build,$Expected) {
+        Expect-Corona ($StepName -ceq 'Verify' -and $Build -ceq $ctx.build -and $Expected -ceq $ctx.proof)
+        $trace.legacy++
+    }
+    function Get-RothSupportJob($Folder,$Role,$Sid,$BuildId,$Enabled) {
+        Expect-Corona ($Sid -ceq $sid58 -and $BuildId -ceq $ctx.build -and $Enabled -eq ($Role -cne 'Drill'))
+        if ($Role -ceq 'Observe') { return $observer }
+        return @{Xml=$Role}
+    }
+    $observer=@{Xml='Observe';State=3;LastTaskResult=55125;LastRunTime=[datetime]::Now.AddSeconds(-10)}
+    Confirm-CoronaPage $ctx $true
+    Confirm-CoronaHost $ctx $true
+    Expect-Corona ($trace.legacy -eq 1 -and !$ctx.heldSample)
+    $row=$row.Clone()
+    $ctx.boot=$row.boot=$row.observed-60000
+    $row.close='2020-01-02'
+    $row.due='2020-01-03'
+    $monitor=@{version=1;boot=$row.boot;observed=$row.observed;nonce=$row.nonce;close=$row.close;blocked=$true}
+    $engine=@{boot=[datetimeoffset]::FromUnixTimeMilliseconds($row.boot).UtcDateTime.Ticks;guid='guid';close=$row.close}
+    function Read-RothRetirementRecord($Path) {
+        if ($Path -ceq "$private58\monitor.json") {
+            if ($trace.fault -ceq 'racing' -and $trace.reads -le 2) {
+                $other=$monitor.Clone()
+                $other.nonce='b'*32
+                return $other
+            }
+            return $monitor
+        }
+        Expect-Corona ($Path -ceq "$private58\status.json")
+        $sample=$row.Clone()
+        if ($trace.fault -ceq 'racing') {
+            $trace.reads++
+            if ($trace.reads -le 2) { $sample.nonce='b'*32 }
+        }
+        return $sample
+    }
+    function Get-RothSupportZone { return 'Pacific Standard Time' }
+    function Assert-AegisRegular {}
+    function Get-FileHash { return @{Hash=$ctx.proof} }
+    function Get-LocalUser { return 'test user' }
+    function Assert-AegisServiceUser {}
+    function Assert-AegisRothEngine { $trace.held++ }
+    function Read-AegisRothServiceRecord { return $engine }
+    function Confirm-RothSupportBytes {
+        if ($trace.fault -ceq 'bytes') { throw 'Changed support' }
+        return @{guid='guid';image='image';engine='engine';seed=@{shared_sha256='c'*64}}
+    }
+    function Get-Acl($LiteralPath) {
+        $acl=[Security.AccessControl.DirectorySecurity]::new()
+        $service=[Security.Principal.SecurityIdentifier]::new($sid58)
+        $acl.SetOwner($service)
+        $acl.SetAccessRuleProtection($true,$false)
+        $target=$LiteralPath -ceq "$private58\monitor.json"
+        if ($trace.fault -ceq 'acl' -and $target) {
+            $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-18'))
+        }
+        if (!$target -or $trace.fault -cne 'missing') {
+            $rights=if ($target -and $trace.fault -ceq 'weak') { 'ReadAttributes' } else { 'FullControl' }
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($service,$rights,'Allow'))
+        }
+        if ($target -and $trace.fault -ceq 'deny') {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($service,'Read','Deny'))
+        }
+        return $acl
+    }
+    function Assert-AegisProbeAcl {}
+    function Get-CoronaJob {
+        $display=[pscustomobject]@{State=4}
+        $display | Add-Member ScriptMethod GetInstances { return @{Count=1} }
+        return $display
+    }
+    $heldView='{"version":515,"model":null,"result":null,"sessionDate":null,"ttl":55000,"overdue":true,"pending":true,'+
+        '"lines":[["Engine","Running"],["Checked","now"],["Market data","Overdue"],["Verified close","2020-01-02"],'+
+        '["Required close","2020-01-03"],["Source","Initial snapshot"],["Model","Unavailable"],["NAS verified","now"],'+
+        '["Reader","Waiting"],["Last account check","now"],["Issuer file","unknown"],["Near ranking cutoff",0],'+
+        '["Unresolved issuers",0],["Issuer conflicts",0],["Archive capacity used","1%"],["Monitor","Review required"],'+
+        '["Strategy books",60],["Voters",60]]}'
+    $viewTest=$heldView
+    $held539=$full539+'<section class="cp-screen" data-state="suspended" data-model="missing">'+
+        '<div class="cp-grid" hidden></div><p class="rx-note">Market data overdue</p></section>'+
+        '<div><dt>Monitor</dt><dd>Review required</dd></div>)('+$heldView+', art, wire)'
+    foreach ($previous in $true,$false) {
+        $ctx.previous=$previous
+        $good=if ($previous) { $held539.Replace('539','523').Replace('suspended','stale') } else { $held539 }
+        $html58=$good
+        Confirm-CoronaPage $ctx $true
+        Confirm-CoronaHost $ctx $true
+        foreach ($bad in $good.Replace('Caesar''s Palace','Aegis Max'),$good.Replace('missing','ready'),
+                    $good.Replace('data-state=','data-other='),$good.Replace(' hidden',''),$good.Replace('2020-01-02','2020-01-01'),
+                    $good.Replace('<dt>Monitor</dt>',''),$good.Replace('<dd>Review required</dd>','<dd>OK</dd>'),
+                    $good.Replace('["Monitor","Review required"]','["Monitor","OK"]'),
+                    $good.Replace('"model":null','"model":{}'),$good.Replace('"overdue":true','"overdue":false'),
+                    $good.Replace('"result":null','"result":{}'),$good.Replace('Market data overdue','')) {
+            $html58=$bad
+            Reject-Corona { Confirm-CoronaPage $ctx $true }
+        }
+        $html58=$good
+        $manifestTest=$manifest519
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+        $manifestTest=$manifest523
+    }
+    Expect-Corona ($trace.legacy -eq 1 -and $trace.held -eq 2)
+    foreach ($viewTest in $refresh,$heldView.Replace('"model":null','"model":{}'),
+            $heldView.Replace('"result":null','"result":{}'),$heldView.Replace('"sessionDate":null','"sessionDate":"2020-01-02"'),
+            $heldView.Replace('"Review required"','"OK"'),$heldView.Replace('"Monitor"','"Other"'),
+            $heldView.Replace('"Review required"','["Review required"]'),$heldView.Replace('"Checked","now"','"Checked","later"'),
+            $heldView.Replace('"Issuer file"','"Monitor"'),$heldView.Replace('55000','55001'),
+            $heldView.Replace('2020-01-03','2020-01-04'),$heldView.Replace('55000','0')) {
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+    }
+    $viewTest=$heldView.Replace('55000','54990')
+    Confirm-CoronaPage $ctx $true
+    foreach ($sample in $row,$monitor) {
+        foreach ($key in 'version','boot','observed','nonce','close') {
+            $saved=$sample[$key]
+            $sample[$key]=@($saved,'extra')
+            Reject-Corona { Confirm-CoronaPage $ctx $true }
+            if ($saved -isnot [string]) {
+                $sample[$key]=[string]$saved
+                Reject-Corona { Confirm-CoronaPage $ctx $true }
+            }
+            $sample[$key]=$saved
+        }
+    }
+    foreach ($key in 'nonce','boot','blocked','close','observed') {
+        $saved=$monitor[$key]
+        $monitor[$key]=if ($key -ceq 'blocked') { $false } else { 'bad' }
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+        $monitor[$key]=$saved
+    }
+    foreach ($key in 'due','bound','held','trading','observed') {
+        $saved=$row[$key]
+        $row[$key]=if ($key -ceq 'due') { $row.close } elseif ($key -ceq 'observed') { $saved-150001 } else { !$saved }
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+        $row[$key]=$saved
+    }
+    foreach ($fault in 'acl','missing','deny','weak') {
+        $trace.fault=$fault
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+    }
+    $trace.fault='racing'
+    $trace.reads=0
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $trace.fault='bytes'
+    Confirm-CoronaPage $ctx $true
+    Reject-Corona { Confirm-CoronaHost $ctx $true }
+    $trace.fault=''
+    foreach ($code in 0,1,55386) {
+        $observer.LastTaskResult=$code
+        Reject-Corona { Confirm-CoronaHost $ctx $true }
+    }
+    $observer.LastTaskResult=55125
+    $observer.LastRunTime=[datetime]::Now.AddSeconds(-155)
+    Reject-Corona { Confirm-CoronaHost $ctx $true }
+    $observer.LastRunTime=[datetime]::Now.AddSeconds(-10)
+    Confirm-CoronaHost $ctx $true
+    $row.nonce=$monitor.nonce='d'*32
+    Reject-Corona { Confirm-CoronaHost $ctx $true }
+}
+
 function Test-CoronaHealth {
     $ctx=@{boot=$boot58;origin='https://test.ts.net:8444';previous=$true}
     $html58='<html data-corona="58">'
@@ -202,6 +375,7 @@ function Test-CoronaHealth {
     }
     $manifestTest=$manifest523
     Confirm-CoronaPage $ctx $true
+    Test-CoronaHeldHealth
     $body+=' '
     Reject-Corona { Confirm-CoronaPage $ctx $true }
 }
@@ -267,6 +441,32 @@ function Test-CoronaSources($Ctx) {
         }
     }
     Confirm-CoronaHost $Ctx $false
+}
+
+function Test-CoronaSupportPins {
+    $paths=[ordered]@{}
+    $pins=[ordered]@{}
+    $null=New-Item -ItemType Directory -Path "$base58\rebuild\aegis_watch"
+    foreach ($leaf in 'worker.ps1','display.mjs','service.mjs','store.mjs','pipe.mjs',
+            'guest.py','advance.py','collect.py','provider.py','network.mjs') {
+        $dir=if ($leaf -ceq 'network.mjs') { 'aegis_watch' } else { 'aegis_roth' }
+        $relative="rebuild/$dir/$leaf"
+        $paths[$leaf]=[IO.Path]::GetFullPath((Join-Path $base58 $relative))
+        [IO.File]::WriteAllText($paths[$leaf],"new-$leaf")
+        $pins[$relative]=(Get-FileHash -LiteralPath $paths[$leaf]).Hash
+    }
+    $manifest=$pins | ConvertTo-Json | ConvertFrom-Json
+    function Get-RothSupportFiles { return $paths }
+    Assert-CoronaSupportPins $base58 $manifest
+    $paths['retention.mjs']="$base58\extra"
+    Reject-Corona { Assert-CoronaSupportPins $base58 $manifest }
+    $paths.Remove('retention.mjs')
+    $network=$paths['network.mjs']
+    $paths['network.mjs']=$paths['service.mjs']
+    Reject-Corona { Assert-CoronaSupportPins $base58 $manifest }
+    $paths['network.mjs']=$network
+    [IO.File]::AppendAllText($network,'changed')
+    Reject-Corona { Assert-CoronaSupportPins $base58 $manifest }
 }
 
 function Test-CoronaWelcome {
@@ -351,6 +551,7 @@ try {
     foreach ($dir in $root58,"$base58\original","$base58\rebuild\aegis_corona","$base58\rebuild\aegis_roth") {
         $null=New-Item -ItemType Directory -Path $dir
     }
+    Test-CoronaSupportPins
     $files58=[ordered]@{}
     foreach ($name in Get-CoronaAssets) { $files58["rebuild/aegis_corona/$name"]=$name }
     foreach ($name in 'display.mjs','worker.ps1') {
@@ -411,6 +612,7 @@ try {
     }
     function Wait-CoronaHealthy($C,$New) {
         Expect-Corona ($state58.running -and $state58.new -and $New)
+        if ($state58.fault -ceq 'both') { throw 'Both versions failed' }
         if ($state58.fault -ceq 'health' -and !$C.previous) { throw 'Reject new version' }
     }
     $ctx58.previous=$true
@@ -660,7 +862,8 @@ try {
         [IO.File]::AppendAllText($assetPath,'-523')
         $pins523.$relative=(Get-FileHash -LiteralPath $assetPath).Hash
     }
-    $pkg523=Get-CoronaPayload $base58 $pins523 ('e'*40) -Pricing
+    $prior523='5b87343a4140cf7bc4ba6017d6c7e222ab1556f5'
+    $pkg523=Get-CoronaPayload $base58 $pins523 $prior523 -Pricing
     $ctx523.package=$pkg523
     $old523=Get-CoronaPrevious $ctx523 $pins523
     foreach ($leaf in 'face.mjs','serve.mjs','server.mjs','run.ps1','palace-180.png','reels.mjs','welcome-worker.js') {
@@ -703,6 +906,89 @@ try {
     Assert-CoronaVersionFolders $ctx523 $old523
     Assert-CoronaDirectory "$root58\corona-515" $pkg515.assets $sid58
     Assert-CoronaDispatch $ctx523 $pkg519.new
+
+    # 5.39 preserves the 5.23 name, all assets except the three rendering files, and every earlier rollback.
+    $ctx539=$ctx523.Clone()
+    $ctx539.overdue=$true
+    $ctx539.previous=$true
+    $layout539=Get-CoronaLayout $ctx539
+    Expect-Corona ($layout539.prior -ceq $prior523 -and $layout539.save -ceq 'corona-523' -and
+        $layout539.stage -ceq 'corona-539')
+    foreach ($flag in 'pricing','casino','palace') {
+        $bad539=$ctx539.Clone()
+        $bad539[$flag]=$false
+        Reject-Corona { Get-CoronaLayout $bad539 }
+    }
+    $pins539=$pins523|ConvertTo-Json|ConvertFrom-Json
+    foreach ($leaf in Get-CoronaAssets -Pricing) {
+        $relative="previous/$leaf"
+        $oldPath=Join-Path $base58 $relative
+        [IO.File]::WriteAllBytes($oldPath,$pkg523.assets[$leaf])
+        $pins539.$relative=(Get-FileHash -LiteralPath $oldPath).Hash
+    }
+    $changed539='face.mjs','face.css','corona.mjs'
+    foreach ($leaf in $changed539) {
+        $relative="rebuild/aegis_corona/$leaf"
+        $assetPath=Join-Path $base58 $relative
+        [IO.File]::AppendAllText($assetPath,'-539')
+        $pins539.$relative=(Get-FileHash -LiteralPath $assetPath).Hash
+    }
+    $pkg539=Get-CoronaPayload $base58 $pins539 ('e'*40) -Pricing
+    $ctx539.package=$pkg539
+    $old539=Get-CoronaPrevious $ctx539 $pins539
+    Assert-CoronaDirectory "$root58\corona" $old539 $sid58
+    foreach ($leaf in Get-CoronaAssets -Pricing) {
+        $relative="previous/$leaf"
+        $oldPath=Join-Path $base58 $relative
+        if ($leaf -cin $changed539) { [IO.File]::WriteAllBytes($oldPath,$pkg539.assets[$leaf]) }
+        else { [IO.File]::AppendAllText($oldPath,'-changed') }
+        $pins539.$relative=(Get-FileHash -LiteralPath $oldPath).Hash
+        Reject-Corona { Get-CoronaPrevious $ctx539 $pins539 }
+        [IO.File]::WriteAllBytes($oldPath,$old539[$leaf])
+        $pins539.$relative=(Get-FileHash -LiteralPath $oldPath).Hash
+    }
+    Assert-CoronaVersionFolders $ctx539 $old539
+    Publish-CoronaDirectory $root58 corona-539 $pkg539.assets $sid58
+    $stops539=$state58.stops
+    [IO.File]::AppendAllText("$root58\corona-539\face.mjs",'-tamper')
+    Reject-Corona { Switch-CoronaVersion $ctx539 $old539 $true }
+    Expect-Corona ($state58.running -and $state58.stops -eq $stops539)
+    [IO.File]::WriteAllBytes("$root58\corona-539\face.mjs",$pkg539.assets['face.mjs'])
+    $state58.fault='health'
+    Reject-Corona { Invoke-CoronaTransition $ctx539 $old539 Upgrade }
+    Expect-Corona ($state58.running -and $ctx539.previous -and !(Test-Path -LiteralPath $journal))
+    Assert-CoronaDirectory "$root58\corona" $pkg523.assets $sid58
+    $state58.fault='both'
+    $attempts=$state58.starts
+    Reject-Corona { Invoke-CoronaTransition $ctx539 $old539 Upgrade }
+    Expect-Corona (!$state58.running -and $state58.starts -eq ($attempts+2) -and
+        (Read-CoronaRecord $ctx539).action -ceq 'Upgrade')
+    Assert-CoronaDirectory "$root58\corona" $pkg523.assets $sid58
+    Assert-CoronaDirectory "$root58\corona-539" $pkg539.assets $sid58
+    Reject-Corona { Invoke-CoronaTransition $ctx539 $old539 Recover }
+    Expect-Corona (!$state58.running -and (Test-Path -LiteralPath $journal))
+    $state58.fault=''
+    Invoke-CoronaTransition $ctx539 $old539 Recover
+    Expect-Corona ($state58.running -and $ctx539.previous -and !(Test-Path -LiteralPath $journal))
+    Assert-CoronaVersionFolders $ctx539 $old539
+    $ctx539.transition='Upgrade'
+    Set-CoronaPhase $ctx539 prepared
+    Stop-CoronaDisplay $ctx539 $true
+    [IO.Directory]::Move("$root58\corona","$root58\corona-523")
+    [IO.Directory]::Move("$root58\corona-539","$root58\corona")
+    $ctx539.Remove('transition')
+    Reject-Corona { Invoke-CoronaTransition $ctx523 $old523 Recover }
+    Invoke-CoronaTransition $ctx539 $old539 Recover
+    Assert-CoronaDirectory "$root58\corona" $pkg523.assets $sid58
+    Invoke-CoronaTransition $ctx539 $old539 Upgrade
+    Assert-CoronaVersionFolders $ctx539 $old539
+    Assert-CoronaDirectory "$root58\corona" $pkg539.assets $sid58
+    Assert-CoronaDirectory "$root58\corona-519" $pkg519.assets $sid58
+    Assert-CoronaDispatch $ctx539 $pkg523.new
+    Invoke-CoronaTransition $ctx539 $old539 Backout
+    Assert-CoronaVersionFolders $ctx539 $old539
+    Assert-CoronaDirectory "$root58\corona" $pkg523.assets $sid58
+    Assert-CoronaVersionFolders $ctx523 $old523
     Invoke-CoronaTransition $ctx523 $old523 Backout
     Assert-CoronaVersionFolders $ctx523 $old523
     Assert-CoronaDirectory "$root58\corona" $pkg519.assets $sid58

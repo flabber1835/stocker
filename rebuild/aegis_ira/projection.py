@@ -54,6 +54,11 @@ def _assemble(replay, tip, record):
 
 def project(shared: Path, pins: dict) -> dict:
     """Rebuild the selected generation once, retaining its verified tip only in memory."""
+    return _replay(shared, pins, lambda _, close, context, digest: _model(close, digest))
+
+
+def _replay(shared, pins, consume):
+    """Consume the native tip and its verified context before the scratch tree closes."""
     require(pins.keys() == {"close", "lineage", "shared_sha256"})
     day = date.fromisoformat(pins["close"])
     require(str(day) == pins["close"] and day == testudo_host._due(aegis_context._clock()))
@@ -74,8 +79,9 @@ def project(shared: Path, pins: dict) -> dict:
         require(tip.lineage == lineage and tip.reading.session == day)
         folder = root / "day"
         store.open_into(shared, days[day], folder)
-        row, _ = archive_days._read(folder, day)
+        row, context = archive_days._read(folder, day)
         record = testudo_evidence._decode(*row[:3], gzip.decompress(row[3]))
-        result = _model(_assemble(root / "replay", tip, record), digest)
+        replay = root / "replay"
+        result = consume(replay, _assemble(replay, tip, record), context, digest)
     require(day == testudo_host._due(aegis_context._clock()))
     return result

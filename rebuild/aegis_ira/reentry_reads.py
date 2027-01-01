@@ -1,6 +1,6 @@
 """Validate a private, post-cutoff synthetic read pair. Never authorize a dispatch."""
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from stocker_batch.planning import closing_calendar
 from . import acquisition, directory, guard, inventory, pacing, reentry_orders
@@ -42,10 +42,10 @@ def _independent(pair):
         reentry_orders._independent(sweep.rows, seen)
 
 
-def _batch(batch, orders, window, assets, since, start, end):
+def _batch(batch, orders, window, assets, since, start, end, after):
     received = directory._raw(batch, window, start, end)
     account, = (r for r in batch.replies if r.kind == "account")
-    _check(type(orders) is AllOrders and guard._utc(orders.after) and orders.after == batch.since == since
+    _check(type(orders) is AllOrders and guard._utc(orders.after) and orders.after == after and batch.since == since
            and guard._utc(orders.sent) and guard._utc(orders.received)
            and account.received <= orders.sent < orders.received <= received
            and type(orders.status) is str and orders.status == "all"
@@ -98,7 +98,7 @@ def finish(pair: Pair, plan: guard.Plan, observed: datetime, now: datetime, fina
 
 
 def verify(pair: Pair, *, plan: guard.Plan, number: str, bill: guard.Asset,
-           earliest: datetime, now: datetime) -> inventory.Snapshot:
+           earliest: datetime, now: datetime, quiet=False) -> inventory.Snapshot:
     """Verify timing, scope and account facts. The caller independently reconciles orders and fills."""
     try:
         _check(type(pair) is Pair and pair.transfer_planned is False and guard._utc(earliest) and guard._utc(now))
@@ -118,13 +118,20 @@ def verify(pair: Pair, *, plan: guard.Plan, number: str, bill: guard.Asset,
                and cutoff <= earliest <= now <= window.end)
         acquisition._timed(clock)
         _check(clock.kind == "clock" and clock.received <= now)
-        first = _batch(pair.first, pair.first_orders, window, assets, since, max(earliest, window.start), clock.sent)
-        second = _batch(pair.second, pair.second_orders, window, assets, since, first.received, clock.sent)
+        _check(type(quiet) is bool)
+        # Include a canceled or rejected order stamped exactly at the prior bell.
+        after = since - timedelta(seconds=1) if quiet else since
+        first = _batch(pair.first, pair.first_orders, window, assets, since, max(earliest, window.start),
+                       clock.sent, after)
+        second = _batch(pair.second, pair.second_orders, window, assets, since, first.received, clock.sent, after)
         _independent(pair)
         _clock(clock, calendar, plan.opening, first.started, now)
         result = inventory.compare(first, second, account=plan.account, number=number, assets=assets,
                                    now=now, since=since, transfer_planned=False)
         _check(result.commitments == plan.commitments == 0)
+        if quiet:
+            _check(clock.body["is_open"] is True and not pair.first_orders.rows
+                   and not pair.second_orders.rows and not result.activities)
         return result
     except Exception:
         pass

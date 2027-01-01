@@ -4,10 +4,12 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirS
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { command, encode, hash } from "../aegis_roth/pipe.mjs"
+import { command, decode, encode, hash } from "../aegis_roth/pipe.mjs"
 import { pins, seedMarket } from "../aegis_roth/store.mjs"
 import { inspect } from "./capture.mjs"
 import { wire } from "./synthetic.mjs"
+import { compare, offline } from "./review.mjs"
+import { seal } from "./vault.mjs"
 
 const provider = { key: "synthetic", secret: "never-disclose" }
 const bytes = data => Buffer.from(JSON.stringify(data))
@@ -184,4 +186,105 @@ test("only allowlisted guest reports survive, with no retry or private errors", 
     save("published.json", { ...receipt, changed: true })
     return diagnostic
   } }), "C533.99")
+})
+
+const conflict = "Q533.CONFLICT.OK|ESLT:cash_dividends:2026-12-21:changed:rate"
+const finding = "R540|0.50|0.500|USD|2027-01-05|EQUAL|NO|NO"
+
+function retained(t, report = conflict) {
+  const { io, seed, files, save, receipt } = fixture(t)
+  const output = realpathSync.native(mkdtempSync(join(tmpdir(), "terms-test-")))
+  t.after(() => {
+    for (const name of readdirSync(output)) unlinkSync(join(output, name))
+    rmdirSync(output)
+  })
+  const claim = "1".repeat(32), run = "2".repeat(32)
+  const content = wire(report)
+  seal(io.directory, seed, content, claim, decode)
+  const path = name => join(io.directory, name)
+  writeFileSync(path("capture.code"), report)
+  writeFileSync(join(output, "rate.claim"), run)
+  const pkg = { claim, run, receipt: hash(readFileSync(path("review.json"))), latest: cutoff + 86400000 }
+  const options = { ...io, output, pkg, clock: () => cutoff + 6 * 3600000, before: String(pkg.latest) }
+  const { digest } = JSON.parse(readFileSync(path("review.json")))
+  // No provider, packaged credentials, order data or untrusted script in the frame.
+  const expected = encode({ pins: seed, digest }, files, decode(content, "collect").files)
+  return { options, expected, path, save, receipt }
+}
+
+test("a sealed conflict can be inspected after the deadline through the offline guest only", async t => {
+  const { options, expected, path } = retained(t)
+  const initial = hash(readFileSync(path("review.bin")))
+  let calls = 0
+  const result = await compare({ ...options, transfer(args, input, limit, timeout) {
+    calls++
+    assert.deepEqual(args, offline(command))
+    assert.ok(args.includes("--net"))
+    assert.equal(args.at(-1), "restore")
+    assert.ok(args.at(-2).includes("sys.addaudithook(portable._offline)"))
+    assert.ok(args.at(-2).includes("terms = review("))
+    assert.equal(limit, 160)
+    assert.ok(timeout <= 1050000)
+    assert.deepEqual(input, expected)
+    return Buffer.from(finding)
+  } })
+  assert.equal(calls, 1)
+  assert.equal(result, finding)
+  assert.equal(hash(readFileSync(path("review.bin"))), initial)
+  assert.deepEqual(readdirSync(options.output), ["rate.claim"])
+  assert.throws(() => offline(() => command("collect")))
+  assert.throws(() => offline(() => command("restore").filter(arg => arg !== "--net")))
+})
+
+test("require the approved conflict and exact predecessor before starting", async t => {
+  for (const change of ["deadline", "receipt", "claim", "run", "code", "binary", "companion", "pending",
+    "selection", "unrelated", "rehashed"]) {
+    const { options: o, path, save, receipt } = retained(t, change === "unrelated" ? "Q533.CLEAR.OK" : conflict)
+    if (change === "deadline") o.clock = () => o.pkg.latest
+    if (change === "receipt") o.pkg.receipt = "7".repeat(64)
+    if (change === "claim") writeFileSync(path("capture.claim"), "7".repeat(32))
+    if (change === "run") writeFileSync(join(o.output, "rate.claim"), "7".repeat(32))
+    if (change === "code") writeFileSync(path("capture.code"), "Q533.CLEAR.OK")
+    if (change === "binary") writeFileSync(path("review.bin"), wire(conflict, { context: { altered: true } }))
+    if (change === "companion") writeFileSync(path("other"), "x")
+    if (change === "pending") save("other.ahead", {})
+    if (change === "selection") save("published.json", { ...receipt, held: false })
+    if (change === "rehashed") {
+      const rewritten = bytes({ ...JSON.parse(readFileSync(path("review.json"))), admitted: true })
+      writeFileSync(path("review.json"), rewritten)
+      o.pkg.receipt = hash(rewritten)
+    }
+    let calls = 0
+    assert.match(await compare({ ...o, transfer() { calls++; return Buffer.from(finding) } }), /^C540\.1[012]$/, change)
+    assert.equal(calls, 0, change)
+  }
+})
+
+test("do not report an unpinned result or a private worker exception", async t => {
+  for (const change of ["receipt", "selection", "clock", "binary", "error"]) {
+    const { options: o, path, save, receipt } = retained(t)
+    const times = [start, start, start + 1200000]
+    const result = await compare({ ...o, transfer() {
+      if (change === "receipt") writeFileSync(path("review.json"), "{}")
+      if (change === "selection") save("published.json", { ...receipt, altered: true })
+      if (change === "binary") writeFileSync(path("review.bin"), "other")
+      if (change === "error") throw Error(provider.secret)
+      return Buffer.from(finding)
+    }, clock: change === "clock" ? () => times.shift() : o.clock })
+    assert.equal(result, change === "error" ? "C540.14" : "C540.15", change)
+  }
+})
+
+test("comparison preserves scale, rejects unbounded terms, and never compares prices as floats", async t => {
+  const { options } = retained(t)
+  const call = value => compare({ ...options, transfer: () => Buffer.from(value) })
+  const changed = "R540|0.500000000000000001|0.5|XXX|2027-01-05|CHANGED|UNKNOWN|YES"
+  assert.equal(await call(changed), changed)
+  assert.equal(await call("C540.23"), "C540.23")
+  for (const value of [changed.replace("CHANGED", "EQUAL"), finding.replace("EQUAL", "CHANGED"),
+    finding.replace("0.50", "0"), finding.replace("0.50", "1e2"), finding.replace("USD", "EUR"),
+    finding.replace("2027-01-05", "2027-02-29"), finding.replace("NO", "maybe"), finding + "\n",
+    "C540.25", "C540.22\n", finding + "|" + provider.secret, "x".repeat(161)]) {
+    assert.equal(await call(value), "C540.16")
+  }
 })

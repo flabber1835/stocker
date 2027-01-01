@@ -1,0 +1,261 @@
+#requires -Version 5.1
+# Offline, synthetic files and task substitutes only. No host or provider access.
+param([string]$TemporaryRoot=[IO.Path]::GetTempPath())
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+& "$PSScriptRoot\test_task.ps1" -Rate
+. "$PSScriptRoot\..\aegis_roth\install.ps1"
+. "$PSScriptRoot\..\aegis_reader\install.ps1"
+. "$PSScriptRoot\..\aegis_reader\worker.ps1"
+. "$PSScriptRoot\..\aegis_funding\install.ps1"
+. "$PSScriptRoot\..\aegis_timing\install.ps1"
+. "$PSScriptRoot\..\aegis_timing\worker.ps1"
+. "$PSScriptRoot\install.ps1"
+. "$PSScriptRoot\worker.ps1"
+. "$PSScriptRoot\rate_install.ps1"
+. "$PSScriptRoot\rate_worker.ps1"
+
+function Expect-Rate([bool]$Condition) {
+    if (!$Condition) { throw "Rate check failed at line $($MyInvocation.ScriptLineNumber)" }
+}
+function Reject-Rate([scriptblock]$Action) {
+    try { $null=& $Action } catch { return }
+    throw "Unexpected rate acceptance at line $($MyInvocation.ScriptLineNumber)"
+}
+function Get-AegisRecoveryScheduler { throw 'Scheduler forbidden' }
+function Get-Credential { throw 'Credential forbidden' }
+function Read-RothReaderMarket { throw 'Market input forbidden' }
+function Invoke-CaptureNode { throw 'Capture forbidden' }
+
+$equal='R540|0.10|0.1|USD|2026-12-21|EQUAL|UNKNOWN|NO'
+$changed='R540|99999999.999999999999999998|99999999.999999999999999999|XXX|2027-02-20|CHANGED|YES|YES'
+foreach ($code in $equal,$changed,'C540.01','C540.99','R540|1|2|USD|2027-01-02|CHANGED|NO|NO') {
+    Expect-Rate ((Confirm-RateCode $code) -ceq $code)
+}
+foreach ($bad in $null,'C540.00','C540.1','C540.100','C540.12 text','c540.11',($equal+[char]10),
+        ($equal+'|other'),$equal.Replace('USD','EUR'),$equal.Replace('12-21','12-20'),$equal.Replace('12-21','02-29'),
+        $equal.Replace('EQUAL','CHANGED'),$changed.Replace('CHANGED','EQUAL'),$equal.Replace('UNKNOWN','unknown'),
+        $equal.Replace('|NO','|UNKNOWN'),$equal.Replace('0.10','0.000'),$equal.Replace('0.10','00.1'),
+        $equal.Replace('0.10','+0.1'),$equal.Replace('0.10','1e-1'),$equal.Replace('0.10','.1'),
+        $equal.Replace('0.10','0.1000000000000000000'),$changed.Replace('99999999.','100000000.')) {
+    Reject-Rate { Confirm-RateCode $bad }
+}
+$instant=[datetimeoffset]::Parse('2027-01-01T01:40:00Z')
+$now540=$instant.ToUnixTimeMilliseconds()
+function Get-RothReaderClock { return $now540 }
+function Get-RothCaptureClock { return $now540 }
+$boot540=$instant.UtcDateTime.AddHours(-10).Ticks
+$observed=@{version=1;nonce='e'*32;boot=$instant.AddHours(-10).ToUnixTimeMilliseconds();observed=$now540
+    bound=$false;held=$true;trading=$false;close='2026-12-30';due='2026-12-31';source='seed'}
+$status540=$observed|ConvertTo-Json -Compress
+Assert-RateObservation $status540 $boot540 $now540
+Reject-Rate { Assert-RateObservation $status540 $boot540 ($now540+150000) }
+Reject-Rate { Assert-RateObservation $status540 $boot540 ($now540-1) }
+foreach ($key in $observed.Keys) {
+    $bad=$observed.Clone()
+    $bad[$key]=if ($bad[$key] -is [bool]) { !$bad[$key] } else { 'bad' }
+    Reject-Rate { Assert-RateObservation ($bad|ConvertTo-Json -Compress) $boot540 $now540 }
+}
+$si=Get-RateStartInfo ($now540+60000)
+Expect-Rate ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth540' -and
+    $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth540\review.mjs"' -and
+    $si.EnvironmentVariables.Count -eq 3 -and $si.EnvironmentVariables['AEGIS_RATE_BEFORE'] -ceq [string]($now540+60000) -and
+    $si.CreateNoWindow -and !$si.UseShellExecute -and $si.RedirectStandardInput -and
+    $si.RedirectStandardOutput -and $si.RedirectStandardError)
+
+$parent=(Resolve-Path -LiteralPath $TemporaryRoot).ProviderPath
+$root=Join-Path $parent ('rate540-'+[guid]::NewGuid().ToString('N'))
+$null=New-Item -ItemType Directory -Path $root
+try {
+    $check=@{sid='S-1-5-21-11-22-33-1001';run='a'*32;prior='b'*32;ops='c'*64;engine='d'*32
+        boot=$boot540;latest=$now540+600000;build='f'*40;program="$root\original";evidence="$root\evidence"
+        service="$root\service";private="$root\private";previous="$root\diagnosis"
+        seed=@{close='2026-12-30';lineage='1'*64;shared_sha256='2'*64}}
+    $target="$root\package"
+    foreach ($dir in $target,$check.program,$check.evidence,$check.private,$check.previous,$check.service,"$root\service\shared") {
+        $null=New-Item -ItemType Directory -Path $dir
+    }
+    $fault=@{acl='';calls=0;mode=''}
+    function Assert-AegisPrivate($Path) { Expect-Rate ($Path -cne $fault.acl) }
+    function Assert-RothReaderAccess($Path,$Directory,$Sid) {
+        Expect-Rate ($Sid -ceq $check.sid -and $Path -cne $fault.acl)
+        Assert-AegisRegular $Path $Directory
+    }
+    function Assert-RothReaderPrivate($Path,$Directory,$Sid) { Assert-RothReaderAccess $Path $Directory $Sid }
+    $legacy=$check.Clone()
+    $legacy.build='b63d0121713115bc9d426ab047fdf103a01d120a'
+    $legacy.run='3'*32
+    $legacy.latest=1798778100000L
+    $original=New-RothCapturePackage $legacy
+    foreach ($leaf in $original.Keys) { [IO.File]::WriteAllBytes("$root\original\$leaf",$original[$leaf]) }
+    # CI has only the current vault. Require explicit original-source selection.
+    $maker=(Get-Command New-RothCapturePackage).ScriptBlock
+    function New-RothCapturePackage($Check,[switch]$OriginalVault) {
+        Expect-Rate $OriginalVault.IsPresent
+        return & $maker $Check
+    }
+    $report='Q533.CONFLICT.OK|ESLT:cash_dividends:2026-12-21:changed:rate'
+    $blob=[Text.Encoding]::ASCII.GetBytes('sealed fixture')
+    $receipt=[ordered]@{sha256=Get-RothFundingDigest $blob;claim=$legacy.run;report=$report;held=$true
+        trading=$false;admitted=$false;selected=$check.seed;captured='2026-12-31';digest='4'*64}
+    $raw=$receipt|ConvertTo-Json -Depth 4 -Compress
+    Write-TimingOnce "$root\evidence\capture.claim" $legacy.run
+    Write-TimingOnce "$root\evidence\capture.code" $report
+    Write-TimingOnce "$root\evidence\review.json" $raw
+    [IO.File]::WriteAllBytes("$root\evidence\review.bin",$blob)
+    Write-TimingOnce "$root\diagnosis\capture.claim" $check.prior
+    Write-TimingOnce "$root\diagnosis\capture.code" 'C532.30.02-328.22-134.25-255.25-89'
+    Write-TimingOnce "$root\service\status.json" $status540
+    Write-TimingOnce "$root\service\writer.lock" 'lock'
+    $row=$check.seed.Clone()
+    $row.status='verified'
+    $row.next='2026-12-31'
+    $row.recovery_hold=$true
+    $row.trading_enabled=$false
+    $current=@{result=$row;source='seed'}|ConvertTo-Json -Depth 3 -Compress
+    $row.held=$true
+    $row.trading=$false
+    $row.source='seed'
+    $published=$row|ConvertTo-Json -Compress
+    Write-TimingOnce "$root\service\current.json" $current
+    Write-TimingOnce "$root\service\published.json" $published
+    $check.anchor="$current|$published|reader"
+    function Confirm-RothCaptureHost { }
+    function Assert-RateEngine { }
+    Confirm-RothRateHost 'synthetic' $check
+    Expect-Rate ($check.capture -ceq $legacy.pin -and $check.claim -ceq $legacy.run -and
+        $check.receipt -ceq (Get-RateDigest $raw) -and $check.selection -ceq (Get-RateDigest "$current|$published"))
+    $payload=New-RothRatePackage $check
+    foreach ($leaf in $payload.Keys) { [IO.File]::WriteAllBytes("$target\$leaf",$payload[$leaf]) }
+    $pkg=Read-RatePackage $target $check.pin
+    Expect-Rate ($pkg.run -ceq $check.run -and $pkg.claim -ceq $legacy.run -and $pkg.latest -eq $check.latest)
+    foreach ($leaf in $payload.Keys) {
+        [IO.File]::AppendAllText("$target\$leaf",'x')
+        Reject-Rate { Read-RatePackage $target $check.pin }
+        [IO.File]::WriteAllBytes("$target\$leaf",$payload[$leaf])
+    }
+    $ctx=@{package=$pkg;root=$target;digest=$check.pin;program=$check.program;evidence=$check.evidence
+        service=$check.service;previous=$check.previous;private=$check.private;readerDir=$root
+        bases=@{ops='ops';prior='prior';support="$PSScriptRoot\..\aegis_roth"};config=@{seed=$check.seed}}
+    function Get-RothOpsStop { return $fault.mode -ceq 'stop' }
+    function Read-RothOpsPin { return @{} }
+    function Assert-RothOpsAccess { }
+    function Test-RothSupportEngine { return @{run=$check.engine;boot=$check.boot} }
+    Confirm-RateInputs $ctx
+    foreach ($path in "$root\original\worker.ps1","$root\original\release.json","$root\evidence\review.json",
+        "$root\evidence\capture.code","$root\evidence\capture.claim","$root\evidence\review.bin") {
+        $fault.acl=$path
+        Reject-Rate { Confirm-RateInputs $ctx }
+        Reject-Rate { Confirm-RothRateHost 'synthetic' $check }
+        $fault.acl=''
+        $saved=[IO.File]::ReadAllBytes($path)
+        [IO.File]::AppendAllText($path,'x')
+        Reject-Rate { Confirm-RateInputs $ctx }
+        Reject-Rate { Confirm-RothRateHost 'synthetic' $check }
+        [IO.File]::WriteAllBytes($path,$saved)
+    }
+    $fault.mode='stop'
+    Reject-Rate { Confirm-RateInputs $ctx }
+    $fault.mode=''
+    foreach ($leaf in 'file.pending','file.ahead','shared\2026-12-31.sha256') {
+        Write-TimingOnce "$root\service\$leaf" 'partial'
+        Reject-Rate { Confirm-RateInputs $ctx }
+        [IO.File]::Delete("$root\service\$leaf")
+    }
+    function Invoke-RateNode($Latest) {
+        Expect-Rate ($Latest -eq $check.latest -and
+            [IO.File]::ReadAllText("$($ctx.private)\rate.claim") -ceq $check.run)
+        $fault.calls++
+        if ($fault.mode -ceq 'change') { [IO.File]::AppendAllText("$root\service\published.json",' ') }
+        if ($fault.mode -ceq 'receipt') { [IO.File]::WriteAllText("$root\evidence\review.json",$raw.Replace('4'*64,'7'*64)) }
+        if ($fault.mode -ceq 'interrupt') { throw 'Interrupted' }
+        return $equal
+    }
+    $busy=[IO.File]::Open("$root\service\writer.lock",'Open','Read','None')
+    try { Reject-Rate { Invoke-RateReview $ctx } } finally { $busy.Dispose() }
+    Reject-Rate { Invoke-RateReview $ctx }
+    Expect-Rate (!$fault.calls)
+    foreach ($mode in 'change','receipt','interrupt') {
+        $ctx.private="$root\$mode"
+        $null=New-Item -ItemType Directory -Path $ctx.private
+        $fault.mode=$mode
+        Reject-Rate { Invoke-RateReview $ctx }
+        Reject-Rate { Invoke-RateReview $ctx }
+        Expect-Rate (!(Test-Path -LiteralPath "$root\$mode\rate.code"))
+        [IO.File]::WriteAllText("$root\service\published.json",$published)
+        [IO.File]::WriteAllText("$root\evidence\review.json",$raw)
+    }
+    $fault.mode=''
+    $ctx.private=$check.private="$root\valid"
+    $null=New-Item -ItemType Directory -Path $ctx.private
+    Invoke-RateReview $ctx
+    Reject-Rate { Invoke-RateReview $ctx }
+    Expect-Rate ($fault.calls -eq 4 -and (Read-RateResult $check) -ceq $equal)
+    Confirm-RothRateHost 'synthetic' $check
+    [IO.File]::WriteAllText("$root\valid\rate.claim",$legacy.run)
+    Reject-Rate { Read-RateResult $check }
+} finally {
+    $full=(Resolve-Path -LiteralPath $root).ProviderPath
+    if ($full -ceq $root -and [IO.Path]::GetDirectoryName($full) -ceq $parent -and
+        [IO.Path]::GetFileName($full) -cmatch '\Arate540-[a-f0-9]{32}\z' -and
+        !((Get-Item -LiteralPath $full).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $full -Recurse -Force
+    }
+}
+function Test-RateFlow($Failure) {
+    $trace=@{prompts=0;checks=0;starts=0;removed=0;inspected=0}
+    $scheduler=[pscustomobject]@{}
+    $scheduler|Add-Member ScriptMethod GetFolder { return 'synthetic' }
+    $plan=@{sid='test';pin='1'*64}
+    function Assert-CaptureUnused { }
+    function Confirm-RothRateHost($Folder,$Check,[switch]$Completed) {
+        $trace.checks++
+        Expect-Rate ($Folder -ceq 'synthetic' -and ($Completed.IsPresent -eq ($trace.checks -eq 3)))
+        if ($trace.checks -eq 2 -and $Failure -ceq 'recovered') { throw 'New close' }
+        if ($Completed) {
+            Expect-Rate ($trace.removed -eq 1)
+            if ($Failure -ceq 'changed') { throw 'Other writer' }
+        }
+    }
+    function Get-Credential($UserName,$Message) {
+        $trace.prompts++
+        $fake=[Security.SecureString]::new()
+        $fake.AppendChar('X')
+        return [pscustomobject]@{UserName=$UserName;Password=$fake}
+    }
+    function New-RothRatePackage { return @{HOLD=$true} }
+    function Publish-RothCapturePackage { }
+    function Get-RothCaptureProgram { return 'synthetic' }
+    function Read-RatePackage { }
+    function Register-RothCaptureJob($Scheduler,$Folder,$Check,$Credential) {
+        $Check.registered=$true
+        $Check.retireTime=0
+    }
+    function Start-RothCaptureJob($Folder,$Check) {
+        $trace.starts++
+        $Check.Remove('retireTime')
+        if ($Failure -ceq 'uncertain') { throw 'Unknown' }
+        $Check.retireTime=1
+        if ($Failure -ceq 'failed') { throw 'Worker error' }
+    }
+    function Remove-RothCaptureJob {
+        $trace.removed++
+        if ($Failure -ceq 'retire') { throw 'Substitution' }
+    }
+    function Assert-RothCaptureAbsent { Expect-Rate ($trace.removed -eq 1) }
+    function Assert-RothFundingPackage { }
+    function Read-RateResult { $trace.inspected++; return $equal }
+    $result=Invoke-RothRateStep $scheduler $plan -CheckOnly
+    Expect-Rate ($result.held -and !$result.trading -and !$result.bound -and !$result.installed -and
+        !$trace.prompts -and !$trace.starts -and !$trace.removed -and $trace.checks -eq 1)
+    $trace.checks=0
+    if ($Failure) { Reject-Rate { Invoke-RothRateStep $scheduler $plan } }
+    else {
+        $result=Invoke-RothRateStep $scheduler $plan
+        Expect-Rate ($result.held -and !$result.trading -and !$result.bound -and $result.code -ceq $equal)
+    }
+    Expect-Rate ($trace.prompts -eq 1 -and $trace.starts -eq [int]($Failure -cne 'recovered') -and
+        $trace.removed -eq [int]($Failure -cnotin 'recovered','uncertain') -and $trace.inspected -eq [int](!$Failure))
+}
+foreach ($problem in '','recovered','uncertain','failed','retire','changed') { Test-RateFlow $problem }
+Write-Output 'Offline rate evidence, privacy, interruption and readback checks passed.'

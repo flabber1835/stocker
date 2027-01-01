@@ -2,13 +2,13 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import test from "node:test"
 import { gzipSync } from "node:zlib"
 import { decode, hash, limit } from "./pipe.mjs"
 import { load, loadPending, seedMarket, update } from "./store.mjs"
-import { retain } from "./retention.mjs"
+import { retain as attempt } from "./retention.mjs"
 
 const json = value => Buffer.from(JSON.stringify(value))
 const claim = "4".repeat(64)
@@ -83,8 +83,33 @@ async function* send(...parts) {
   yield* parts
 }
 
+function retain(source, review, decode, maxBuffer) {
+  return attempt(receive => receive(source), review, decode, maxBuffer)
+}
+
 function attempts(root) {
   return fs.readdirSync(root).filter(name => /^review-[a-f0-9-]{36}$/.test(name)).map(name => join(root, name))
+}
+
+function verifyStart(path, f) {
+  const bytes = fs.readFileSync(join(path, "attempt.json"))
+  const { created, attempt } = JSON.parse(bytes)
+  assert.equal(created, new Date(created).toISOString())
+  assert.equal(basename(path), "review-" + attempt)
+  assert.deepEqual(bytes, json({ version: 1, attempt, selected, predecessor: f.predecessor, held: true,
+    admitted: false, trading: false, session: f.session, created, state: "acquisition_unconfirmed" }))
+  return hash(bytes)
+}
+
+function verifyFailure(path, f, reason, unsealed = []) {
+  const attempt_sha256 = verifyStart(path, f)
+  const attempt = basename(path).slice("review-".length)
+  assert.deepEqual(fs.readFileSync(join(path, "failure.json")), json({
+    version: 1, attempt, attempt_sha256, reason, held: true, admitted: false, trading: false }))
+  const names = ["attempt.json", "failure.json", ...unsealed]
+  if (reason !== "before_native") names.push("day.json", "native.json", "observation.gz")
+  if (reason === "after_supplement") names.push("context.json", "supplement.json")
+  assert.deepEqual(fs.readdirSync(path).sort(), names.sort())
 }
 
 function verifyNative(path, f) {
@@ -92,6 +117,8 @@ function verifyNative(path, f) {
   assert.deepEqual(fs.readFileSync(join(path, "day.json")), f.files["day.json"])
   const seal = fs.readFileSync(join(path, "native.json"))
   const body = JSON.parse(seal)
+  assert.equal(body.attempt_sha256, verifyStart(path, f))
+  assert.equal(basename(path), "review-" + body.attempt)
   assert.deepEqual(body.selected, selected)
   assert.equal(body.predecessor, f.predecessor)
   assert.equal(body.session, f.session)
@@ -106,7 +133,7 @@ function verifyNative(path, f) {
   return seal
 }
 
-function verifyBoth(path, f) {
+function verifyBoth(path, f, failed = false) {
   const seal = verifyNative(path, f)
   assert.deepEqual(fs.readFileSync(join(path, "context.json")), f.payload)
   const body = JSON.parse(fs.readFileSync(join(path, "supplement.json")))
@@ -117,9 +144,84 @@ function verifyBoth(path, f) {
   assert.equal(body.held, true)
   assert.equal(body.trading, false)
   assert.equal(body.admitted, false)
-  assert.deepEqual(fs.readdirSync(path).sort(),
-    ["context.json", "day.json", "native.json", "observation.gz", "supplement.json"])
+  if (failed) verifyFailure(path, f, "after_supplement")
+  else assert.deepEqual(fs.readdirSync(path).sort(),
+    ["attempt.json", "context.json", "day.json", "native.json", "observation.gz", "supplement.json"])
 }
+
+test("record precedes launch, and an empty or interrupted first read leaves only safe evidence", async t => {
+  const f = fixture()
+  const fault = Error("synthetic-private-diagnostic")
+  for (const mode of ["launch", "empty", "stream"]) {
+    const root = scratch(t)
+    let digest
+    async function* broken() {
+      yield f.native.subarray(0, -1)
+      throw fault
+    }
+    const run = receive => {
+      const [path] = attempts(root)
+      assert.deepEqual(fs.readdirSync(path), ["attempt.json"])
+      digest = verifyStart(path, f)
+      if (mode === "launch") throw fault
+      return receive(mode === "empty" ? send() : broken())
+    }
+    await assert.rejects(attempt(run, spec(root, f), decode, limit),
+      e => mode === "empty" ? e.message === "Roth checkpoint blocked" : e === fault)
+    const [path] = attempts(root)
+    assert.equal(verifyStart(path, f), digest)
+    verifyFailure(path, f, "before_native")
+  }
+})
+
+test("never replace an existing marker or hide the original failure", async t => {
+  const root = scratch(t)
+  const f = fixture()
+  const fault = Error("original failure")
+  await assert.rejects(attempt(() => {
+    fs.writeFileSync(join(attempts(root)[0], "failure.json"), "partial")
+    throw fault
+  }, spec(root, f), decode, limit), e => e === fault)
+  assert.equal(fs.readFileSync(join(attempts(root)[0], "failure.json"), "utf8"), "partial")
+})
+
+test("failed input freezes the prefix even if stdout is still draining", async t => {
+  const root = scratch(t)
+  const f = fixture()
+  const fault = Error("input failed")
+  let release, reading
+  const pending = new Promise(resolve => { release = resolve })
+  async function* delayed() {
+    await pending
+    yield f.stream
+  }
+  await assert.rejects(attempt(receive => {
+    reading = receive(delayed())
+    throw fault
+  }, spec(root, f), decode, limit), e => e === fault)
+  release()
+  await assert.rejects(reading, /Roth checkpoint blocked/)
+  verifyFailure(attempts(root)[0], f, "before_native")
+})
+
+test("a checkpoint interrupted before sealing is never counted as sealed", async t => {
+  const f = fixture()
+  const root = scratch(t)
+  const fault = Error("synthetic write failure")
+  const open = fs.openSync
+  try {
+    t.mock.method(fs, "openSync", (file, flags, mode) => {
+      if (flags === "wx" && basename(file) === "native.json") throw fault
+      return open(file, flags, mode)
+    })
+    syncBuiltinESMExports()
+    await assert.rejects(retain(send(f.stream), spec(root, f), decode, limit), e => e === fault)
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  verifyFailure(attempts(root)[0], f, "before_native", ["observation.gz", "day.json"])
+})
 
 test("durable separate checkpoints precede the next read, including when a pending day is the predecessor", async t => {
   for (const f of [fixture({ labels: true }), fixture({ session: "2027-01-04", predecessor: claim })]) {
@@ -169,10 +271,10 @@ test("a failed worker leaves the exact received prefix, never a terminal success
       }
       await assert.rejects(retain(broken(), spec(root, f), decode, limit))
       const [path] = attempts(root)
-      if (stage === "context") verifyBoth(path, f)
+      if (stage === "context") verifyBoth(path, f, true)
       else {
         verifyNative(path, f)
-        assert.ok(!fs.existsSync(join(path, "supplement.json")))
+        verifyFailure(path, f, "before_supplement")
       }
     }
   }
@@ -190,7 +292,7 @@ test("invalid checkpoint framing, metadata, sequence and payloads cannot produce
     packet({ ...f.head, size: wrongBody.length, sha256: hash(wrongBody) }, wrongBody)]) {
     const root = scratch(t)
     await assert.rejects(retain(send(invalid), spec(root, f), decode, limit))
-    assert.ok(attempts(root).every(path => fs.readdirSync(path).length === 0))
+    verifyFailure(attempts(root)[0], f, "before_native")
   }
 })
 
@@ -212,7 +314,7 @@ test("wrong context or substituted native identity leaves only the native seal",
     await assert.rejects(retain(send(f.native, bad, f.final), spec(root, f), decode, limit))
     const [path] = attempts(root)
     verifyNative(path, f)
-    assert.ok(!fs.existsSync(join(path, "supplement.json")))
+    verifyFailure(path, f, "before_supplement")
   }
 })
 
@@ -226,11 +328,11 @@ test("refuse any mismatched terminal or bounds without removing the completed ch
   for (const raw of replies) {
     const root = scratch(t)
     await assert.rejects(retain(send(f.native, f.context, raw), spec(root, f), decode, limit))
-    verifyBoth(attempts(root)[0], f)
+    verifyBoth(attempts(root)[0], f, true)
   }
   const root = scratch(t)
   await assert.rejects(retain(send(f.stream), spec(root, f), decode, f.final.length - 1))
-  verifyBoth(attempts(root)[0], f)
+  verifyBoth(attempts(root)[0], f, true)
 })
 
 test("reject invalid selection and wrong ahead predecessor", async t => {
@@ -246,7 +348,7 @@ test("reject invalid selection and wrong ahead predecessor", async t => {
 
 test("changes during an attempt and readback corruption fail closed", async t => {
   const f = fixture()
-  for (const leaf of ["observation.gz", "native.json", "context.json", "supplement.json", "day.json", "extra"]) {
+  for (const leaf of ["attempt.json", "observation.gz", "native.json", "context.json", "supplement.json", "day.json", "extra"]) {
     const root = scratch(t)
     async function* changed() {
       yield f.native
@@ -259,6 +361,7 @@ test("changes during an attempt and readback corruption fail closed", async t =>
   }
   const root = scratch(t)
   const original = fs.writeFileSync
+  let launched = false
   try {
     t.mock.method(fs, "writeFileSync", (fd, bytes) => {
       const altered = Buffer.from(bytes)
@@ -266,12 +369,16 @@ test("changes during an attempt and readback corruption fail closed", async t =>
       original(fd, altered)
     })
     syncBuiltinESMExports()
-    await assert.rejects(retain(send(f.stream), spec(root, f), decode, limit))
+    await assert.rejects(attempt(receive => {
+      launched = true
+      return receive(send(f.stream))
+    }, spec(root, f), decode, limit))
   } finally {
     t.mock.restoreAll()
     syncBuiltinESMExports()
   }
-  assert.deepEqual(fs.readdirSync(attempts(root)[0]), ["observation.gz"])
+  assert.equal(launched, false)
+  assert.deepEqual(fs.readdirSync(attempts(root)[0]), ["attempt.json"])
 })
 
 // Substitute the child executable in a temporary copy only. Exercise the real
@@ -280,6 +387,7 @@ async function syntheticWorker(t) {
   const pkg = scratch(t)
   const child = join(pkg, "synthetic.cjs")
   const response = join(pkg, "response")
+  const trace = join(pkg, "spawn")
   fs.writeFileSync(child, `
     const input = [], fs = require("node:fs")
     process.stdin.on("data", part => input.push(part))
@@ -295,15 +403,18 @@ async function syntheticWorker(t) {
   `)
   const source = fs.readFileSync(new URL("./pipe.mjs", import.meta.url), "utf8")
   const copy = source.replace(/^const wsl = .*$/m, "const wsl = process.execPath")
+    .replace("const child = spawn(", "trace(" + JSON.stringify(trace) + ", 'spawn'); const child = spawn(")
     .replace('export function command(action) {', 'export function command(action) { return ' +
       JSON.stringify([child, response]) + ';')
-  assert.ok(copy.includes("const wsl = process.execPath") && copy.includes(JSON.stringify(child)))
+  assert.ok(copy.includes("const wsl = process.execPath") && copy.includes(JSON.stringify(child))
+    && copy.includes(JSON.stringify(trace)))
   const file = join(pkg, "fixture.mjs")
-  fs.writeFileSync(file, copy)
+  fs.writeFileSync(file, 'import { writeFileSync as trace } from "node:fs"\n' + copy)
   fs.copyFileSync(new URL("./retention.mjs", import.meta.url), join(pkg, "retention.mjs"))
   for (const name of ["collect.py", "provider.py"]) fs.writeFileSync(join(pkg, name), "synthetic")
   const { transact } = await import(pathToFileURL(file))
-  return { transact, set: (status, bytes) => fs.writeFileSync(response, Buffer.concat([Buffer.from([status]), bytes])) }
+  return { transact, launched: () => fs.existsSync(trace),
+    set: (status, bytes) => fs.writeFileSync(response, Buffer.concat([Buffer.from([status]), bytes])) }
 }
 
 test("a refused close retains the exact download while a valid retry alone can reach replay", async t => {
@@ -320,13 +431,27 @@ test("a refused close retains the exact download while a valid retry alone can r
     [selected.shared_sha256 + ".aegis", manifest], [selected.shared_sha256 + ".verified.json", json(result)]])
   const row = seedMarket(root, selected, () => ({ result, files }))
   const call = () => ({ key: "synthetic", secret: "synthetic-secret" })
+  worker.set(0, f.stream)
+  for (const review of [{ root, session: selected.close }, { root: join(root, "missing"), session: f.session }]) {
+    assert.throws(() => worker.transact("collect", selected, files, new Map(), call(), false, 0,
+      { ...review, predecessor: null }), /Roth qualification blocked/)
+    assert.equal(worker.launched(), false)
+    assert.equal(attempts(root).length, 0)
+  }
   const run = () => update(root, selected, call, deadline, (action, ...args) => {
     if (action === "advance") throw Error("ready for ordinary replay")
     return worker.transact(action, ...args)
   })
-  for (const [exit, bytes] of [[1, f.native], [1, Buffer.concat([f.native, f.context])], [1, f.stream], [0, f.final]]) {
+  for (const [exit, bytes] of [[1, Buffer.alloc(0)], [1, f.native], [1, Buffer.concat([f.native, f.context])],
+    [1, f.stream], [0, f.final]]) {
+    const previous = attempts(root)
     worker.set(exit, bytes)
     assert.throws(run, /Roth qualification blocked/)
+    assert.equal(worker.launched(), true)
+    const added = attempts(root).filter(path => !previous.includes(path))
+    assert.equal(added.length, 1)
+    verifyFailure(added[0], f, bytes === f.native ? "before_supplement" :
+      !bytes.length || bytes === f.final ? "before_native" : "after_supplement")
     assert.deepEqual(load(root, selected), row)
     assert.equal(loadPending(root, row), null)
     assert.equal(fs.existsSync(join(root, "collection.json")), false)
@@ -340,13 +465,39 @@ test("a refused close retains the exact download while a valid retry alone can r
   const retry = fixture({ marker: 2 })
   worker.set(0, retry.stream)
   assert.throws(run, /ready for ordinary replay/)
+  verifyBoth(attempts(root).find(path => !saved.includes(path)), retry)
   assert.equal(loadPending(root, row).result.digest, retry.result.digest)
   assert.deepEqual(load(root, selected), row)
-  for (const path of complete) verifyBoth(path, f)
+  for (const path of complete) verifyBoth(path, f, true)
 
   // Force the large-archive protocol using the same synthetic archive.
   const streamed = { archive: { folder: shared, items: row.objects }, size: row.objects.length }
   const reply = worker.transact("collect", selected, streamed, new Map(), call(), false, 0,
     { root, session: f.session, predecessor: null })
   assert.equal(reply.result.digest, retry.result.digest)
+})
+
+test("attempt and failure records require flushing before they count as saved", async t => {
+  const f = fixture()
+  for (const stage of ["attempt", "failure"]) {
+    const root = scratch(t)
+    const error = Error("cannot flush file")
+    const existing = Error("read failed")
+    const sync = fs.fsyncSync
+    let count = 0, launched = false
+    try {
+      t.mock.method(fs, "fsyncSync", fd => {
+        if (fs.fstatSync(fd).isFile() && ++count === (stage === "attempt" ? 1 : 2)) throw error
+        sync(fd)
+      })
+      syncBuiltinESMExports()
+      await assert.rejects(attempt(() => { launched = true; throw existing }, spec(root, f), decode, limit),
+        e => e === (stage === "attempt" ? error : existing))
+      assert.equal(count, stage === "attempt" ? 1 : 2)
+      assert.equal(launched, stage === "failure")
+    } finally {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+  }
 })

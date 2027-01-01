@@ -72,7 +72,17 @@ def _capture(db, account):
     image = _Image(version="held-roth-simulation/3", account=account,
                    history=tuple(_EVENT.validate_json(raw) for raw, in history),
                    conflicts=tuple(conflicts), state=_state(db, account))
-    _require(all(event.plan.account == account for event in image.history if isinstance(event, Stage)))
+    prior = None
+    for event in image.history:
+        if isinstance(event, Stage):
+            _require(event.plan.account == account)
+            if event.quiet is not None:
+                _require(prior is not None)
+                journal._verify_quiet(event, prior)
+            elif not event.requests:
+                # Removing the quiet proof must not turn a late observation into an ordinary claim.
+                _require(journal.evaluate(event.plan, event.evidence, event.issued).stage == "idle")
+            prior = event.plan
     data = canonical_json(image.model_dump(mode="json"))
     _require(len(data) <= _LIMIT)
     return data
@@ -100,7 +110,7 @@ def restore(db, account: UUID, data: bytes, digest: str):
         _restore_locked(db, account, image, data, digest)
 
 
-def _restore_locked(db, account, image, data, digest):
+def _restore_locked(db, account, image, data, digest, *, compound=False):
     # Never attach to an existing writer, even for a different account.
     db.execute("LOCK TABLE roth_sim.fence IN ACCESS EXCLUSIVE MODE NOWAIT")
     _require(not db.execute("""
@@ -111,7 +121,11 @@ def _restore_locked(db, account, image, data, digest):
     for event in image.history:
         if isinstance(event, Stage):
             _require(event.plan.account == account)
-            group = journal._claim(db, event.plan, event.evidence, event.issued, event.recovery)
+            if event.quiet is not None:
+                _require(compound is True)
+                group = journal._quiet(db, event)
+            else:
+                group = journal._claim(db, event.plan, event.evidence, event.issued, event.recovery)
             _require(tuple(i.request for i in group) == event.requests)
             identities.update((i.request, i) for i in group)
         else:
