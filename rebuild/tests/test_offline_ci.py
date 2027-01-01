@@ -93,6 +93,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_roth_rate_replay::test_witness_refuses_reordered_members_even_if_both_entries_match",
     "tests.test_roth_rate_replay::test_witness_rechecks_custody_after_cleanup[HOLD]",
     "tests.test_ira_funding_entry::test_isolated_funding_guest_uses_the_packaged_rounding_reserve",
+    "tests.test_ira_funding_entry::test_isolated_funding_account_requires_the_four_wire_modules",
     "tests.test_roth_reviewed::test_witness_is_private_even_on_failure",
     "tests.test_roth_reviewed::test_release_mismatch_blocks_cached_restart[missing]",
     "tests.test_roth_reviewed::test_release_mismatch_blocks_cached_restart[runtime]",
@@ -189,7 +190,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 116
+    assert len(offline_ci.REQUIRED) == 117
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED

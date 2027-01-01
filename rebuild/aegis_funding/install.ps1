@@ -22,10 +22,18 @@ function New-RothFundingEnvelope($Check,$Number,$Cash,$Settled,$Clear) {
     finally { [array]::Clear($bytes,0,$bytes.Length) }
 }
 
-function Show-RothFundingForm($Check) {
+function Test-FundingFormSlot($Folder,$Check,[double]$Elapsed) {
+    Assert-AegisTransport ($Elapsed -ge 0 -and $Elapsed -lt 360)
+    $session=Get-RothOpsJob $Folder $Check.observer $true
+    Assert-AegisTransport ($session.State -ne 3 -or $session.LastTaskResult -eq 0)
+    return Test-RothFundingInterval $session (Get-RothReaderClock) 255000
+}
+
+function Show-RothFundingForm($Check,$Folder) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     $form=[Windows.Forms.Form]::new()
+    $timer520=[Windows.Forms.Timer]::new()
     try {
         $form.Text='Aegis Max | Held Roth funding rehearsal'
         $form.FormBorderStyle='FixedDialog'
@@ -59,6 +67,7 @@ function Show-RothFundingForm($Check) {
         }
         $settled=Add-FundingControl CheckBox 'I verified this cash is settled in this Roth IRA.'
         $clear=Add-FundingControl CheckBox 'There are no planned or pending transfers, fees or other outstanding debits.'
+        $hint520=Add-FundingControl Label 'Checking the Session schedule...'
         $submit=Add-FundingControl Button 'Run one held rehearsal'
         $cancel=Add-FundingControl Button 'Cancel'
         $submit.DialogResult='OK'
@@ -66,17 +75,36 @@ function Show-RothFundingForm($Check) {
         $cancel.DialogResult='Cancel'
         $form.AcceptButton=$cancel
         $form.CancelButton=$cancel
+        $slot520=@{ready=$false;clock=[Diagnostics.Stopwatch]::StartNew()}
         $changed={
-            $submit.Enabled=Test-RothFundingFields $number.Text $cash.Text $settled.Checked $clear.Checked
+            $submit.Enabled=$slot520.ready -and (Test-RothFundingFields $number.Text $cash.Text $settled.Checked $clear.Checked)
         }
         $number.Add_TextChanged($changed)
         $cash.Add_TextChanged($changed)
         $settled.Add_CheckedChanged($changed)
         $clear.Add_CheckedChanged($changed)
-        if ($form.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { throw 'Cancelled' }
-        try { return ,(New-RothFundingEnvelope $Check $number.Text $cash.Text $settled.Checked $clear.Checked) }
-        finally { $number.Clear(); $cash.Clear() }
-    } finally { $form.Dispose() }
+        $timer520.Interval=1000
+        $timer520.Add_Tick({
+            try {
+                $slot520.ready=Test-FundingFormSlot $Folder $Check $slot520.clock.Elapsed.TotalSeconds
+                $hint520.Text=if ($slot520.ready) { 'Ready for confirmation. Trading remains disabled.' }
+                    else { 'Waiting for the next Session interval. Leave this window open.' }
+                & $changed
+            } catch {
+                $submit.Enabled=$false
+                $form.DialogResult=[Windows.Forms.DialogResult]::Cancel
+            }
+        })
+        $timer520.Start()
+        try {
+            if ($form.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { throw 'Cancelled' }
+            Assert-AegisTransport (Test-FundingFormSlot $Folder $Check $slot520.clock.Elapsed.TotalSeconds)
+            return ,(New-RothFundingEnvelope $Check $number.Text $cash.Text $settled.Checked $clear.Checked)
+        } finally { $timer520.Stop(); $number.Clear(); $cash.Clear() }
+    } finally {
+        $timer520.Dispose()
+        $form.Dispose()
+    }
 }
 
 function Get-RothFundingDigest([byte[]]$Bytes) {
@@ -85,14 +113,18 @@ function Get-RothFundingDigest([byte[]]$Bytes) {
 }
 
 function Get-RothFundingSource($Leaf) {
+    if ($Leaf -ceq 'watch_upgrade.ps1') { return [IO.Path]::GetFullPath("$PSScriptRoot\..\aegis_roth\$Leaf") }
     if ($Leaf -cin 'funding.py','sizing.py') { return [IO.Path]::GetFullPath("$PSScriptRoot\..\aegis_ira\$Leaf") }
     return Join-Path $PSScriptRoot $Leaf
 }
 
 function New-RothFundingPackage($Check,[byte[]]$Sealed) {
     Assert-AegisTransport ($Sealed.Length -gt 0 -and $Sealed.Length -le 16384)
+    Assert-FundingProof $Check.proof568
+    Assert-AegisTransport ($Check.proof568.ops -ceq $Check.ops -and $Check.publication -is [string] -and
+        $Check.publication -cmatch '\A[a-f0-9]{64}\z' -and $Check.publication -cne ('0'*64))
     $payload=[ordered]@{HOLD=[Text.Encoding]::ASCII.GetBytes('HELD');'owner.bin'=$Sealed}
-    foreach ($leaf in 'worker.ps1','funding.mjs','funding.py','sizing.py','funding_entry.py') {
+    foreach ($leaf in 'worker.ps1','funding.mjs','funding.py','sizing.py','funding_entry.py','watch_upgrade.ps1','custody.ps1') {
         $path=Get-RothFundingSource $leaf
         Assert-AegisRegular $path $false
         $length=[IO.FileInfo]::new($path).Length
@@ -101,7 +133,8 @@ function New-RothFundingPackage($Check,[byte[]]$Sealed) {
     }
     $pins=[ordered]@{}
     foreach ($leaf in $payload.Keys) { $pins[$leaf]=Get-RothFundingDigest $payload[$leaf] }
-    $record=[ordered]@{version=2;build=$Check.build;sid=$Check.sid;run=$Check.run;boot=$Check.boot;ops=$Check.ops;files=$pins}
+    $record=[ordered]@{version=3;build=$Check.build;sid=$Check.sid;run=$Check.run;boot=$Check.boot;ops=$Check.ops
+        proof=$Check.proof568;publication=$Check.publication;files=$pins}
     $payload['release.json']=[Text.Encoding]::ASCII.GetBytes(($record|ConvertTo-Json -Compress -Depth 4))
     $Check.pin=Get-RothFundingDigest $payload['release.json']
     return $payload
@@ -165,11 +198,13 @@ function Get-RothFundingSelection($Check,$Boot) {
 }
 
 function Confirm-RothFundingHost($Folder,$Check) {
-    $build515='d65ad37f7072f6930d70a7cf7786870baaedd6e8'
+    $build515='b002864067a10759e00ad21753698ceb9fede5d3'
     $build511='b019a571c4c303666bb65fca56a32d6f24f5a3ea'
     $build59='fdfcbaec8467c2f06a731486dbcfddaccf8ec13a'
     $build55='698a09879769dff2d45e26c62bd887c09c031582'
     Assert-AegisServiceUser (Get-LocalUser -Name AegisSvc) $Check.sid
+    $publication=Assert-FundingCustody $Check.service $Check.sid $Check.proof568
+    Assert-FundingWriters $Folder $Check.sid $Check.service $publication
     Assert-AegisTransport ($Check.build -cnotin $build515,$build511,$build59,$build55,('0'*40))
     $status=Invoke-RothOpsUpgrade Verify $build515 $build511 $build59 $build55 $Check.proof
     Assert-AegisTransport ($status.held -and !$status.trading -and !$status.bound -and !$status.stop -and
@@ -178,7 +213,7 @@ function Confirm-RothFundingHost($Folder,$Check) {
     $base=Get-RothOpsBases -Upgrade
     $job=$Folder.GetTask((Get-RothReaderName session))
     $pin=[regex]::Match($job.Definition.Actions.Item(1).Arguments,' -OpsPin ([0-9a-f]{64})\z').Groups[1].Value
-    Assert-AegisTransport ($pin.Length -eq 64)
+    Assert-AegisTransport ($pin.Length -eq 64 -and $pin -ceq $Check.proof568.ops)
     $record=Read-RothOpsPin $base $pin
     Assert-RothOpsAccess $base $record $Check.sid
     $reviewed=Get-FileHash -LiteralPath "$PSScriptRoot\..\aegis_ops\worker.ps1"
@@ -195,16 +230,19 @@ function Confirm-RothFundingHost($Folder,$Check) {
     Assert-AegisTransport ($receipt.observed -eq $status.observed -and $receipt.pin -ceq $pin -and
         $receipt.boot -is [long] -and $receipt.boot -gt 0)
     $frame=Get-RothFundingSelection $Check $receipt.boot
+    Assert-AegisTransport ($frame.shared_sha256 -ceq $Check.proof568.shared_sha256 -and
+        $frame.lineage -ceq $Check.proof568.lineage -and $frame.close -ceq '2026-12-31' -and $frame.next -ceq '2027-01-04')
     $opening="$($Check.service)\opening.json"
     Assert-RothReaderPrivate $opening $false $Check.sid
     $reference=[ordered]@{boot=$receipt.boot;ops=$pin;generation=$frame.selection;task=$current.Xml
-        opening=(Get-FileHash -LiteralPath $opening).Hash}
+        publication=$publication;opening=(Get-FileHash -LiteralPath $opening).Hash}
     $text=$reference|ConvertTo-Json -Compress
     if ($Check.ContainsKey('anchor')) {
         Assert-AegisTransport ($Check.anchor.Equals($text,[StringComparison]::Ordinal))
     } else {
         $Check.anchor=$text
         $Check.ops=$pin
+        $Check.publication=$publication
         $Check.observer=$observer
         foreach ($key in 'boot','close','next','lineage','shared_sha256') { $Check[$key]=$frame[$key] }
     }
@@ -259,7 +297,7 @@ function Read-RothFundingReceipt($Check) {
     return ConvertFrom-RothFundingReceipt ([IO.File]::ReadAllText("$root\result.json")) $Check (Get-RothReaderClock)
 }
 
-function Invoke-RothFundingInstall($Build520,$PinnedSid,$Proof54,[switch]$CheckOnly) {
+function Invoke-RothFundingInstall($Build520,$PinnedSid,$Proof54,$MarketProof,[switch]$CheckOnly) {
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
     $stage520='verification'
@@ -273,14 +311,17 @@ function Invoke-RothFundingInstall($Build520,$PinnedSid,$Proof54,[switch]$CheckO
         . "$PSScriptRoot\..\aegis_ops\worker.ps1"
         . "$PSScriptRoot\..\aegis_ops\alerts.ps1"
         . "$PSScriptRoot\..\aegis_ops\upgrade.ps1"
+        . "$PSScriptRoot\..\aegis_roth\watch_upgrade.ps1"
+        . "$PSScriptRoot\custody.ps1"
         . "$PSScriptRoot\worker.ps1"
         . "$PSScriptRoot\task.ps1"
         Assert-AegisTransport ($Build520 -is [string] -and $Build520 -cmatch '\A[a-f0-9]{40}\z' -and
             $PinnedSid -is [string] -and $PinnedSid -cmatch '\AS-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}\z' -and
             $Proof54 -is [string] -and $Proof54 -cmatch '\A[a-f0-9]{64}\z')
+        Assert-FundingProof $MarketProof
         $scheduler520=Get-AegisRecoveryScheduler
         $folder520=$scheduler520.GetFolder('\')
-        $check520=@{build=$Build520;sid=$PinnedSid;proof=$Proof54;run=[guid]::NewGuid().ToString('N')
+        $check520=@{build=$Build520;sid=$PinnedSid;proof=$Proof54;proof568=$MarketProof;run=[guid]::NewGuid().ToString('N')
             private='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth520'
             service='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55'}
         Assert-RothFundingUnused $folder520 $check520
@@ -296,7 +337,7 @@ function Invoke-RothFundingInstall($Build520,$PinnedSid,$Proof54,[switch]$CheckO
             Wait-RothFundingSlot $folder520 $check520
             Confirm-RothFundingHost $folder520 $check520
             $stage520='local confirmation'
-            $sealed520=Show-RothFundingForm $check520
+            $sealed520=Show-RothFundingForm $check520 $folder520
             $stage520='post-prompt verification'
             Confirm-RothFundingHost $folder520 $check520
             Assert-RothFundingUnused $folder520 $check520

@@ -29,16 +29,36 @@ function Assert-FundingFile($Path,$Expected) {
 }
 
 function Read-FundingPackage($Root,$Digest520) {
+    $folder=Get-Item -LiteralPath $Root -Force
+    if (!$folder.PSIsContainer -or $folder.LinkType -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Unexpected funding directory'
+    }
     $package=Read-FundingManifest $Root $Digest520
-    $leaves='worker.ps1','funding.mjs','funding_entry.py','funding.py','sizing.py','HOLD','owner.bin'
-    if ($package.version -isnot [int] -or $package.version -ne 2 -or
+    $leaves='worker.ps1','funding.mjs','funding_entry.py','funding.py','sizing.py','HOLD','owner.bin',
+        'watch_upgrade.ps1','custody.ps1'
+    if (($package.PSObject.Properties.Name -join ' ') -cne 'version build sid run boot ops proof publication files' -or
+        $package.version -isnot [int] -or $package.version -ne 3 -or
         $package.build -isnot [string] -or $package.build -cnotmatch '\A[a-f0-9]{40}\z' -or
         $package.run -isnot [string] -or $package.run -cnotmatch '\A[a-f0-9]{32}\z' -or
         $package.boot -isnot [long] -or $package.boot -le 0 -or $package.sid -isnot [string] -or
-        @($package.PSObject.Properties).Count -ne 7 -or @($package.files.PSObject.Properties).Count -ne $leaves.Count -or
+        $package.sid -cnotmatch '\AS-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}\z' -or
+        $package.ops -isnot [string] -or $package.ops -cnotmatch '\A[a-f0-9]{64}\z' -or
+        $package.proof -isnot [pscustomobject] -or !$package.ops.Equals($package.proof.ops,[StringComparison]::Ordinal) -or
+        $package.publication -isnot [string] -or $package.publication -cnotmatch '\A[a-f0-9]{64}\z' -or
+        @($package.files.PSObject.Properties).Count -ne $leaves.Count -or
         @(Get-ChildItem -LiteralPath $Root -Force).Count -ne ($leaves.Count+1)) { throw 'Unexpected package' }
-    foreach ($leaf in $leaves) { Assert-FundingFile (Join-Path $Root $leaf) $package.files.$leaf }
+    foreach ($leaf in $leaves) {
+        if ($leaf -cnotin $package.files.PSObject.Properties.Name) { throw 'Unexpected funding member' }
+        Assert-FundingFile (Join-Path $Root $leaf) $package.files.$leaf
+    }
     return $package
+}
+
+function Assert-FundingObserver($Installed,$Package) {
+    $observer=Read-FundingManifest $Installed $Package.ops
+    if ($observer.build -cne 'b002864067a10759e00ad21753698ceb9fede5d3' -or
+        $observer.sid -cne $Package.sid -or $observer.version -ne 2) { throw 'Unexpected observer' }
+    Assert-FundingFile "$Installed\worker.ps1" ($observer.files.'ops-worker.ps1').ToLowerInvariant()
 }
 
 function Assert-FundingOwner($Owner,$Account,$Boot,$Now) {
@@ -67,6 +87,13 @@ function Write-FundingOnce($Path,[string]$Text) {
     Assert-AegisRegular $Path $false
     Assert-AegisPrivate $Path
     Assert-AegisTransport ([IO.File]::ReadAllText($Path).Equals($Text,[StringComparison]::Ordinal))
+}
+
+function New-FundingPrivateRun($Path) {
+    # The common directory helper accepts existing directories. An interrupted
+    # rehearsal must not reuse one, even when it stopped before writing a claim.
+    Assert-AegisTransport (!(Test-Path -LiteralPath $Path -ErrorAction Stop))
+    New-AegisPrivateDirectory $Path
 }
 
 function ConvertFrom-FundingOutput([string]$Text) {
@@ -109,6 +136,16 @@ function Invoke-FundingNode($Payload,$Private59) {
     }
 }
 
+function Assert-FundingGeneration($Ctx) {
+    $package=$Ctx.package
+    $null=Assert-FundingProof $package.proof
+    Assert-AegisTransport ($package.proof.ops -ceq $package.ops)
+    # A later scheduled backup may be current. Pin its exact receipt for this
+    # run, while the original publication remains part of the proof.
+    $digest=Assert-FundingCustody $Ctx.service $package.sid $package.proof -Worker
+    Assert-AegisTransport ($digest -is [string] -and $package.publication.Equals($digest,[StringComparison]::Ordinal))
+}
+
 function Confirm-FundingHost($Ctx,$Claim,$Now) {
     $bases=$Ctx.bases
     $sid=$Ctx.package.sid
@@ -116,6 +153,9 @@ function Confirm-FundingHost($Ctx,$Claim,$Now) {
         !(Get-RothOpsStop $bases.ops $sid $bases.prior))
     Assert-RothReaderText "$($Ctx.root)\HOLD" 'HELD' $sid
     Assert-FundingOwner $Claim $Ctx.expected $Ctx.package.boot $Now
+    Assert-AegisTransport ($Claim.close -ceq '2026-12-31' -and $Claim.next -ceq '2027-01-04' -and
+        $Claim.shared_sha256 -ceq $Ctx.package.proof.shared_sha256 -and $Claim.lineage -ceq $Ctx.package.proof.lineage)
+    Assert-FundingGeneration $Ctx
     $engine=Test-RothSupportEngine $Ctx.config
     $boot=([datetimeoffset]::new([datetime]::new([long]$engine.boot,[DateTimeKind]::Utc))).ToUnixTimeMilliseconds()
     Assert-AegisTransport ($boot -eq $Ctx.package.boot)
@@ -131,6 +171,7 @@ function Invoke-FundingReview($Ctx) {
     $private=$Ctx.private
     # A crash, operator cancellation or timeout consumes this request permanently.
     Assert-AegisTransport (@(Get-ChildItem -LiteralPath $private -Force).Count -eq 0)
+    Assert-FundingGeneration $Ctx
     Write-FundingOnce "$private\funding.claim" $package.run
     $owner=Read-RothProtectedInput "$($Ctx.root)\owner.bin" "AegisMaxRoth520:$($package.run)" $sid
     $intent=Read-RothProtectedInput "$($bases.reader)\binding.bin" "AegisMaxRoth59:$($Ctx.reader.run)" $sid
@@ -169,9 +210,7 @@ function Invoke-FundingWorker([string]$Digest520) {
     $pkg520=Read-FundingPackage $root520 $Digest520
     $installed515='C:\ProgramData\AegisMaxRoth515'
     # Verify the bootstrap before importing the prior reader. It then checks its transitive set.
-    $prior520=Read-FundingManifest $installed515 $pkg520.ops
-    if ($prior520.build -cne 'd65ad37f7072f6930d70a7cf7786870baaedd6e8') { throw 'Unexpected observer' }
-    Assert-FundingFile "$installed515\worker.ps1" ($prior520.files.'ops-worker.ps1').ToLowerInvariant()
+    Assert-FundingObserver $installed515 $pkg520
     . "$installed515\worker.ps1"
     $locations520=Get-RothOpsBases -Upgrade
     $ops520=Read-RothOpsPin $locations520 $pkg520.ops
@@ -190,6 +229,10 @@ function Invoke-FundingWorker([string]$Digest520) {
     foreach ($item520 in Get-ChildItem -LiteralPath $root520 -Force) {
         Assert-RothReaderAccess $item520.FullName $false $who520.Sid
     }
+    # The two service helpers are selected only by their fixed authenticated
+    # names, after the complete package, identity and ACL checks above.
+    . "$root520\watch_upgrade.ps1"
+    . "$root520\custody.ps1"
     $reader520=Read-RothReaderRelease $locations520.reader $who520.Sid $true
     $config520=[IO.File]::ReadAllText("$($locations520.support)\settings.json")|ConvertFrom-Json
     Assert-AegisTransport ($reader520.run -ceq $ops520.run -and $reader520.engine -ceq $ops520.engine -and
@@ -199,7 +242,7 @@ function Invoke-FundingWorker([string]$Digest520) {
         readerDir=Join-Path $who520.Local 'AegisMaxRoth59'
         service=Join-Path $who520.Local 'AegisMaxRoth55'
         private=Join-Path $who520.Local 'AegisMaxRoth520'}
-    New-AegisPrivateDirectory $ctx520.private
+    New-FundingPrivateRun $ctx520.private
     foreach ($dir520 in $ctx520.readerDir,$ctx520.service,$ctx520.private) {
         Assert-AegisRegular $dir520 $true
         Assert-AegisPrivate $dir520

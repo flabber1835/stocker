@@ -75,16 +75,26 @@ function run(io, review = inspect) {
   }
 }
 
-test("installed host sends 520 sizing, never the 515 observer's sizing or a fallback", async t => {
+async function installedHost(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "held-funding-")))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const [reader, observer, held] = ["59", "515", "520"].map(id => join(root, "AegisMaxRoth" + id))
   for (const path of [reader, observer, held]) mkdirSync(path)
-  // Relocate only the ProgramData prefix. All module routing and stdin framing stay intact.
+  const watch = join(root, "AegisMaxRoth55", "watch568")
+  mkdirSync(watch, { recursive: true })
+  for (const name of ["pipe.mjs", "guest.py"]) {
+    writeFileSync(join(watch, name), readFileSync(new URL("../aegis_roth/" + name, import.meta.url)))
+  }
+  writeFileSync(join(held, "funding_entry.py"), readFileSync(new URL("./funding_entry.py", import.meta.url)))
+  // Relocate ProgramData and expose the final transport call only on this synthetic copy.
   const host = readFileSync(new URL("./funding.mjs", import.meta.url), "utf8")
   const main = join(held, "funding.mjs")
-  writeFileSync(main, host.replace(/^const program = .*$/m, () => "const program = " + JSON.stringify(held)))
-  for (const [path, source] of [["pipe", "aegis_roth"], ["store", "aegis_roth"], ["runner", "aegis_ira"],
+  writeFileSync(main, host.replace(/^const program = .*$/m, () => "const program = " + JSON.stringify(held)) +
+    "\nexport { transfer }\n")
+  const pipe = new URL("../aegis_roth/pipe.mjs", import.meta.url)
+  writeFileSync(join(reader, "pipe.mjs"), `export {check, encode, hash} from ${JSON.stringify(pipe.href)}
+    export function execute(args, input, maximum, limit) { return {args, input, maximum, limit} }`)
+  for (const [path, source] of [["store", "aegis_roth"], ["runner", "aegis_ira"],
     ["bells", "aegis_corona"]]) {
     const url = new URL("../" + source + "/" + path + ".mjs", import.meta.url)
     writeFileSync(join(reader, path + ".mjs"), "export * from " + JSON.stringify(url.href))
@@ -96,12 +106,51 @@ test("installed host sends 520 sizing, never the 515 observer's sizing or a fall
     }
   }
   writeFileSync(join(observer, "sizing.py"), "unrelated old sizing")
-  const { inspect: packaged } = await import(pathToFileURL(main).href)
+  return { held, watch, host: await import(pathToFileURL(main).href) }
+}
+
+test("installed host sends 520 sizing, never the 515 observer's sizing or a fallback", async t => {
+  const { held, host: { inspect: packaged } } = await installedHost(t)
   assert.deepEqual(run(fixture(), packaged), run(fixture()))
   unlinkSync(join(held, "sizing.py"))
   const io = fixture()
   assert.throws(() => run(io, packaged), { code: "ENOENT" })
   assert.deepEqual(io.stages.map(x => x.mode), ["project"])
+})
+
+test("installed 59 transport prefixes only Shared projection and stops before sizing on a missing reader", async t => {
+  const { watch, host } = await installedHost(t)
+  const path = join(watch, "watch568.bin")
+  const bundle = Buffer.from("synthetic offline reader")
+  writeFileSync(path, bundle)
+  const io = fixture()
+  const simulate = io.transfer
+  io.transfer = (mode, input, limit) => {
+    const sent = host.transfer(mode, input, limit)
+    assert.equal(sent.limit, limit)
+    assert.equal(sent.maximum, mode === "project" ? 524288 : 1024)
+    assert.deepEqual(sent.args, command(mode))
+    if (mode === "project") {
+      const [size, reader, packet] = sent.input.data
+      assert.equal(sent.input.data.length, 3)
+      assert.deepEqual(size, Buffer.from([0, 0, 0, bundle.length]))
+      assert.deepEqual(reader, bundle)
+      assert.equal(packet, input)
+      assert.ok(!packet.includes(io.request.provider.key) && !packet.includes(owner.cash))
+      unlinkSync(path)
+    } else assert.equal(sent.input, input)
+    return simulate(mode, input, limit)
+  }
+  assert.deepEqual(run(io, host.inspect), run(fixture()))
+  io.stages.length = 0
+  assert.throws(() => run(io, host.inspect), { code: "ENOENT" })
+  assert.equal(io.stages.length, 0)
+  writeFileSync(path, bundle)
+  const descriptor = { folder: "synthetic", item: { size: 27 } }
+  const streamed = host.transfer("project", { data: [descriptor] }, 30000)
+  assert.equal(streamed.input.data[2], descriptor)
+  unlinkSync(join(watch, "guest.py"))
+  assert.throws(() => host.command("project"), { code: "ENOENT" })
 })
 
 test("only the account guest has a network, with the original guest entry protections", () => {
@@ -112,6 +161,9 @@ test("only the account guest has a network, with the original guest entry protec
     const entry = args.at(-2)
     assert.match(entry, /sys\.flags\.isolated/)
     assert.match(entry, /sys\.addaudithook\(portable\._offline\)/)
+    assert.equal(entry.includes("def install_reader("), mode === "project")
+    assert.equal(entry.includes("    install_reader(sys.stdin.buffer)"), mode === "project")
+    assert.equal(args[args.indexOf("/usr/bin/timeout") + 3], mode === "size" ? "18s" : "63s")
     assert.equal(entry.includes("from aegis_ira.funding import compare"), mode !== "project")
     assert.equal(args.join(" ").includes(owner.cash), false)
     assert.ok(args.join(" ").length < 30000)

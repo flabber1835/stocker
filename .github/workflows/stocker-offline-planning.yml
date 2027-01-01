@@ -114,6 +114,7 @@ jobs:
           .\aegis_ops\test_alerts.ps1
           .\aegis_funding\test_worker.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_funding\test_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_funding\test_custody.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_timing\test_worker.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_timing\test_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_capture\test_task.ps1
