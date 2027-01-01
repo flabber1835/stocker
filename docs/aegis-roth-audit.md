@@ -78,3 +78,10 @@ retained identities against the configured exchange calendar, 60 voting
 helpers, the main book and the helpers that are still warming up. Propagate
 that count through image, boot and selection checks. A current 63-book proof
 continues to work. Never accept an arbitrary total as sufficient evidence.
+
+For an independent restore, compare the full validated result to the
+selected result by field name, value and type. A paged seed reads a sorted
+receipt while the guest constructs the same fields in calculation order.
+Object key order carries no economic information across those two producers.
+Keep exact bytes for the selection, seals, archive objects, page sequence
+and hashes. A missing, additional or unequal field blocks selection.

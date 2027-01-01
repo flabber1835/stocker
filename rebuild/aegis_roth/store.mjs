@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync,
   renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { capacity, check, decode, encode, hash, limit, object, sharedFile, transact } from "./pipe.mjs"
 
 // Leave room for day input, program, issuer directory and frame headers.
@@ -236,7 +237,7 @@ function publish(root, seed, { result, files, delta, staged }, previous, exchang
 
 export function restore(folder, row, exchange = transact) {
   const verified = exchange("restore", pins(row.result), readObjects(folder, row)).result
-  check(JSON.stringify(verified) === JSON.stringify(row.result))
+  check(isDeepStrictEqual(verified, row.result))
 }
 
 export function seedMarket(root, seed, exchange = transact) {

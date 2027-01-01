@@ -92,22 +92,32 @@ test("a paged seed requires stable inventory and complete staged replay", t => {
   const { seed, first } = sample()
   const names = [...first.files.keys()].sort()
   const fingerprint = hash(Buffer.from(names.join("\n")))
+  const receipt = Object.fromEntries(Object.keys(first.result).sort().map(k => [k, first.result[k]]))
+  assert.notEqual(JSON.stringify(receipt), JSON.stringify(first.result))
   const run = (different, replay) => seedMarket(root, seed, (action, selected, files, frame, key, probe, offset = 0) => {
     assert.deepEqual(selected, seed)
     if (action === "restore") {
       assert.deepEqual(files, first.files)
       if (!replay) throw Error("replay mismatch")
-      return first
+      return { result: replay }
     }
     assert.equal(action, "seed")
     const page = { count: names.length, offset, fingerprint: different && offset ? "0".repeat(64) : fingerprint }
-    return { result: { ...first.result, page },
+    return { result: { ...receipt, page },
       files: new Map(names.slice(offset, offset + 2).map(name => [name, first.files.get(name)])) }
   })
-  assert.throws(() => run(true, true))
+  assert.throws(() => run(true, first.result))
   assert.throws(() => run(false, false), /replay mismatch/)
+  const { voters, ...missing } = first.result
+  for (const result of [missing, { ...first.result, other: true }, { ...first.result, voters: String(voters) },
+    { ...first.result, trading_enabled: true }, { ...first.result, target: 0.5 }]) {
+    assert.throws(() => run(false, result), /Roth qualification blocked/)
+  }
   assert.ok(!existsSync(join(root, "current.json")))
-  assert.deepEqual(run(false, true), load(root, seed))
+  const row = run(false, first.result)
+  assert.deepEqual(row, load(root, seed))
+  assert.deepEqual(run(false, first.result), row)
+  assert.throws(() => run(false, missing), /Roth qualification blocked/)
 })
 
 test("heartbeat metadata, reboot and periodic scrubs fail closed on a same-size mutation", t => {

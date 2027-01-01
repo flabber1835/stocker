@@ -1,9 +1,13 @@
 #requires -Version 5.1
 # Load only inside Invoke-RothRateInstall. Reuse the demand job verifier,
 # registration, exclusive start and retirement with a distinct name and path.
-param([switch]$Replay,[switch]$Notices)
+param([switch]$Replay,[switch]$Notices,[switch]$Spin)
 . "$PSScriptRoot\task.ps1"
-if ($Notices) {
+if ($Spin) {
+    if (!$Replay -or !$Notices) { throw 'Invalid spin mode' }
+    function Get-RothCaptureTaskName { return 'Aegis 5.54 Roth Spin Review' }
+    function Get-RothCaptureFailure { return 554 }
+} elseif ($Notices) {
     function Get-RothCaptureTaskName { return 'Aegis 5.53 Roth Announcement Review' }
     function Get-RothCaptureFailure { return 553 }
 } elseif ($Replay) {
@@ -18,7 +22,7 @@ function Get-RothCapturePrivateRoot { return 'C:\Users\AegisSvc\AppData\Local\Ae
 function Assert-PreviousCaptureAbsent($Folder) {
     $all='Aegis 5.32 Roth Capture','Aegis 5.33 Roth Capture','Aegis 5.40 Roth Rate Review',
         'Aegis 5.44 Roth Rate Replay','Aegis 5.46 Roth Replay Diagnostic','Aegis 5.48 Roth Paired Replay',
-        'Aegis 5.53 Roth Announcement Review'
+        'Aegis 5.53 Roth Announcement Review','Aegis 5.54 Roth Spin Review'
     $self=Get-RothCaptureTaskName
     Assert-AegisTransport (@($Folder.GetTasks(1) | Where-Object {
         $_.Name -in $all -and $_.Name -ne $self

@@ -7,10 +7,10 @@ import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { command, decode, encode, hash } from "../aegis_roth/pipe.mjs"
-import { heldCommand, noticeCommand } from "./review.mjs"
+import { heldCommand, noticeCommand, spinCommand } from "./review.mjs"
 import { wire } from "./synthetic.mjs"
 import { seal } from "./vault.mjs"
-import { checkedNotices, verifyWitness } from "./witness.mjs"
+import { checkedNotices, checkedSpin, verifyWitness } from "./witness.mjs"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
 const one = "R548.ONE.63.60", two = "R548.TWO.63.60"
@@ -47,7 +47,8 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
   }
 
   function exchange(result, actual = result, status = 0) {
-    const args = result === "notices" ? noticeCommand(command, hashes) : heldCommand(command, hashes, result)
+    const build = result === "spin" ? spinCommand : result === "notices" ? noticeCommand : heldCommand
+    const args = build(command, hashes, result)
     assert.ok(args.includes("--net"))
     const source = args.at(-2)
     // Replace only the WSL entry point. Exercise the generated run and loader verbatim.
@@ -73,4 +74,11 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
   assert.equal(checkedNotices(exchange("notices")), "R553|T1:cash_dividends:2027-01-05:P:CHANGED:0001:rate=0.50>0.25")
   code.set("notices.py", Buffer.concat([notices, Buffer.from("\n")]))
   assert.equal(exchange("notices", "notices", 3).length, 0)
+  code.set("notices.py", notices)
+  const spin = fs.readFileSync(join(here, "spin.py"))
+  code.set("spin.py", spin)
+  hashes["spin.py"] = hash(spin)
+  assert.equal(checkedSpin(exchange("spin")), "R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000")
+  code.set("spin.py", Buffer.concat([spin, Buffer.from("\n")]))
+  assert.equal(exchange("spin", "spin", 3).length, 0)
 })

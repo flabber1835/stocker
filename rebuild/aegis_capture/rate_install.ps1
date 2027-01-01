@@ -15,9 +15,11 @@ function New-RothRatePackage($Check,[switch]$ReviewPinOnly,[switch]$ReplayPinOnl
     $replay=$Check.ContainsKey('reviewProgram') -and !$ReviewPinOnly
     Assert-AegisTransport ((!$ReplayPinOnly -and !$DiagnosticPinOnly) -or ($replay -and !($ReplayPinOnly -and $DiagnosticPinOnly)))
     $notices=$Check.ContainsKey('completedManifest')
+    $spin=$Check.ContainsKey('noticeManifest')
+    Assert-AegisTransport (!$spin -or $notices)
     Assert-AegisTransport (!$notices -or ($replay -and !$ReplayPinOnly -and !$DiagnosticPinOnly))
     $payload=[ordered]@{HOLD=[Text.Encoding]::ASCII.GetBytes('HELD')}
-    foreach ($leaf in (Get-RateFiles -Replay:$replay -Notices:$notices)) {
+    foreach ($leaf in (Get-RateFiles -Replay:$replay -Notices:$notices -Spin:$spin)) {
         $path=switch ($leaf) {
             'worker.ps1' { "$PSScriptRoot\rate_worker.ps1" }
             'proof.ps1' { "$PSScriptRoot\worker.ps1" }
@@ -57,6 +59,11 @@ function New-RothRatePackage($Check,[switch]$ReviewPinOnly,[switch]$ReplayPinOnl
         $record.paired=$Check.paired
         $record.pairedRun=$Check.pairedRun
         $record.historicalSelection=$Check.historicalSelection
+    }
+    if ($spin) {
+        $record.notice=$Check.notice
+        $record.noticeRun=$Check.noticeRun
+        $record.noticeSelection=$Check.noticeSelection
     }
     $payload['release.json']=[Text.Encoding]::ASCII.GetBytes(($record|ConvertTo-Json -Compress -Depth 4))
     $Check.pin=Get-RothFundingDigest $payload['release.json']
@@ -128,7 +135,9 @@ function Confirm-RothRateHost($Folder,$Check,[switch]$Completed) {
         $Check.selection=$selectionPin
     }
     Assert-RateCustody $root $evidence $Check $Check.seed
-    if ($Check.ContainsKey('completedManifest')) {
+    if ($Check.ContainsKey('noticeManifest')) {
+        Confirm-RothSpinProof $Check $Check.completedManifest $Check.noticeManifest
+    } elseif ($Check.ContainsKey('completedManifest')) {
         $null=Confirm-RothNoticesProof $Check $Check.completedManifest
     } elseif ($Check.ContainsKey('reviewProgram')) {
         Confirm-RothPriorReview $Check
@@ -140,9 +149,12 @@ function Confirm-RothRateHost($Folder,$Check,[switch]$Completed) {
 
 function Read-RateResult($Check) {
     if ($Check.ContainsKey('completedManifest')) {
+        $spin=$Check.ContainsKey('noticeManifest')
+        $name=if ($spin) { 'spin' } else { 'notice' }
         Assert-CapturePrivate $Check.private $true $Check.sid
         Assert-AegisTransport (@(Get-ChildItem -LiteralPath $Check.private -Force).Count -eq 2 -and
-            (Read-CaptureText "$($Check.private)\notice.claim" 32 $Check.sid) -ceq $Check.run)
+            (Read-CaptureText "$($Check.private)\$name.claim" 32 $Check.sid) -ceq $Check.run)
+        if ($spin) { return Confirm-SpinCode (Read-CaptureText "$($Check.private)\spin.code" 128 $Check.sid) }
         return Confirm-NoticeCode (Read-CaptureText "$($Check.private)\notice.code" 8192 $Check.sid)
     }
     return Read-RateOutcome $Check.private $Check.sid $Check.run -Replay:($Check.ContainsKey('reviewProgram'))
@@ -156,7 +168,9 @@ function Invoke-RothRateStep($Scheduler,$Check,[switch]$CheckOnly) {
     $account="$env:COMPUTERNAME\AegisSvc"
     $replay=$Check.ContainsKey('reviewProgram')
     $notices=$Check.ContainsKey('completedManifest')
-    $operation=if ($notices) { 'announcement review' } elseif ($replay) { 'paired replay' } else { 'comparison' }
+    $spin=$Check.ContainsKey('noticeManifest')
+    $operation=if ($spin) { 'spin-off review' } elseif ($notices) { 'announcement review' }
+        elseif ($replay) { 'paired replay' } else { 'comparison' }
     $credential=Get-Credential -UserName $account -Message "AegisSvc password for one offline $operation of held market evidence. No broker access or trading."
     try {
         try {
@@ -165,7 +179,7 @@ function Invoke-RothRateStep($Scheduler,$Check,[switch]$CheckOnly) {
             Confirm-RothRateHost $folder $Check
             $payload=New-RothRatePackage $Check
             Publish-RothCapturePackage $Check $payload
-            $null=Read-RatePackage (Get-RothCaptureProgram) $Check.pin -Replay:$replay -Notices:$notices
+            $null=Read-RatePackage (Get-RothCaptureProgram) $Check.pin -Replay:$replay -Notices:$notices -Spin:$spin
             Register-RothCaptureJob $Scheduler $folder $Check $credential
         } finally { if ($credential) { $credential.Password.Dispose() } }
         Start-RothCaptureJob $folder $Check
@@ -192,8 +206,17 @@ function Invoke-RothNoticeInstall($SignedBuild,$sid59,$anchor59,$CompletedManife
     return Invoke-RothRateInstall $SignedBuild $sid59 $anchor59 -Replay -CheckOnly:$CheckOnly -CompletedManifest $CompletedManifest
 }
 
-function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly,[switch]$Replay,$CompletedManifest) {
+function Invoke-RothSpinInstall($SignedBuild,$sid59,$anchor59,$CompletedManifest,$NoticeManifest,[switch]$CheckOnly) {
+    if ($CompletedManifest -isnot [string] -or
+        !$CompletedManifest.Equals('638d8a64dad5c9df3af435e6a2659dcae2a221f391260b78d2067262303bcdbc',[StringComparison]::Ordinal) -or
+        $NoticeManifest -isnot [string] -or $NoticeManifest -cnotmatch '\A[a-f0-9]{64}\z') { throw 'Missing spin proof' }
+    return Invoke-RothRateInstall $SignedBuild $sid59 $anchor59 -Replay -CheckOnly:$CheckOnly `
+        -CompletedManifest $CompletedManifest -NoticeManifest $NoticeManifest
+}
+
+function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly,[switch]$Replay,$CompletedManifest,$NoticeManifest) {
     $notices=$PSBoundParameters.ContainsKey('CompletedManifest')
+    $spin=$PSBoundParameters.ContainsKey('NoticeManifest')
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
     try {
@@ -219,7 +242,12 @@ function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly
             . "$PSScriptRoot\paired_proof.ps1"
             . "$PSScriptRoot\notices_proof.ps1"
         }
-        . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay -Notices:$notices
+        if ($spin) {
+            Assert-AegisTransport ($notices -and $NoticeManifest -is [string] -and $NoticeManifest -cmatch '\A[a-f0-9]{64}\z')
+            . "$PSScriptRoot\spin_protocol.ps1"
+            . "$PSScriptRoot\spin_proof.ps1"
+        }
+        . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay -Notices:$notices -Spin:$spin
         . "$PSScriptRoot\rate_worker.ps1"
         Assert-AegisTransport ($PSVersionTable.PSVersion.Major -eq 5 -and
             $SignedBuild -is [string] -and $SignedBuild -cmatch '\A[a-f0-9]{40}\z' -and
@@ -244,7 +272,12 @@ function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly
             $check540.pairedProgram=Get-RateProgram -Replay
             $check540.pairedPrivate='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth548'
         }
-        Assert-AegisTransport ((Get-RothCaptureProgram) -ceq (Get-RateProgram -Replay:$Replay -Notices:$notices))
+        if ($spin) {
+            $check540.noticeManifest=$NoticeManifest
+            $check540.noticeProgram=Get-RateProgram -Replay -Notices
+            $check540.noticePrivate='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth553'
+        }
+        Assert-AegisTransport ((Get-RothCaptureProgram) -ceq (Get-RateProgram -Replay:$Replay -Notices:$notices -Spin:$spin))
         return Invoke-RothRateStep (Get-AegisRecoveryScheduler) $check540 -CheckOnly:$CheckOnly
     } catch { throw 'Held offline comparison blocked' }
 }

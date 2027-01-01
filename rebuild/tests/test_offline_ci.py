@@ -45,6 +45,11 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[storage]",
     "tests.test_aegis_roth_runtime::test_packaged_rule_loads_without_checkout",
     "tests.test_roth_reviewed_restore::test_reviewed_close_detached_restore_and_january_projection",
+    "tests.test_roth_spin_restore::test_spin_detached_watch_ex_date_and_next_restart",
+    "tests.test_roth_spin::test_matching_spin_requires_two_cold_builds_and_existing_paths_stay_held",
+    "tests.test_roth_spin::test_ex_date_uses_new_terms_once_and_old_or_missing_terms_still_block",
+    "tests.test_roth_spin::test_identity_or_exposure_disagreement_stops_comparison[entry]",
+    "tests.test_roth_spin::test_failed_conditional_replay_never_reports_a_match[changed-frame-28]",
     "tests.test_roth_announcements::test_real_trace_is_held_on_original_replay_and_separate_protocol_reports",
     "tests.test_roth_announcements::test_ordinary_success_cannot_become_an_announcement_report",
     "tests.test_roth_announcements::test_only_exact_refusal_and_unchanged_inputs_after_cleanup[scratch]",
@@ -105,6 +110,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_roth_rate_replay::test_preserve",
     "tests.test_roth_reviewed::test_preserve",
     "tests.test_roth_reviewed_restore::test_preserve",
+    "tests.test_roth_spin::test_preserve",
     "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history",
     "tests.test_aegis_archive_days::test_day[True]",
     "tests.test_aegis_preserve_epoch::test_preserve",
@@ -143,7 +149,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 80
+    assert len(offline_ci.REQUIRED) == 85
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
@@ -196,6 +202,7 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
                    "aegis_capture/diagnose.py",
                    "aegis_capture/difference.py", "aegis_capture/preserve.py", "aegis_capture/rate.py",
                    "aegis_capture/rate_rule.py", "aegis_capture/replay.py",
+                   "aegis_capture/spin.py",
                    "stocker_batch/aegis_reviewed.py", "aegis_backup/roth_runtime.py",
                    "aegis_ops/ops_entry.py", "aegis_ira/evidence.py", "aegis_ira/broker.py", "aegis_ira/execution.py",
                    "aegis_ira/execution_recovery.py", "aegis_ira/vault.py", "aegis_ira/transition.py",
