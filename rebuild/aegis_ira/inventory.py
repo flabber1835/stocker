@@ -102,6 +102,7 @@ class FilledOrder(_Private):
     offset_ns: guard.OffsetNs = 0
     order_times: tuple[tuple[datetime, guard.OffsetNs], ...] = Field(
         default=(), max_length=2, exclude_if=lambda values: not values)
+    first_fill_by: tuple[datetime, guard.OffsetNs] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Posting(Activity):
@@ -401,8 +402,12 @@ def _match_order(order, rows, observed):
         previous = max(previous, instant)
     final = (_utc(order.filled), order.offset_ns)
     _check(order.quantity > 0 and order.gross > 0 and previous <= final <= (observed, 0))
+    components = sorted(rows, key=lambda item: item.cumulative)
+    if order.first_fill_by is not None:
+        stamp, offset = order.first_fill_by
+        _check(components and components[0].instant <= (_utc(stamp), offset) <= final)
     quantity = amount = Decimal(0)
-    for row in sorted(rows, key=lambda item: item.cumulative):
+    for row in components:
         _fill_price(row.price, 12)
         _check(row.client is None or row.client == order.client)
         _check((row.asset, row.symbol, row.side) == (order.asset, order.symbol, order.side))

@@ -290,7 +290,7 @@ def unmatched(snapshot, orders):
 def test_absent_client_and_order_times_preserve_existing_images():
     order, first, last = split()
     snapshot = pair(read(rows=[first, last]))
-    assert {"client", "order_times"}.isdisjoint(order.model_dump(mode="json"))
+    assert {"client", "order_times", "first_fill_by"}.isdisjoint(order.model_dump(mode="json"))
     assert all("client" not in row for row in snapshot.model_dump(mode="json")["activities"])
     assert inv.verify_fills(snapshot, (order,)) is None
 
@@ -318,6 +318,18 @@ def test_each_supplied_client_must_match_the_expected_order(present):
 @pytest.mark.parametrize("invalid", [None, "", " ", "a b", "a\n", "x" * 49, True, 1, []])
 def test_explicit_invalid_fill_client_is_not_an_omission(invalid):
     rejects(read(rows=[dict(fill(), client_order_id=invalid)]))
+
+
+def test_earliest_positive_order_report_bounds_the_first_component():
+    order, first, last = split()
+    first["transaction_time"] = "2027-01-04T14:32:59.999500002Z"
+    snapshot = pair(read(rows=[last, first]))
+    t, ns = guard.fill_time(first["transaction_time"])
+    for bound in [(t, ns), (t, ns + 1), (order.filled, order.offset_ns)]:
+        expected = order.model_copy(update=dict(first_fill_by=bound))
+        assert inv.verify_fills(snapshot, (expected,)) is None
+    for bound in [(t, ns - 1), (order.filled, 0), (t, True), (t.replace(tzinfo=None), ns)]:
+        unmatched(snapshot, (order.model_copy(update=dict(first_fill_by=bound)),))
 
 
 def test_each_order_time_is_bounded_by_dispatch_and_first_component_to_the_nanosecond():

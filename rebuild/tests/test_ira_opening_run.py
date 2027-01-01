@@ -177,6 +177,7 @@ class Opening:
         self.expected += (inventory.FilledOrder(
             order=seen.broker, asset=command.asset, symbol=command.symbol, side=command.side,
             client=broker.client_id(command), order_times=seen.order_times(),
+            first_fill_by=seen.first_fill_by,
             quantity=seen.quantity, price=seen.price, gross=command.size,
             sent=delivery.attempted_at.astimezone(UTC),
             filled=seen.filled, offset_ns=seen.offset_ns,
@@ -347,7 +348,7 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, monkey
 
 
 @pytest.mark.parametrize("fault", [
-    "account_id", "order_id", "submitted_at", "client_order_id", "first_execution",
+    "account_id", "order_id", "submitted_at", "client_order_id", "first_execution", "late_partial",
 ])
 def test_contradiction_on_first_buy_survives_cold_restore(disposable_databases, fault):
     binding = ex.Binding(account=ACCOUNT, first=FIRST, capital=CAPITAL, compound=True,
@@ -359,7 +360,7 @@ def test_contradiction_on_first_buy_survives_cold_restore(disposable_databases, 
             return db
 
         db = fresh()
-        market, plan, run = prepare(db, binding, "0.55")
+        market, plan, run = prepare(db, binding, "0.55", polls=2 if fault == "late_partial" else 1)
         peer = broker.synthetic(ACCOUNT, run.wire)
 
         def step():
@@ -382,11 +383,18 @@ def test_contradiction_on_first_buy_survives_cold_restore(disposable_databases, 
             order[fault] = (run.now + timedelta(days=2)).isoformat()
         elif fault == "first_execution":
             order["submitted_at"] = order["filled_at"].isoformat()  # After the first partial.
+        elif fault == "late_partial":
+            # The account later places the earliest component after a known partial.
+            final = order.copy()
+            order.update(status="partially_filled", filled_qty=run.fills[1]["qty"],
+                         filled_avg_price=run.fills[1]["price"], filled_at=order["filled_at"] - 11 * MS)
+            assert step() == "partial"
+            order.update(final)
         else:
             run.fills[0]["client_order_id"] = client
             run.fills[1]["client_order_id"] = broker.client_id(second)
 
-        if fault in ("first_execution", "client_order_id"):
+        if fault in ("first_execution", "client_order_id", "late_partial"):
             # A final fill is known, but the required activity check contradicts it.
             assert step() == "filled"
             run.confirm_fill(db, first)

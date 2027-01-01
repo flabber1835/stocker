@@ -320,9 +320,10 @@ def _order_time(seen, opening, issued, attempted, received):
                  and (received is None or seen.first_fill_by <= (received, 0))
                  and (seen.lower_bound is None or seen.first_fill_by <= seen.lower_bound))
     times = seen.order_times()
-    if not times:
+    if not times and not seen.lower_bound:
         return
     close = closing_calendar(opening).session_close(opening).to_pydatetime()
+    _require(seen.lower_bound is None or seen.lower_bound <= (close, 0))
     _require(issued <= lower and (attempted is None) == (received is None))
     _require(all((lower, 0) <= stamp <= (close, 0)
                  and (received is None or stamp <= (received, 0))

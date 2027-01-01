@@ -389,6 +389,28 @@ def test_sale_without_proceeds_reuse_does_not_require_permission(disposable_data
         assert peer.calls == ["GET", "POST"]
 
 
+@pytest.mark.parametrize("after_close", [False, True])
+def test_pending_sale_checks_fill_time_before_the_fee_arrives(disposable_database, disposable_databases, after_close):
+    plan, before, start = sample("sale")
+    peer = Fixture(status="accepted")
+    adapter = broker.synthetic(BINDING.account, peer)
+    close = ex.closing_calendar(plan.opening).session_close(plan.opening).to_pydatetime()
+    with psycopg.connect(disposable_database, autocommit=True) as conn:
+        ex.initialize(conn, BINDING)
+        sale, = dispatch.begin(conn, BINDING, plan, before, start, eligible=permit(plan, start))
+        assert dispatch.step(conn, BINDING, plan, adapter, lambda: before, lambda: start,
+                             eligible=lambda: permit(plan, start)) == "pending"
+        stamp = close.strftime("%Y-%m-%dT%H:%M:%S.000000001Z") if after_close else close.isoformat()
+        peer.first.update(status="partially_filled", filled_qty="1", filled_avg_price="100", filled_at=stamp)
+        state = dispatch.step(conn, BINDING, plan, adapter, lambda: pytest.fail("lookup only"),
+                              lambda: close + timedelta(minutes=1))
+        assert state == ("conflict" if after_close else "pending")
+        assert ex.halted(conn, BINDING) == ("invalid_fill" if after_close else None)
+        assert ex.status(conn, BINDING, sale) == "unknown"
+        assert peer.calls == ["GET", "POST", "GET"]
+        replay(conn, disposable_databases)
+
+
 def test_pending_sale_is_polled_without_new_permission(disposable_database):
     plan, before, start = sample("sale")
     peer = Fixture(status="accepted")

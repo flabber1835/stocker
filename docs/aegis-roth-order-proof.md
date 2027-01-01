@@ -55,6 +55,14 @@ decoded answer separately on a conflict, and recheck the bound against
 prior partial receipts during replay. An older fenced archive without
 this field gains no additional precision or authority.
 
+Carry that bound into the independent activity check. The first component
+in cumulative quantity order must have executed by the earliest positive
+observation, even when the last execution and total cost match exactly.
+An earlier execution is possible when the first poll already reported
+several fills. Apply the journal's inclusive session close to an observed
+execution even when the fee is missing and no receipt can yet be made.
+The poll reporting a valid execution may arrive later.
+
 Creation also precedes the first observed acknowledgment, even when it
 reported zero shares. Retain that first local observation time on timed
 deliveries. It does not constrain a later submission of a queued order.
