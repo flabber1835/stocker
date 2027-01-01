@@ -93,16 +93,12 @@ def _current(ledger, binding, plan):
     for command in commands:
         delivery = ex._delivery(ledger, command)
         result = receipts[command]
-        if result[0] == "partial":
-            ex._delivery_time(delivery, result, journal._original(ledger, command)[1])
+        if result[0] in ("partial", "filled"):
+            original = journal._original(ledger, command)[1]
+            ex._observation(command, delivery, result, original)
         if result[0] == "filled":
             _require(not ready and delivery.attempted and delivery.seen and delivery.seen.status == "filled")
-            receipt = delivery.seen.receipt(command)
-            _require(receipt is not None and delivery.attempted_at and delivery.seen_at)
-            original = journal._original(ledger, command)[1]
-            _require(result == journal._receipt(command, original, receipt.outcome, receipt.broker,
-                                               receipt.quantity, receipt.gross, receipt.fee, receipt.filled, None))
-            _require(delivery.seen.within(delivery.attempted_at, delivery.seen_at))
+            _require(delivery.attempted_at and delivery.seen_at)
             if command in group:
                 _require(delivery.attempted_at >= earliest)
                 earliest = delivery.seen_at

@@ -287,6 +287,64 @@ def unmatched(snapshot, orders):
         inv.verify_fills(snapshot, orders)
 
 
+def test_absent_client_and_order_times_preserve_existing_images():
+    order, first, last = split()
+    snapshot = pair(read(rows=[first, last]))
+    assert {"client", "order_times"}.isdisjoint(order.model_dump(mode="json"))
+    assert all("client" not in row for row in snapshot.model_dump(mode="json")["activities"])
+    assert inv.verify_fills(snapshot, (order,)) is None
+
+
+@pytest.mark.parametrize("present", [(), (0,), (1,), (0, 1)])
+def test_each_supplied_client_must_match_the_expected_order(present):
+    order, *rows = split()
+    client = "R512-" + "a" * 43
+    expected = order.model_copy(update=dict(client=client))
+    for i in present:
+        rows[i]["client_order_id"] = client
+    snapshot = pair(read(rows=rows))
+    assert sum(row.client == client for row in snapshot.activities) == len(present)
+    assert inv.verify_fills(snapshot, (expected,)) is None
+    if present:
+        # Even two identical peer echoes cannot establish the journal's client ID.
+        unmatched(snapshot, (order,))
+        unmatched(snapshot, (order.model_copy(update=dict(client=client.upper())),))
+        for i in present:
+            changed = deepcopy(rows)
+            changed[i]["client_order_id"] = "another-order"
+            unmatched(pair(read(rows=changed)), (expected,))
+
+
+@pytest.mark.parametrize("invalid", [None, "", " ", "a b", "a\n", "x" * 49, True, 1, []])
+def test_explicit_invalid_fill_client_is_not_an_omission(invalid):
+    rejects(read(rows=[dict(fill(), client_order_id=invalid)]))
+
+
+def test_each_order_time_is_bounded_by_dispatch_and_first_component_to_the_nanosecond():
+    order, first, last = split()
+    first["transaction_time"] = "2027-01-04T14:32:59.999500002Z"
+    snapshot = pair(read(rows=[last, first]))
+    sent = (order.sent, 0)
+    first_fill = guard.fill_time(first["transaction_time"])
+    for times in [(sent,), (first_fill,), (sent, first_fill), (first_fill, sent)]:
+        expected = order.model_copy(update=dict(order_times=times))
+        assert inv.verify_fills(snapshot, (expected,)) is None
+    # Both invalid times are still earlier than the final execution.
+    for invalid in [(order.sent, -1), (first_fill[0], first_fill[1] + 1)]:
+        for times in [(invalid,), (invalid, sent), (sent, invalid)]:
+            unmatched(snapshot, (order.model_copy(update=dict(order_times=times)),))
+
+
+@pytest.mark.parametrize("times", [
+    ((START - MS, 0),) * 3, ((START - MS, True),), ((START - MS, 1),), ((START - MS, -1000),),
+    (((START - MS).replace(tzinfo=None), 0),),
+    (((START - MS).astimezone(timezone(timedelta(hours=-8))), 0),),
+])
+def test_invalid_copied_order_times_are_rechecked(times):
+    order, first, last = split()
+    unmatched(pair(read(rows=[first, last])), (order.model_copy(update=dict(order_times=times)),))
+
+
 def test_match_interleaved_orders_by_id_and_cumulative_quantity_including_same_instant():
     sale, a, b = split()
     buy, c, d = split(UUID(int=302), NEW, "buy")

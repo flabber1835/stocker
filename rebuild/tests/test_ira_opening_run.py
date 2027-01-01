@@ -176,6 +176,7 @@ class Opening:
         assert delivery.attempted_at.utcoffset() is not None
         self.expected += (inventory.FilledOrder(
             order=seen.broker, asset=command.asset, symbol=command.symbol, side=command.side,
+            client=broker.client_id(command), order_times=seen.order_times(),
             quantity=seen.quantity, price=seen.price, gross=command.size,
             sent=delivery.attempted_at.astimezone(UTC),
             filled=seen.filled, offset_ns=seen.offset_ns,
@@ -310,6 +311,14 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, monkey
                 assert run.lookups[-1] == broker.client_id(cmd)
                 assert len(run.orders) == index + 1 and cmd.asset not in run.positions
             run.fill(cmd, split=split)
+            if split and not fault:
+                client = broker.client_id(cmd)
+                for component in run.fills[-2:]:
+                    component["client_order_id"] = client
+                attempt = ex._delivery(db, cmd).attempted_at.astimezone(UTC)
+                # Supply the time only at lookup, with two matched activity IDs.
+                run.orders[client].update(account_id=str(binding.account), created_at=attempt.isoformat(),
+                                          submitted_at=run.fills[-1]["transaction_time"])
             assert step() == "filled"
             run.confirm_fill(db, cmd)
             assert run.lookups[-1] == broker.client_id(cmd)
@@ -335,6 +344,64 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, monkey
             assert ex.status(restored, binding, commands[2]) == "ready"
         if not fault:
             assert all(ex.status(restored, binding, cmd) == "filled" for cmd in commands)
+
+
+@pytest.mark.parametrize("fault", [
+    "account_id", "order_id", "submitted_at", "client_order_id", "first_execution",
+])
+def test_contradiction_on_first_buy_survives_cold_restore(disposable_databases, fault):
+    binding = ex.Binding(account=ACCOUNT, first=FIRST, capital=CAPITAL, compound=True,
+                         mandate="f" * 64, reuse_posted=False)
+    with ExitStack() as stack:
+        def fresh():
+            db = stack.enter_context(psycopg.connect(disposable_databases(), autocommit=True))
+            ex.initialize(db, binding)
+            return db
+
+        db = fresh()
+        market, plan, run = prepare(db, binding, "0.55")
+        peer = broker.synthetic(ACCOUNT, run.wire)
+
+        def step():
+            return dispatch.step(db, binding, plan, peer, run.evidence, lambda: run.now,
+                                 send_before=run.window.end)
+
+        run.reserve()
+        commands = dispatch.begin(db, binding, plan, run.evidence(), run.now)
+        run.complete()
+        assert len(commands) == 20
+        first, second = commands[:2]
+        run.reserve()
+        assert step() == "pending"
+        run.fill(first, split=True)
+        client = broker.client_id(first)
+        order = run.orders[client]
+        if fault in ("account_id", "order_id"):
+            order[fault] = str(UUID(int=999999))
+        elif fault == "submitted_at":
+            order[fault] = (run.now + timedelta(days=2)).isoformat()
+        elif fault == "first_execution":
+            order["submitted_at"] = order["filled_at"].isoformat()  # After the first partial.
+        else:
+            run.fills[0]["client_order_id"] = client
+            run.fills[1]["client_order_id"] = broker.client_id(second)
+
+        if fault in ("first_execution", "client_order_id"):
+            # A final fill is known, but the required activity check contradicts it.
+            assert step() == "filled"
+            run.confirm_fill(db, first)
+            run.complete()
+            run.reserve()
+            assert step() == "held" and run.rejected == "Unreconciled simulated fill"
+            state, reason = "filled", "stage_evidence"
+        else:
+            assert step() == "conflict"
+            state, reason = "unknown", "invalid_order"
+        assert ex.halted(db, binding) == reason and len(run.orders) == 1
+        _, restored = roundtrip(db, fresh, binding, market, dict(objects=Objects(), pins=Pins()))
+        assert ex.status(restored, binding, first) == state
+        assert ex.status(restored, binding, second) == "ready"
+        assert sum(kind == "POST" for _, kind in run.events) == 1
 
 
 def test_dropped_tenth_response_reconnects_without_resubmission(disposable_databases):

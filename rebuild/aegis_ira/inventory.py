@@ -67,8 +67,12 @@ class Activity(_Private):
     digest: guard.Digest
 
 
+_Client = Annotated[str, Field(min_length=1, max_length=48, pattern=r"^[!-~]+$")]
+
+
 class Fill(Activity):
     order: UUID
+    client: _Client | None = Field(default=None, exclude_if=lambda value: value is None)
     symbol: str
     side: Literal["buy", "sell"]
     event: Literal["partial_fill", "fill"]
@@ -86,6 +90,7 @@ class Fill(Activity):
 
 class FilledOrder(_Private):
     order: UUID
+    client: _Client | None = Field(default=None, exclude_if=lambda value: value is None)
     asset: UUID
     symbol: str
     side: Literal["buy", "sell"]
@@ -95,6 +100,8 @@ class FilledOrder(_Private):
     sent: datetime
     filled: datetime
     offset_ns: guard.OffsetNs = 0
+    order_times: tuple[tuple[datetime, guard.OffsetNs], ...] = Field(
+        default=(), max_length=2, exclude_if=lambda values: not values)
 
 
 class Posting(Activity):
@@ -223,6 +230,9 @@ def _activity(row, account, read):
     order = None if row.get("order_id") is None else _id(row["order_id"])
     if kind == "FILL":
         _check(row.get("asset_class", "us_equity") == "us_equity" and guard.valid_paper_symbol(row["symbol"]))
+        if "client_order_id" in row:
+            _check(row["client_order_id"] is not None)
+            values["client"] = row["client_order_id"]
         executed, offset = guard.fill_time(row["transaction_time"])
         fill = Fill(**values, order=order, symbol=row["symbol"], side=row["side"], event=row["type"],
                     executed=executed, offset_ns=offset, price=_amount(row["price"]),
@@ -383,12 +393,18 @@ def _fill_price(value, places):
 
 def _match_order(order, rows, observed):
     _fill_price(order.price, 18)
-    previous = (_utc(order.sent), 0)
+    sent = previous = (_utc(order.sent), 0)
+    # Creation and submission each precede the first execution, in either order.
+    for stamp, offset in order.order_times:
+        instant = (_utc(stamp), offset)
+        _check(sent <= instant)
+        previous = max(previous, instant)
     final = (_utc(order.filled), order.offset_ns)
     _check(order.quantity > 0 and order.gross > 0 and previous <= final <= (observed, 0))
     quantity = amount = Decimal(0)
     for row in sorted(rows, key=lambda item: item.cumulative):
         _fill_price(row.price, 12)
+        _check(row.client is None or row.client == order.client)
         _check((row.asset, row.symbol, row.side) == (order.asset, order.symbol, order.side))
         _utc(row.executed)
         _check(previous <= row.instant <= final)

@@ -65,6 +65,11 @@ def _invalid(_):
     raise ValueError("invalid JSON")
 
 
+def _exact(pair):
+    _require(type(pair) is tuple and len(pair) == 2 and type(pair[0]) is datetime
+             and pair[0].utcoffset() == timedelta(0) and type(pair[1]) is int and -999 <= pair[1] <= 0)
+
+
 class Observation(Record):
     broker: UUID
     status: Literal["new", "pending_new", "accepted", "pending_cancel", "partially_filled",
@@ -75,9 +80,26 @@ class Observation(Record):
     offset_ns: OffsetNs = 0
     fee: Money | None
     last_known: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
+    created_at: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
+    submitted_at: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
+    first_fill_by: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
+    acknowledged_by: datetime | None = Field(default=None, exclude_if=lambda t: t is None)
+    quantity_by: datetime | None = Field(default=None, exclude_if=lambda t: t is None)
+
+    def order_times(self) -> tuple[tuple[datetime, int], ...]:
+        return tuple(t for t in (self.created_at, self.submitted_at) if t is not None)
 
     @model_validator(mode="after")
     def _check_time(self):
+        for pair in self.order_times():
+            _exact(pair)
+        if self.acknowledged_by is not None:
+            _require(self.acknowledged_by.utcoffset() == timedelta(0))
+        if self.quantity_by is not None:
+            _require(self.quantity > 0 and self.quantity_by.utcoffset() == timedelta(0))
+        if self.first_fill_by is not None:
+            _exact(self.first_fill_by)
+            _require(self.quantity > 0)
         if self.filled is None:
             _require(self.offset_ns == 0)
         if self.last_known is not None:
@@ -144,7 +166,9 @@ def decode(intent, raw: bytes, *, fees=None, timestamps=None) -> Observation:
                 _require(row[field] == value)
         _require(row.get("notional" if intent.side == "sell" else "qty") is None)
         broker = UUID(row["id"])
-        _require(row["id"] == str(broker))
+        _require(row["id"] == str(broker)
+                 and ("order_id" not in row or row["order_id"] == row["id"])
+                 and ("account_id" not in row or row["account_id"] == str(intent.account)))
         quantity = _number(row["filled_qty"])
         price = None if row["filled_avg_price"] is None else _number(row["filled_avg_price"])
         stamp, offset = (None, 0) if row["filled_at"] is None else fill_time(row["filled_at"])
@@ -152,14 +176,17 @@ def decode(intent, raw: bytes, *, fees=None, timestamps=None) -> Observation:
         if extra is not None:
             if type(extra) is datetime:
                 extra = extra, 0
-            _require(type(extra) is tuple and len(extra) == 2 and type(extra[0]) is datetime
-                     and extra[0].utcoffset() == timedelta(0) and type(extra[1]) is int and -999 <= extra[1] <= 0
-                     and (stamp is None or (stamp, offset) == extra))
+            _exact(extra)
+            _require(stamp is None or (stamp, offset) == extra)
             stamp, offset = extra
         fee = (fees or {}).get(broker, Decimal(0) if intent.side == "buy" else None)
         result = Observation(broker=broker, status=row["status"], quantity=quantity,
                              price=price, filled=stamp, offset_ns=offset,
+                             created_at=None if row.get("created_at") is None else fill_time(row["created_at"]),
+                             submitted_at=None if row.get("submitted_at") is None else fill_time(row["submitted_at"]),
                              fee=fee if quantity else None)
+        if result.instant is not None:
+            _require(all(t <= result.instant for t in result.order_times()))
         result.receipt(intent)
         return result
     except Exception:

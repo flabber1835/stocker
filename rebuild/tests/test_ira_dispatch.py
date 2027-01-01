@@ -465,6 +465,135 @@ def test_partial_then_final_never_repeats_original_post(db, disposable_databases
     replay(db, disposable_databases)
 
 
+@pytest.mark.parametrize("key", ["created_at", "submitted_at"])
+@pytest.mark.parametrize("delta", [-1, 1])
+def test_zero_fill_ack_bound_to_attempt_and_receipt(db, disposable_databases, key, delta):
+    when = (NOW + timedelta(microseconds=delta)).isoformat()
+    peer = Fixture(status="accepted", failure=lambda order: order.update({key: when}))
+    assert step(db, peer) == "conflict"
+    assert ex.halted(db, BINDING) == "invalid_fill"
+    assert ex.status(db, BINDING, ex.lookup(db, BINDING, PLAN)[0]) == "unknown"
+    assert peer.calls == ["GET", "POST"]
+    replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("key", ["created_at", "submitted_at"])
+def test_omission_preserves_order_time_and_cannot_hide_a_later_change(db, disposable_databases, key):
+    peer = Fixture(status="accepted", failure=lambda order: order.update({key: NOW.isoformat()}))
+    assert step(db, peer) == "pending"
+    first, _ = ex.lookup(db, BINDING, PLAN)
+    del peer.first[key]
+    later = NOW + timedelta(seconds=1)
+    assert step(db, peer, stamp=later) == "pending"
+    seen = ex._delivery(db, first).seen
+    assert getattr(seen, key) == (NOW, 0)
+    assert not ex._consistent(seen, seen.model_copy(update={key: None}))
+    peer.first[key] = NOW.strftime("%Y-%m-%dT%H:%M:%S.000000001Z")
+    assert step(db, peer, stamp=later) == "conflict"
+    assert ex.halted(db, BINDING) == "conflict"
+    assert ex._delivery(db, first).seen == seen
+    assert peer.calls.count("POST") == 1
+    replay(db, disposable_databases)
+
+
+def test_later_reported_submission_must_precede_the_prior_partial(db, disposable_databases):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    stamp = NOW.strftime("%Y-%m-%dT%H:%M:%S.000000")
+    later = NOW + timedelta(microseconds=1)
+    peer.first.update(status="partially_filled", filled_qty="1", filled_avg_price="100", filled_at=stamp + "500Z")
+    assert step(db, peer, stamp=later) == "partial"
+    peer.first.update(filled_qty="2", filled_at=stamp + "800Z")
+    assert step(db, peer, stamp=later) == "partial"
+    peer.first.update(filled_qty="3", filled_at=stamp + "850Z")
+    assert step(db, peer, stamp=later) == "partial"
+    first, _ = ex.lookup(db, BINDING, PLAN)
+    seen = ex._delivery(db, first).seen
+    assert seen.first_fill_by == (later, -500)
+    for lost in (None, (later, -499)):
+        assert not ex._consistent(seen, seen.model_copy(update={"first_fill_by": lost}))
+    peer.first.update(status="filled", filled_qty="54.99", filled_at=stamp + "900Z", submitted_at=stamp + "501Z")
+    assert step(db, peer, stamp=later) == "conflict"
+    assert ex.halted(db, BINDING) == "conflict"
+    assert peer.calls.count("POST") == 1
+    replay(db, disposable_databases)
+
+
+def test_carried_creation_must_precede_first_reported_fill(db, disposable_databases):
+    later = NOW + timedelta(seconds=1)
+    peer = Fixture(status="accepted", failure=lambda order: order.update(created_at=later.isoformat()))
+    assert dispatch.step(db, BINDING, PLAN, peer.adapter, snapshot,
+                         lambda: later if peer.orders else NOW) == "pending"
+    del peer.first["created_at"]
+    peer.first.update(status="filled", filled_qty="54.99", filled_avg_price="100", filled_at=NOW.isoformat())
+    assert step(db, peer, stamp=later) == "conflict"
+    assert ex.halted(db, BINDING) and peer.calls.count("POST") == 1
+    replay(db, disposable_databases)
+
+
+def test_creation_first_reported_after_prior_ack_must_still_fit(db, disposable_databases):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    later = NOW + timedelta(seconds=1)
+    assert step(db, peer, stamp=later) == "pending"
+    peer.first["created_at"] = later.isoformat()
+    assert step(db, peer, stamp=later) == "conflict"
+    assert ex.halted(db, BINDING) == "invalid_fill"
+    assert peer.calls.count("POST") == 1
+    replay(db, disposable_databases)
+
+
+def test_untimed_positive_quantity_also_bounds_new_order_times(db, disposable_databases):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    peer.first.update(status="partially_filled", filled_qty="1", filled_avg_price="100")
+    assert step(db, peer) == "pending"
+    first, _ = ex.lookup(db, BINDING, PLAN)
+    assert ex._delivery(db, first).seen.first_fill_by == (NOW, 0)
+    later = NOW + timedelta(seconds=1)
+    assert step(db, peer, stamp=later) == "pending"
+    peer.first.update(status="filled", filled_qty="54.99", filled_at=later.isoformat(),
+                      submitted_at=later.isoformat())
+    assert step(db, peer, stamp=later) == "conflict"
+    assert ex.halted(db, BINDING) and peer.calls.count("POST") == 1
+    replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("qty,stamp,result", [
+    ("1", NOW, "partial"), ("1", NOW + timedelta(microseconds=1), "conflict"),
+    ("2", NOW + timedelta(microseconds=1), "partial"),
+])
+def test_untimed_quantity_has_an_independent_ceiling(db, disposable_databases, qty, stamp, result):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    peer.first.update(status="partially_filled", filled_qty="1", filled_avg_price="100")
+    assert step(db, peer) == "pending"
+    later = NOW + timedelta(seconds=1)
+    assert step(db, peer, stamp=later) == "pending"
+    peer.first.update(filled_qty=qty, filled_at=stamp.isoformat())
+    assert step(db, peer, stamp=later) == result
+    assert peer.calls.count("POST") == 1
+    replay(db, disposable_databases)
+
+
+def test_late_lookup_preserves_valid_order_time_and_checks_prior_partial_on_restore(db, disposable_databases):
+    peer = Fixture(status="partially_filled", failure=lambda order: order.update(created_at=NOW.isoformat()))
+    assert step(db, peer) == "partial"
+    del peer.first["created_at"]
+    cutoff = guard.opening_window(PLAN.close, PLAN.opening)[1]
+    peer.first.update(status="filled", filled_qty="54.99", filled_at=cutoff.isoformat())
+    assert step(db, peer, stamp=cutoff) == "filled"
+    first, _ = ex.lookup(db, BINDING, PLAN)
+    assert ex._delivery(db, first).seen.created_at == (NOW, 0)
+
+    def after_partial(raw):
+        seen, = (d["seen"] for d in raw["delivery"] if d["attempted"])
+        seen["created_at"] = [cutoff.isoformat().replace("+00:00", "Z"), 0]
+
+    replay(db, disposable_databases, after_partial)
+    assert peer.calls.count("POST") == 1
+
+
 @pytest.mark.parametrize("quantity,ns", [("1", 501), ("2", 499)])
 def test_partial_cannot_change_time_or_regress_within_a_microsecond(db, disposable_databases, quantity, ns):
     peer = Fixture(status="accepted")

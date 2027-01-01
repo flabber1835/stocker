@@ -152,6 +152,18 @@ def test_only_reviewed_cash_can_compound_and_restore(disposable_databases):
                 return snapshot(index, plan_hash=evidence.plan_hash, approved_cap=b.capital)
             assert dispatch.step(db, b, first, peer.adapter, read, lambda: wire.NOW) == outcome
         before = ex.capture(db, b)
+        # A confirmed cash balance cannot vouch for a corrupted order timeline.
+        key = commands[0].request
+        saved, = db.execute("SELECT seen::text FROM roth_execution.delivery WHERE request=%s", (key,)).fetchone()
+        db.execute("""UPDATE roth_execution.delivery
+                      SET seen = seen || '{"created_at":["2027-01-08T14:35:00Z",0]}'::jsonb
+                      WHERE request=%s""", (key,))
+        try:
+            with pytest.raises(ValueError):
+                ex.previous(db, b)
+        finally:
+            db.execute("UPDATE roth_execution.delivery SET seen=%s::jsonb WHERE request=%s", (saved, key))
+        assert ex.capture(db, b) == before
         for cash in (D("1.10"), D("3.10")):
             p, e, stamp = following(first, evidence, cash)
             capital.verify(b, p)
