@@ -1,5 +1,6 @@
 """Account-wide compounding must not create cash, trades or transfer authority."""
 
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal as D, localcontext
 from hashlib import sha256
@@ -106,6 +107,122 @@ def formation():
 def checkpoint_source(market, anchor, stores, *, bill=UUID(int=103)):
     """Use the independent synthetic stores read back by checkpoint.publish."""
     return reentry.Source(market, anchor, number=NUMBER, bill=guard.Asset(asset=bill, symbol=guard.BILL), **stores)
+
+
+@pytest.mark.parametrize("phase", ["marker", "validation", "encoding", "proof"])
+def test_operator_stop_before_submission(disposable_database, monkeypatch, phase):
+    b, plan, evidence = formation()
+    peer = wire.Fixture()
+    calls = []
+    with (psycopg.connect(disposable_database, autocommit=True) as db,
+          psycopg.connect(disposable_database, autocommit=True) as operator):
+        ex.initialize(db, b)
+        first, sibling = dispatch.begin(db, b, plan, evidence, wire.NOW)
+        operator.execute("SET lock_timeout = '250ms'")
+
+        def interrupt(where):
+            if phase == where:
+                try:
+                    ex.halt(operator, b)
+                except psycopg.errors.LockNotAvailable:
+                    pytest.fail("Operator stop blocked during " + where)
+                assert ex.halted(operator, b) == "manual"
+
+        def clock():
+            where = ("marker", "validation", "proof")[len(calls)]
+            calls.append(where)
+            interrupt(where)
+            return wire.NOW
+
+        encode = wire.broker.payload
+
+        def payload(command):
+            body = encode(command)
+            interrupt("encoding")
+            return body
+
+        monkeypatch.setattr(wire.broker, "payload", payload)
+        assert dispatch.step(db, b, plan, peer.adapter, lambda: evidence, clock) == "held"
+        assert ex.halted(db, b) == "manual" and peer.calls == ["GET"]
+        assert ex.status(db, b, first) == ("ready" if phase == "marker" else "unknown")
+        assert ex.status(db, b, sibling) == "ready"
+        assert dispatch.step(db, b, plan, peer.adapter, lambda: pytest.fail("no fresh order"),
+                             lambda: wire.NOW) == ("held" if phase == "marker" else "unknown")
+        assert peer.calls == (["GET"] if phase == "marker" else ["GET", "GET"])
+        assert ex.halted(db, b) == "manual"
+
+
+def test_binding_cannot_change_during_compound_handoff(disposable_database):
+    b, plan, evidence = formation()
+    peer = wire.Fixture()
+    with (psycopg.connect(disposable_database, autocommit=True) as db,
+          psycopg.connect(disposable_database, autocommit=True) as other):
+        ex.initialize(db, b)
+        dispatch.begin(db, b, plan, evidence, wire.NOW)
+        other.execute("SET lock_timeout = '150ms'")
+
+        def wire_call(method, path, body):
+            if method == "POST":
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    other.execute("UPDATE roth_execution.gate SET binding=binding || '{\"capital\": 1}'::jsonb")
+                ex.halt(other, b)
+            return peer(method, path, body)
+
+        adapter = wire.broker.synthetic(b.account, wire_call)
+        assert dispatch.step(db, b, plan, adapter, lambda: evidence, lambda: wire.NOW) == "filled"
+        assert ex.halted(db, b) == "manual"
+
+
+def test_missing_key_blocks_new_attempt_but_preserves_lookup(disposable_database):
+    b, plan, evidence = formation()
+    peer = wire.Fixture(status="accepted")
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        ex.initialize(db, b)
+        first, sibling = dispatch.begin(db, b, plan, evidence, wire.NOW)
+        assert dispatch.step(db, b, plan, peer.adapter, lambda: evidence, lambda: wire.NOW) == "pending"
+        db.execute("DROP INDEX roth_execution.gate_binding_key")
+        peer.first.update(status="filled", filled_qty="54.99", filled_avg_price="100", filled_at=wire.NOW.isoformat())
+        assert dispatch.step(db, b, plan, peer.adapter, lambda: pytest.fail("lookup only"),
+                             lambda: wire.NOW) == "filled"
+        with pytest.raises(ValueError):
+            dispatch.step(db, b, plan, peer.adapter, lambda: pytest.fail("missing protection"), lambda: wire.NOW)
+        assert peer.calls == ["GET", "POST", "GET"]
+        assert ex.halted(db, b) == "stage_integrity"
+        assert ex.status(db, b, first) == "filled" and ex.status(db, b, sibling) == "ready"
+        assert ex.capture(db, b)
+
+
+@pytest.mark.parametrize("replacement", [
+    "CREATE INDEX gate_binding_key ON roth_execution.gate (binding)",
+    "CREATE UNIQUE INDEX gate_binding_key ON roth_execution.gate (binding) WHERE halt IS NULL",
+    "CREATE UNIQUE INDEX gate_binding_key ON roth_execution.gate (singleton)",
+])
+def test_binding_protection_rechecked_after_marker(disposable_database, monkeypatch, replacement):
+    b, plan, evidence = formation()
+    peer = wire.Fixture()
+    locked = ex._locked
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        ex.initialize(db, b)
+        first, sibling = dispatch.begin(db, b, plan, evidence, wire.NOW)
+
+        @contextmanager
+        def between_commits(*args, **kwargs):
+            with locked(*args, **kwargs) as ledger:
+                yield ledger
+            if kwargs.get("probe"):
+                assert ex._delivery(db, first).attempted
+                db.execute("DROP INDEX roth_execution.gate_binding_key")
+                db.execute(replacement)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ex, "_locked", between_commits)
+            with pytest.raises(ValueError):
+                dispatch.step(db, b, plan, peer.adapter, lambda: evidence, lambda: wire.NOW)
+        assert peer.calls == ["GET"] and ex.halted(db, b) == "stage_integrity"
+        assert ex.status(db, b, first) == "unknown" and ex.status(db, b, sibling) == "ready"
+        assert dispatch.step(db, b, plan, peer.adapter, lambda: pytest.fail("lookup only"),
+                             lambda: wire.NOW) == "unknown"
+        assert peer.calls == ["GET", "GET"] and ex.halted(db, b) == "stage_integrity"
 
 
 def test_initial_cap_and_reservations_are_pinned_independently():

@@ -247,15 +247,17 @@ def _time(clock):
 def _send_proof(ledger, transaction, binding, command, attempted):
     # A callback can outlive the connection and its gate lock. Never reconnect to finish a send.
     rows = ledger.execute("""
-        SELECT g.binding::text
+        SELECT g.binding::text, g.halt
         FROM roth_execution.gate g CROSS JOIN roth_execution.delivery d
         WHERE pg_current_xact_id_if_assigned()::text = %s
-          AND NOT g.armed AND g.halt IS NULL AND NOT EXISTS (SELECT 1 FROM roth_execution.fence)
+          AND NOT g.armed AND NOT EXISTS (SELECT 1 FROM roth_execution.fence)
           AND d.request = %s AND d.client = %s AND d.attempted AND d.attempted_at = %s
           AND NOT d.retired AND NOT d.cancel AND d.seen IS NULL AND d.seen_at IS NULL
     """, (transaction, command.request, broker.client_id(command), attempted)).fetchall()
     if len(rows) != 1 or ex.Binding.model_validate_json(rows[0][0]) != binding:
         raise RuntimeError("Roth send transaction no longer verified")
+    if rows[0][1] is not None:
+        raise guard._Hold("stopped")
 
 
 class _Handoff:
@@ -400,6 +402,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             # Leave attempted lookups above and terminal confirmation independent
             # of room for a new attempt. Do the scan before acquiring fresh data.
             if binding.compound:
+                ex._require_binding_key(ledger)
                 try:
                     capacity.require_room(ledger, plan, remaining)
                 except ValueError:
@@ -422,7 +425,9 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             ex._stop(ledger, "stage_evidence")
             return "held"
         permission = _permission(eligible) if needs_permission else None
-        if ex._gate(db, binding) is not None:
+        # Keep the operator independent while the clock callback runs.
+        access = "handoff" if command else "exclusive"
+        if ex._gate(db, binding, access=access) is not None:
             return "held"
         _require(_current(ledger, binding, plan) == state)
         attempted = _time(clock)
@@ -450,6 +455,8 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             if attempted >= rotation_end:
                 ex._stop(ledger, "rotation_capacity")
                 return "held"
+        if binding.compound and ex._gate(db, binding) is not None:
+            return "held"
         _require(ledger.execute("""
             UPDATE roth_execution.delivery SET attempted=true,attempted_at=%s
             WHERE request=%s AND NOT attempted AND NOT retired
@@ -457,8 +464,8 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
 
     # Separate commit boundary. A crash on either side of a POST can only lead to lookup.
     permission = _permission(eligible) if needs_permission else None
-    with ex._locked(db, binding, fixture=True) as ledger:
-        if ex._gate(db, binding) is not None:
+    with ex._locked(db, binding, fixture=True, handoff=True) as ledger:
+        if ledger.halt_at_entry is not None:
             return "held"
         transaction, = ledger.execute("SELECT pg_current_xact_id()::text").fetchone()
         row = ex._delivery(ledger, command)

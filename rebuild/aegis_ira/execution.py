@@ -52,9 +52,10 @@ class Incident(Record):
 class _Ledger:
     """Reuse the guarded journal's fixed SQL in an independent schema. Never interpolate values."""
 
-    def __init__(self, db, *, read_only_probe=False):
+    def __init__(self, db, *, read_only_probe=False, halt_at_entry=None):
         self.db = db
         self.read_only_probe = read_only_probe
+        self.halt_at_entry = halt_at_entry
 
     def original(self, command):
         return journal._original(self, command, read_only_probe=self.read_only_probe)
@@ -63,11 +64,28 @@ class _Ledger:
         return self.db.execute(sql.replace("roth_sim", "roth_execution"), args)
 
 
-def _gate(db, binding, *, probe=False):
+def _require_binding_key(ledger):
+    # A unique, non-partial key makes KEY SHARE block changes to the binding.
+    # An old database can still be stopped, inspected and reconciled.
+    _require(ledger.execute("""
+        SELECT 1 FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0]
+        WHERE i.indrelid='roth_execution.gate'::regclass AND a.attname='binding'
+          AND i.indnkeyatts=1 AND i.indisunique AND i.indisvalid AND i.indimmediate
+          AND i.indpred IS NULL AND i.indexprs IS NULL
+        LIMIT 1
+    """).fetchone())
+
+
+def _gate(db, binding, *, probe=False, access="exclusive"):
     if probe:
         # Serialize lookup with retirement, while allowing a manual halt during the GET.
         _require(db.execute("SELECT pg_try_advisory_xact_lock(515,1)").fetchone() == (True,))
         gate = db.execute("SELECT binding::text, armed, halt FROM roth_execution.gate").fetchall()
+    elif binding.compound and access == "handoff":
+        gate = db.execute("SELECT binding::text, armed, halt FROM roth_execution.gate FOR KEY SHARE").fetchall()
+    elif binding.compound and access == "operator":
+        gate = db.execute("SELECT binding::text, armed, halt FROM roth_execution.gate FOR NO KEY UPDATE").fetchall()
     else:
         gate = db.execute("SELECT binding::text, armed, halt FROM roth_execution.gate FOR UPDATE").fetchall()
     _require(len(gate) == 1 and Binding.model_validate_json(gate[0][0]) == binding and gate[0][1] is False)
@@ -75,7 +93,8 @@ def _gate(db, binding, *, probe=False):
 
 
 @contextmanager
-def _transaction(db, binding, *, fresh=False, fixture=False, sending=False, readonly=False, probe=False):
+def _transaction(db, binding, *, fresh=False, fixture=False, sending=False, readonly=False, probe=False,
+                 access="exclusive"):
     binding = Binding.model_validate(binding)
     _require(binding.account.int and int(binding.mandate, 16) and binding.capital > 0)
     test = re.fullmatch("stocker_offline_test_[a-f0-9]{32}", db.info.dbname)
@@ -89,20 +108,26 @@ def _transaction(db, binding, *, fresh=False, fixture=False, sending=False, read
         db.execute("SET LOCAL synchronous_commit = on")
         db.execute("SET LOCAL TIME ZONE 'UTC'")
         db.execute("SET LOCAL search_path = pg_catalog")
+        halt = None
         if not fresh:
-            halt = _gate(db, binding, probe=probe)
+            halt = _gate(db, binding, probe=probe, access=access)
             if not readonly:
                 _require(not db.execute("SELECT 1 FROM roth_execution.fence").fetchone())
             if sending:
                 _require(halt is None)
-        yield _Ledger(db, read_only_probe=probe and readonly)
+        yield _Ledger(db, read_only_probe=probe and readonly, halt_at_entry=halt)
 
 
 @contextmanager
-def _locked(db, binding, *, fixture=False, sending=False, readonly=False, probe=False):
+def _locked(db, binding, *, fixture=False, sending=False, readonly=False, probe=False, handoff=False):
     """Do not continue an old compound ledger on the strength of a caller's digest."""
-    with _transaction(db, binding, fixture=fixture, sending=sending, readonly=readonly, probe=probe) as ledger:
+    if handoff:
+        _require(fixture and not (sending or readonly or probe))
+    with _transaction(db, binding, fixture=fixture, sending=sending, readonly=readonly, probe=probe,
+                      access="handoff" if handoff else "exclusive") as ledger:
         if binding.compound:
+            if handoff:
+                _require_binding_key(ledger)
             _require(not ledger.execute("""
                 SELECT 1 FROM roth_execution.recoveries
                 UNION ALL SELECT 1 FROM roth_execution.activities
@@ -141,6 +166,8 @@ def initialize(db, binding: Binding):
             )
         """)
         db.execute("INSERT INTO roth_execution.gate(binding) VALUES (%s)", (Jsonb(binding.model_dump(mode="json")),))
+        if binding.compound:
+            db.execute("CREATE UNIQUE INDEX gate_binding_key ON roth_execution.gate (binding)")
         db.execute("""
             CREATE TABLE roth_execution.delivery (
                 request text PRIMARY KEY REFERENCES roth_execution.intents,
@@ -170,7 +197,7 @@ def initialize(db, binding: Binding):
 
 def _stop(db, reason):
     _require(type(reason) is str and re.fullmatch("[a-z][a-z0-9_-]{0,47}", reason))
-    db.execute("UPDATE roth_execution.gate SET halt=coalesce(halt,%s)", (reason,))
+    db.execute("UPDATE roth_execution.gate SET halt=%s WHERE halt IS NULL", (reason,))
 
 
 def _incident(db, delivery, reason, *, incoming=None, raw=None):
@@ -185,13 +212,14 @@ def _incident(db, delivery, reason, *, incoming=None, raw=None):
 def halt(db, binding, reason="manual"):
     """A restart cannot lift this stop. In-flight orders still require reconciliation."""
     _require(reason not in ("invalid_order", "conflict", "invalid_fill", "unexpected_order"))
-    with _transaction(db, binding):
+    with _transaction(db, binding, access="operator"):
         _stop(db, reason)
 
 
 def halted(db, binding):
-    with _transaction(db, binding, readonly=True):
-        return db.execute("SELECT halt FROM roth_execution.gate").fetchone()[0]
+    """Report the committed stop reason. An earlier order can still be in flight."""
+    with _transaction(db, binding, readonly=True, access="operator") as ledger:
+        return ledger.halt_at_entry
 
 
 def _bound(binding, plan):
