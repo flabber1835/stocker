@@ -25,6 +25,15 @@ REQUIRED = frozenset({
     "tests.test_rc1_review_continuity::test_missing_automatic_review_alerts_on_source_drill_and_restore",
     "tests.test_rc1_review_continuity::test_conflicting_automatic_review_blocks_first_backup",
     "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale",
+    "tests.test_ira_idle_restart::test_idle_recovery_and_next_session_without_new_orders[before_claim]",
+    "tests.test_ira_idle_restart::test_idle_recovery_and_next_session_without_new_orders[after_claim]",
+    "tests.test_ira_idle_restart::test_idle_recovery_and_next_session_without_new_orders[after_confirmation]",
+    "tests.test_ira_roundtrip::test_twenty_stocks_to_bill_and_back_on_posted_funds",
+    "tests.test_ira_roundtrip::test_last_sale_must_reach_both_balances_before_bill_purchase[cash]",
+    "tests.test_ira_roundtrip::test_last_sale_must_reach_both_balances_before_bill_purchase[power]",
+    "tests.test_ira_roundtrip::test_bill_sale_without_fee_evidence_stays_unknown",
+    "tests.test_ira_roundtrip::test_exact_formation_cannot_claim_twenty_buys_without_rounding_reserve",
+    "tests.test_ira_roundtrip::test_exact_return_blocks_before_selling_bill",
 })
 
 ARCHIVE_MODULES = frozenset({
@@ -60,7 +69,9 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_quiet",
     "tests.test_ira_quiet_journal",
     "tests.test_ira_quiet_source",
+    "tests.test_ira_idle_restart",
     "tests.test_ira_rotation",
+    "tests.test_ira_roundtrip",
     "tests.test_ira_capital",
     "tests.test_ira_income",
     "tests.test_ira_uncertain",
