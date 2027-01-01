@@ -250,10 +250,23 @@ function Invoke-RothInventoryInstall($SignedBuild,$sid59,$anchor59,$CompletedMan
         -CompletedManifest $CompletedManifest -NoticeManifest $NoticeManifest -SpinManifest $SpinManifest
 }
 
-function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly,[switch]$Replay,$CompletedManifest,$NoticeManifest,$SpinManifest,[switch]$Inventory) {
+function Invoke-RothLabExport($SignedBuild,$sid59,$anchor59,$CompletedManifest,$NoticeManifest,$SpinManifest,$InteractiveSid) {
+    if ($args.Count -ne 0) { throw 'Unexpected export inputs' }
+    $proof=@{CompletedManifest=$CompletedManifest;NoticeManifest=$NoticeManifest;SpinManifest=$SpinManifest}
+    return Invoke-RothRateInstall $SignedBuild $sid59 $anchor59 -Replay -Inventory @proof -PrepareMarketLab -InteractiveSid $InteractiveSid
+}
+
+function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly,[switch]$Replay,$CompletedManifest,$NoticeManifest,$SpinManifest,
+        [switch]$Inventory,[switch]$PrepareMarketLab,$InteractiveSid) {
     $notices=$PSBoundParameters.ContainsKey('CompletedManifest')
     $spin=$PSBoundParameters.ContainsKey('NoticeManifest')
     $duplicate=$PSBoundParameters.ContainsKey('SpinManifest')
+    $labRequest=$PSBoundParameters.ContainsKey('PrepareMarketLab') -or $PSBoundParameters.ContainsKey('InteractiveSid')
+    if ($labRequest -and ($args.Count -ne 0 -or !$PrepareMarketLab -or $CheckOnly -or !$Replay -or !$Inventory -or
+        !$duplicate -or !$spin -or !$notices -or $InteractiveSid -isnot [string] -or
+        $InteractiveSid -cnotmatch '\AS-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}\z' -or $InteractiveSid -ceq $sid59)) {
+        throw 'Invalid market lab context'
+    }
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
     try {
@@ -335,6 +348,12 @@ function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly
             $check540.duplicatePrivate='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth564'
         }
         Assert-AegisTransport ((Get-RothCaptureProgram) -ceq (Get-RateProgram -Replay:$Replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate -Inventory:$Inventory))
+        if ($labRequest) {
+            # No unused-package check, credentials, task registration or
+            # worker invocation. Verify the original completed 5.65 in place.
+            . "$PSScriptRoot\lab_export.ps1"
+            return Invoke-RothLabStep (Get-AegisRecoveryScheduler) $check540 $InteractiveSid
+        }
         return Invoke-RothRateStep (Get-AegisRecoveryScheduler) $check540 -CheckOnly:$CheckOnly
     } catch { throw 'Held offline comparison blocked' }
 }

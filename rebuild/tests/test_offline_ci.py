@@ -42,6 +42,10 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_aegis_roth_runtime::test_independent_candidate_inventory",
     "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[rule]",
     "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[spin]",
+    "tests.test_roth_lab::test_lab_reproduces_identity_refusal_after_detached_seed_restore",
+    "tests.test_roth_lab::test_mixed_or_nonmarket_export_never_reaches_restore[account]",
+    "tests.test_roth_lab::test_lab_rejects_nonisolated_or_writable_inputs",
+    "tests.test_roth_lab_runner::test_preflight_failure_does_not_mount_export",
     "tests.test_roth_spin::test_inventory_reports_independent_simultaneous_findings",
     "tests.test_roth_spin::test_identity_inventory_reproduces_only_the_typed_refusal",
     "tests.test_roth_spin_reader::test_native_pair_requires_the_original_conflict_and_exact_inputs",
@@ -174,7 +178,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 105
+    assert len(offline_ci.REQUIRED) == 109
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
@@ -227,7 +231,7 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
                    "aegis_capture/diagnose.py",
                    "aegis_capture/difference.py", "aegis_capture/preserve.py", "aegis_capture/rate.py",
                    "aegis_capture/rate_rule.py", "aegis_capture/replay.py",
-                   "aegis_capture/spin.py",
+                   "aegis_capture/spin.py", "aegis_capture/lab.py",
                    "stocker_batch/aegis_reviewed.py", "aegis_backup/roth_runtime.py",
                    "aegis_ops/ops_entry.py", "aegis_ira/evidence.py", "aegis_ira/broker.py", "aegis_ira/execution.py",
                    "aegis_ira/execution_recovery.py", "aegis_ira/vault.py", "aegis_ira/transition.py",
