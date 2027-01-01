@@ -159,7 +159,8 @@ class Rotation:
         self.now += delay / 2
         row.update(status="partially_filled", filled_qty=format(qty / 2, "f"),
                    filled_avg_price="100", filled_at=self.now.isoformat())
-        assert self.step(end) == ("pending" if missing_fee else "partial")
+        pending = missing_fee or self.binding.order_protocol == "simulated-daily-v1"
+        assert self.step(end) == ("pending" if pending else "partial")
         self.now = end - POSTING
         row.update(status="filled", filled_qty=format(qty, "f"), filled_at=self.now.isoformat())
         assert self.step(end) == ("unknown" if missing_fee else "filled")

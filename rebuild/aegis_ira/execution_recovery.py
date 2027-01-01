@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 
 from stocker_batch.postgres import canonical_json
 
-from . import capital, execution as ex, guard_journal as journal, guard_recovery as replay
+from . import capital, daily_fees, execution as ex, guard_journal as journal, guard_recovery as replay
 from .guard import Digest, Record, opening_window
 from .guard_journal import _require
 
@@ -59,6 +59,8 @@ def _deliveries(db, binding, image, halted):
     required = set()
     commands_by_request = {}
     last = None
+    used = set()
+    daily = binding.order_protocol == daily_fees.PROTOCOL
     observed = None
     for event in (image.history if image else ()):
         if not isinstance(event, journal.Stage):
@@ -81,6 +83,12 @@ def _deliveries(db, binding, image, halted):
         elif binding.compound:
             _require(last[1] == "buy" and event.evidence.sales)
             required.add((plan.opening, "rotation"))
+        if last and last[0] != plan.opening and daily:
+            daily_fees.settle(db, binding, stages[last[0]][0], plan, event.statement, event.evidence.observed,
+                              used=used)
+        else:
+            _require(event.statement is None)
+        _require(not daily or event.quiet is None)
         stage, commands, receipts, issued = ex._opening(db, binding, plan)
         if event.quiet is not None:
             _require(binding.compound and last and last[0] == plan.close and stage == "idle"
@@ -109,7 +117,9 @@ def _deliveries(db, binding, image, halted):
                     observed = delivery.seen_at
             else:
                 _require(delivery.seen_at is None)
-            ex._observation(command, delivery, receipts[command], event.issued)
+            ex._observation(command, delivery, receipts[command], event.issued, daily=daily)
+            if daily and delivery.seen and delivery.seen.status in ("canceled", "expired") and delivery.seen.quantity:
+                _require(halted and receipts[command][0] == "unknown")
             can_send = receipts[command][0] == "filled"
             seen[command.request] = delivery
             commands_by_request[command.request] = command
@@ -199,7 +209,8 @@ def restore(db, binding, data, digest):
         """).fetchone())
         if image.history:
             source = canonical_json(image.history.model_dump(mode="json"))
-            replay._restore_locked(ledger, binding.account, image.history, source, digest, compound=binding.compound)
+            replay._restore_locked(ledger, binding.account, image.history, source, digest, compound=binding.compound,
+                                   daily=binding.order_protocol == daily_fees.PROTOCOL)
         else:
             ledger.execute("INSERT INTO roth_execution.fence VALUES (%s,%s)", (binding.account, digest))
         for row in image.delivery:

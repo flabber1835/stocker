@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
-from . import checkpoint, dispatch, execution as ex, execution_recovery, guard, guard_journal as journal
+from . import daily_fees, checkpoint, dispatch, execution as ex, execution_recovery, guard, guard_journal as journal
 from . import recheck, reentry_orders, reentry_reads, vault
 from .guard_journal import _require
 
@@ -52,7 +52,8 @@ def _finish(source, anchor, archive, pair, plan, observed, now, end):
 
 
 def _compare(ledger, binding, plan, source, read, clock, *, restored):
-    _require(binding.compound is True and type(source) is Source)
+    _require(binding.compound is True and type(source) is Source
+             and binding.order_protocol != daily_fees.PROTOCOL)
     plan = guard.Plan.model_validate(plan)
     images = ((ledger, recheck.snapshot(ledger)),)
     event, receipts, remaining, last = dispatch._current(ledger, binding, plan)

@@ -3,7 +3,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import execution as ex, guard, guard_journal as journal, quiet_source, reentry, reentry_reads
+from . import daily_fees, execution as ex, guard, guard_journal as journal, quiet_source, reentry, reentry_reads
 from . import capacity, recheck, transition, vault
 from .guard_journal import _require
 
@@ -67,7 +67,8 @@ def _history(ledger, binding, prior):
 
 
 def _record(ledger, binding, source, shared, market, read, clock, policy):
-    _require(binding.compound is True and type(source) is reentry.Source)
+    _require(binding.compound is True and type(source) is reentry.Source
+             and binding.order_protocol != daily_fees.PROTOCOL)
     images = ((ledger, recheck.snapshot(ledger)),)
     if ledger.execute("SELECT halt FROM roth_execution.gate").fetchone()[0] is not None:
         return "held"
