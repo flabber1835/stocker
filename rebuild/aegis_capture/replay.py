@@ -194,10 +194,39 @@ def _audit(root, tip, row, context, prior, witnessed):
     return entry, state
 
 
-def rehearse(shared, pins, frame, root, digest):
-    """The host also authenticates Q533.CONFLICT.OK, the original price-pair evidence."""
+_SUCCESS = ("R548.ONE.63.60", "R548.TWO.63.60")
+
+
+def _unapproved():
+    # The original offline guest predates both policy and the ordinary audit check.
+    if hasattr(log, "aegis_reviewed"):
+        closes = log.aegis_reviewed.CLOSES
+        require(callable(getattr(log, "_ordinary_audit", None)) and type(closes) is tuple and not closes)
+    else:
+        require(not hasattr(log, "_ordinary_audit"))
+
+
+def _evidence(status, selected, digest, entry, key, witnessed):
+    event = json.loads(entry, object_pairs_hook=unique_keys)
+    ordered = log.encode(event["action_reviews"])
+    require(ordered == log.encode(witnessed))
+    hashes = dict(prior_shared=selected["shared_sha256"], previous=selected["lineage"], frame=digest,
+                  receipt=event["receipt"], observation=event["observation"], supplement=event["supplement"],
+                  reviews=log.digest(ordered), lineage=log.digest(entry), shared_sha256=key)
+    require(all(store.pin(value) != "0" * 64 for value in hashes.values())
+            and hashes["previous"] != hashes["lineage"] and hashes["prior_shared"] != key)
+    payload = canonical_json(dict(format="aegis-held-review/1", close=str(_DAY), result=status, books=63,
+                                  voters=60, held=True, admitted=False, trading=False, **hashes))
+    require(len(payload) <= 1024)
+    return payload
+
+
+def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None):
     stage = "C548.20"
     try:
+        if evidence:
+            require(type(expected) is str and expected in _SUCCESS)
+            _unapproved()
         envelope._private(root)
         archive._held(root)
         require(shared == root / "shared" and frame == root / "day")
@@ -241,11 +270,19 @@ def rehearse(shared, pins, frame, root, digest):
                             and original == _audit(detached, replay, row, context, pins["lineage"], second))
                     new = capture.read_json(detached / "manifest/shared.json")
                     advance._continuity(old, new, _DAY, digest)
-            stage = "C548.28"
-            require(envelope.frame_digest(frame) == digest and roth_guest._shared(shared, pins) == selected)
-            archive._held(root)
+                    if evidence:
+                        require(envelope.frame_digest(detached / "manifest") == key
+                                and log.encode(first) == log.encode(second))
             stage = "C548.29"
-        return "R548.ONE.63.60" if len(first) == 1 else "R548.TWO.63.60"
+        stage = "C548.28"
+        require(envelope.frame_digest(frame) == digest and roth_guest._shared(shared, pins) == selected)
+        archive._held(root)
+        status = _SUCCESS[len(first) - 1]
+        if evidence:
+            _unapproved()
+            require(status == expected)
+            return _evidence(status, selected, digest, original[0], key, first)
+        return status
     except Exception as failure:
         if stage in ("C548.24", "C548.26"):
             try:
@@ -253,3 +290,16 @@ def rehearse(shared, pins, frame, root, digest):
             except Exception:
                 return stage + ".00.00"
         return stage
+
+
+def rehearse(shared, pins, frame, root, digest):
+    """The original status-only host also authenticates the Q533 conflict."""
+    return _run(shared, pins, frame, root, digest)
+
+
+def witness(shared, pins, frame, root, digest, *, expected):
+    """Return only held proof bytes. The caller must independently verify prior custody."""
+    result = _run(shared, pins, frame, root, digest, evidence=True, expected=expected)
+    if type(result) is not bytes:
+        raise ValueError(result)
+    return result

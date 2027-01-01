@@ -1,8 +1,11 @@
 """Disposable frames and actual journal comparison. No host, collector or provider."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
+import json
 import shutil
 from types import SimpleNamespace as NS
 
@@ -11,6 +14,7 @@ import pytest
 from aegis_backup import archive, archive_days, archive_store as store, capture, envelope
 from aegis_capture import replay as probe
 from stocker_batch import aegis_amendments, aegis_journal as log, aegis_max as am, rc1_actions
+from stocker_batch import aegis_reviewed as reviewed
 from stocker_batch.postgres import canonical_json
 from test_aegis_roth_guest import guest_home
 from test_roth_advance import _frame
@@ -351,3 +355,191 @@ def test_date_override_requires_actual_journal_module(monkeypatch):
     with pytest.raises(ValueError):
         with probe._paired():
             pytest.fail("unrelated module")
+
+
+ONE, TWO = "R548.ONE.63.60", "R548.TWO.63.60"
+
+
+def test_witness_requires_intact_unapproved_guest(monkeypatch):
+    monkeypatch.setattr(probe, "log", NS())  # Original guest has neither policy component.
+    probe._unapproved()
+    for partial in (NS(_ordinary_audit=log._ordinary_audit), NS(aegis_reviewed=reviewed),
+                    NS(aegis_reviewed=NS(CLOSES=[]), _ordinary_audit=log._ordinary_audit)):
+        monkeypatch.setattr(probe, "log", partial)
+        with pytest.raises(ValueError):
+            probe._unapproved()
+
+
+def _witness(trial, expected, *, changed=()):
+    _, pins, _, root, _ = trial.args
+    prior, check = deepcopy(pins), log._ordinary_audit
+
+    def inventory():
+        return {p.relative_to(root): None if p.is_dir() else p.read_bytes()
+                for p in root.rglob("*") if p not in changed}
+
+    protected = inventory()
+    try:
+        return probe.witness(*trial.args, expected=expected)
+    finally:
+        assert prior == pins and inventory() == protected
+        assert aegis_amendments.screen is trial.original and log._ordinary_audit is check
+        assert all(not path.exists() for path in trial.scratch)
+
+
+def _refused(trial, expected, capsys, *, changed=()):
+    with pytest.raises(ValueError, match=r"^C548\.\d\d(?:\.\d\d\.\d\d)?$") as error:
+        _witness(trial, expected, changed=changed)
+    exc = error.value
+    assert exc.args == (str(exc),) and exc.__cause__ is None
+    assert exc.__context__ is None or exc.__suppress_context__
+    assert capsys.readouterr() == ("", "")
+    return str(exc)
+
+
+@pytest.mark.parametrize("expected", [ONE, TWO], ids=["single", "paired"])
+def test_witness_binds_both_histories_and_only_the_nine_pins(trial, monkeypatch, capsys, expected):
+    trial.dual = expected == TWO
+    _, pins, frame, _, digest = trial.args
+    captured = []
+
+    def observe(operation):
+        def wrapper(root, *args):
+            result = operation(root, *args)
+            captured.append(((root / f"replay/history/{DAY}.json").read_bytes(),
+                             envelope.frame_digest(root / "manifest")))
+            return result
+        return wrapper
+
+    monkeypatch.setattr(probe.advance, "_candidate", observe(probe.advance._candidate))
+    monkeypatch.setattr(archive, "_rebuild", observe(archive._rebuild))
+    assert reviewed.CLOSES == ()
+    raw = _witness(trial, expected)
+    assert type(raw) is bytes and raw.isascii() and len(raw) <= 1024
+    assert reviewed.CLOSES == () and capsys.readouterr() == ("", "")
+    assert trial.stages == ["strict", "build", "dual", "restore", "dual"]
+    assert trial.advances == ["dual"] * 4 and len(captured) == 2 and captured[0] == captured[1]
+    entry, new_shared = captured[0]
+    rows = json.loads(entry)["action_reviews"]
+    assert [row["rule"] for row in rows] == (["unowned-rate", "foreign-special"] if trial.dual else ["unowned-rate"])
+    ordered = json.dumps(rows, separators=(",", ":")).encode("ascii")
+    assert ordered in entry and ordered != canonical_json(rows)
+    day = json.loads((frame / "day.json").read_bytes())
+    values = dict(prior_shared=pins["shared_sha256"], previous=pins["lineage"], frame=digest,
+                  receipt=day["receipt_sha256"], observation=day["digest"],
+                  supplement=sha256((frame / "context.json").read_bytes()).hexdigest(),
+                  reviews=sha256(ordered).hexdigest(), lineage=sha256(entry).hexdigest(), shared_sha256=new_shared)
+    assert values["previous"] != values["lineage"] and values["prior_shared"] != new_shared
+    assert all(len(pin) == 64 and pin == bytes.fromhex(pin).hex() and int(pin, 16) for pin in values.values())
+    assert raw == canonical_json(dict(values, admitted=False, held=True, trading=False, books=63, voters=60,
+                                      close=str(DAY), format="aegis-held-review/1", result=expected))
+
+
+def test_witness_rejects_unrelated_expected_result_before_work(trial, capsys):
+    with pytest.raises(TypeError):
+        probe.witness(*trial.args)
+    with pytest.raises(TypeError):
+        probe.witness(*trial.args, ONE)
+    for invalid in (None, 1, [], ONE.encode(), ONE + "\n", "R548.ONE.64.60", "C548.29", "R546.OK.63.60"):
+        assert _refused(trial, invalid, capsys) == "C548.20"
+    assert not trial.stages and not trial.scratch
+
+
+@pytest.mark.parametrize("expected", [ONE, TWO])
+def test_witness_cannot_change_the_number_of_reviews(trial, capsys, expected):
+    trial.dual = expected == ONE
+    _refused(trial, expected, capsys)
+    assert trial.stages[:3] == ["strict", "build", "dual"]
+
+
+@pytest.mark.parametrize("fault", ["changed-source", "changed-frame", "changed-state", "changed-review",
+                                    "diverged", "private", "mutated-pair", "different-epoch", "missing-book"])
+def test_witness_refuses_disagreement_and_preserves_privacy(trial, capsys, fault):
+    trial.fault, trial.dual = fault, True
+    shared, _, frame, _, _ = trial.args
+    changed = {"changed-source": (shared / "extra",), "changed-frame": (frame / "context.json",)}
+    _refused(trial, TWO, capsys, changed=changed.get(fault, ()))
+    assert trial.stages[:3] == ["strict", "build", "dual"]
+
+
+def test_witness_refuses_reordered_members_even_if_both_entries_match(trial, monkeypatch, capsys):
+    encode, reordered = log.encode, []
+
+    def reorder(value):
+        if isinstance(value, dict) and "action_reviews" in value:
+            entries = [dict(reversed(list(row.items()))) for row in value["action_reviews"]]
+            assert entries == value["action_reviews"] and encode(entries) != encode(value["action_reviews"])
+            reordered.append(True)
+            value = dict(value, action_reviews=entries)
+        return encode(value)
+
+    trial.dual = True
+    monkeypatch.setattr(log, "encode", reorder)
+    _refused(trial, TWO, capsys)
+    assert reordered
+
+
+def _after_cleanup(trial, monkeypatch, action):
+    scratch = probe.recovery._scratch
+
+    @contextmanager
+    def after():
+        with scratch() as folder:
+            yield folder
+        if folder == trial.scratch[0]:
+            action()
+
+    monkeypatch.setattr(probe.recovery, "_scratch", after)
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_witness_refuses_approval_changes(trial, monkeypatch, capsys, when):
+    def approve():
+        # Even an unrelated date makes this an already admitted release.
+        monkeypatch.setattr(reviewed, "CLOSES", (reviewed.Close(PRIOR, *("d" * 64 for _ in range(6))),))
+
+    if when == "before":
+        approve()
+    else:
+        _after_cleanup(trial, monkeypatch, approve)
+    _refused(trial, ONE, capsys)
+    assert trial.advances == ([] if when == "before" else ["dual"] * 4)
+
+
+def test_witness_discards_success_on_late_cleanup_failure(trial, monkeypatch, capsys):
+    def fail():
+        raise OSError("private cleanup detail")
+
+    _after_cleanup(trial, monkeypatch, fail)
+    _refused(trial, ONE, capsys)
+    assert trial.advances == ["dual"] * 4
+
+
+@pytest.mark.parametrize("name", ["HOLD", "day/context.json", "shared/extra"])
+def test_witness_rechecks_custody_after_cleanup(trial, monkeypatch, capsys, name):
+    path = trial.args[3] / name
+    _after_cleanup(trial, monkeypatch, lambda: log.write(path, b"changed", cache=True))
+    _refused(trial, ONE, capsys, changed=(path,))
+    assert trial.advances == ["dual"] * 4
+
+
+@pytest.mark.parametrize("fault", ["zero", "malformed", "same-shared", "same-lineage", "reordered"])
+def test_witness_encoder_requires_fresh_well_formed_pins_and_exact_order(fault):
+    review = dict(rule="unowned-rate", symbol="ESLT", ex_date="2026-12-21", prior="a"*64, current="b"*64)
+    entry = log.encode(dict(receipt="c"*64, observation="d"*64, supplement="e"*64, action_reviews=[review]))
+    old = dict(shared_sha256="1"*64, lineage="2"*64)
+    frame, key, witnessed = "3"*64, "4"*64, [review]
+    assert probe._evidence(ONE, old, frame, entry, key, witnessed)
+    if fault == "zero":
+        frame = "0"*64
+    elif fault == "malformed":
+        key = "F"*64
+    elif fault == "same-shared":
+        key = old["shared_sha256"]
+    elif fault == "same-lineage":
+        old["lineage"] = sha256(entry).hexdigest()
+    else:
+        witnessed = [dict(reversed(list(review.items())))]
+        assert witnessed == [review] and log.encode(witnessed) != log.encode([review])
+    with pytest.raises(ValueError):
+        probe._evidence(ONE, old, frame, entry, key, witnessed)

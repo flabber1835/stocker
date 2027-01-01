@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
 import gzip
+from hashlib import sha256
 import json
 from types import SimpleNamespace as NS
 from uuid import UUID
@@ -228,6 +229,12 @@ def test_reviewed_close_detached_restore_and_january_projection(tmp_path, monkey
     pins = {k: previous[k] for k in pins}
     shared = _copy(shared, pins, home / "shared")
     approved = _private_review(home, shared, pins, frames[DEC], monkeypatch)
+    # The prior status has no hashes. Independently repeat the trial, without
+    # the test observer, then compare its output to the ordinary released path.
+    prior_shared = pins["shared_sha256"]
+    frame_digest = envelope.frame_digest(frames[DEC])
+    evidence = replay.witness(shared, pins, frames[DEC], home, frame_digest, expected="R548.TWO.63.60")
+    assert reviewed.CLOSES == () and not (shared / f"{DEC}.sha256").exists()
     with pytest.raises(sample.PlanningRefused) as error:
         advance.advance(shared, pins, frames[DEC], DEC)
     assert error.value.reason == "TESTUDO_PRIOR_ACTION_CONFLICT"
@@ -287,6 +294,19 @@ def test_reviewed_close_detached_restore_and_january_projection(tmp_path, monkey
         assert rebuilt == [prior, day, day, day, day]
         latest = log.read(retained / "replay/latest.gz")
         assert latest[:64] == pins["lineage"].encode()
+        if day == DEC:
+            entry = (retained / f"replay/history/{DEC}.json").read_bytes()
+            rows = json.loads(entry)["action_reviews"]
+            assert [r["rule"] for r in rows] == ["unowned-rate", "foreign-special"]
+            ordered = json.dumps(rows, separators=(",", ":"), allow_nan=False).encode()
+            native = json.loads((frames[DEC] / "day.json").read_bytes())
+            assert evidence == canonical_json(dict(
+                format="aegis-held-review/1", close=str(DEC), result="R548.TWO.63.60", admitted=False,
+                held=True, trading=False, books=63, voters=60, prior_shared=prior_shared, previous=predecessor,
+                frame=frame_digest, observation=native["digest"], receipt=native["receipt_sha256"],
+                supplement=sha256((frames[DEC] / "context.json").read_bytes()).hexdigest(),
+                reviews=sha256(ordered).hexdigest(), lineage=sha256(entry).hexdigest(),
+                shared_sha256=envelope.frame_digest(retained / "manifest")))
         state = log.unpack(latest[64:])
         assert state["session"] == str(day) and len(state["books"]) == count
         assert state["books"][voter].book.claims == ((CLAIM,) if day == DEC else ())

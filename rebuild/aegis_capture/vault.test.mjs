@@ -7,6 +7,7 @@ import test from "node:test"
 import { wire } from "./synthetic.mjs"
 import { decode, hash } from "../aegis_roth/pipe.mjs"
 import { seal } from "./vault.mjs"
+import { verifyWitness } from "./witness.mjs"
 
 const selected = { close: "2026-12-30", lineage: "e".repeat(64), shared_sha256: "a".repeat(64) }
 const claim = "b".repeat(32)
@@ -130,4 +131,91 @@ test("corrupted writes cannot report success or seal a damaged payload, and cann
     assert.equal(fs.existsSync(join(root, "review.json")), fault === "receipt")
     failure()
   }
+})
+
+const rate = conflict + "ESLT:cash_dividends:2026-12-21:changed:rate"
+const one = "R548.ONE.63.60", two = "R548.TWO.63.60"
+const zero = "0".repeat(64)
+
+function witness(t, result = two, data = wire(rate), prior = selected) {
+  const root = fixture(t)
+  seal(root, prior, data, claim, decode)
+  const receipt = fs.readFileSync(join(root, "review.json"))
+  const custody = { wire: data, receipt, receiptSha256: hash(receipt), claim, selected: prior, result }
+  const frame = decode(data, "collect")
+  const day = JSON.parse(frame.files.get("day.json"))
+  const record = {
+    admitted: false, books: 63, close: day.session, format: "aegis-held-review/1", frame: frame.result.digest,
+    held: true, lineage: "1".repeat(64), observation: day.digest, previous: prior.lineage,
+    prior_shared: prior.shared_sha256, receipt: day.receipt_sha256, result, reviews: "2".repeat(64),
+    shared_sha256: "3".repeat(64), supplement: hash(frame.files.get("context.json")), trading: false, voters: 60
+  }
+  return { custody, record, response: json(record) }
+}
+
+function refuse(response, custody) {
+  assert.throws(() => verifyWitness(response, custody), { message: "Invalid held witness" })
+}
+
+test("verify canonical single and paired held witnesses against the original capture", t => {
+  for (const result of [one, two]) {
+    const { response, custody, record } = witness(t, result)
+    assert.deepEqual(Object.keys(record), Object.keys(record).sort())
+    const proof = verifyWitness(response, custody)
+    assert.ok(Buffer.isBuffer(proof) && proof.length <= 1024)
+    assert.deepEqual(proof, response)
+    proof.fill(0)
+    assert.deepEqual(response, json(record))
+    refuse(response, { ...custody, result: result === one ? two : one })
+  }
+})
+
+test("witness refuses alternate encodings, extra fields, authority, mismatched pins and stale results", t => {
+  const { response, custody, record } = witness(t)
+  const reject = body => refuse(body, custody)
+  const text = response.toString()
+  for (const data of [text, Buffer.from(text + "\n"), Buffer.from(text.replace("63", "63.0")),
+    Buffer.from('{"admitted":true,' + text.slice(1)), Buffer.from('{"private":"sensitive",'),
+    json(Object.fromEntries(Object.entries(record).reverse())), json(null), Buffer.alloc(1025)]) reject(data)
+  for (const patch of [{ extra: "secret" }, { held: 1 }, { admitted: true }, { trading: true },
+    { close: selected.close }, { format: "aegis-held-review/2" }, { books: 64 }, { voters: 59 },
+    { lineage: selected.lineage }, { shared_sha256: selected.shared_sha256 }]) reject(json({ ...record, ...patch }))
+  for (const key of ["prior_shared", "previous", "frame", "receipt", "observation", "supplement"]) {
+    reject(json({ ...record, [key]: "c".repeat(64) }))
+  }
+  for (const key of ["lineage", "reviews", "shared_sha256"]) {
+    for (const value of [undefined, zero, "f".repeat(63), "A".repeat(64), [record[key]]]) {
+      reject(json({ ...record, [key]: value }))
+    }
+  }
+  for (const result of ["R548.TWO.64.60", "C548.24.41.00", [two], two + "\n"]) {
+    refuse(json({ ...record, result }), { ...custody, result })
+  }
+})
+
+test("witness verifies wire, receipt bytes, claim and selected generation independently", t => {
+  const { response, custody } = witness(t)
+  const reject = patch => refuse(response, { ...custody, ...patch })
+  reject({ receiptSha256: hash(response) })
+  reject({ claim: "d".repeat(32) })
+  reject({ wire: wire(rate, { context: { other: true } }) })
+  for (const patch of [{ extra: 1 }, { close: "2026-12-29" }, { lineage: "5".repeat(64) },
+    { shared_sha256: "6".repeat(64) }]) reject({ selected: { ...selected, ...patch } })
+  const original = JSON.parse(custody.receipt)
+  for (const receipt of [json({ ...original, admitted: true }), json({ ...original, extra: false }),
+    Buffer.from(custody.receipt + "\n"), Buffer.from('{"held":false,' + custody.receipt.toString().slice(1))]) {
+    reject({ receipt, receiptSha256: hash(receipt) })
+  }
+  // Even recomputing both transport hashes cannot hide a corrupt sealed frame.
+  const damaged = Buffer.from(custody.wire)
+  damaged[damaged.length - 1] ^= 1
+  const receipt = json({ ...original, sha256: hash(damaged) })
+  reject({ wire: damaged, receipt, receiptSha256: hash(receipt) })
+  for (const example of [
+    witness(t, one, wire(conflict + row)), witness(t, two, wire("Q533.CLEAR.OK")),
+    witness(t, two, wire(rate), { ...selected, lineage: zero }),
+    witness(t, two, wire(rate), { ...selected, shared_sha256: zero }),
+    witness(t, one, wire(rate, { day: { digest: zero }, context: { observation: zero } })),
+    witness(t, one, wire(rate, { day: { receipt_sha256: zero }, context: { receipt: zero } }))
+  ]) refuse(example.response, example.custody)
 })
