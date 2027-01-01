@@ -17,6 +17,7 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot\notices_proof.ps1"
 . "$PSScriptRoot\spin_proof.ps1"
 . "$PSScriptRoot\spin_protocol.ps1"
+. "$PSScriptRoot\spin_transfer.ps1"
 function Get-RateAdvanceSource { return "$PSScriptRoot\..\aegis_roth\advance.py" }
 function Get-Credential { throw 'No prompts' }
 function Expect-Spin([bool]$OK) {
@@ -72,6 +73,8 @@ Expect-Spin ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth554' -and
 # Independent compact map digest of the LF Git blobs in 5.53 package order.
 Expect-Spin ((Get-RateDigest ((Get-RothNoticePins)|ConvertTo-Json -Compress)) -ceq
     'dba9154f09a79ab2aba2f6e6b81170f4ffc30f692db4d4c8050dcdc081538020')
+Expect-Spin ((Get-RateDigest ((Get-RothSpinPins)|ConvertTo-Json -Compress)) -ceq
+    '20663a8fc9f7f286d6825d64df2ee89a9b3c94d25aaf8b2902b5fa567b3879d5')
 $parent554=(Resolve-Path -LiteralPath $TemporaryRoot).ProviderPath.TrimEnd('\')
 $sandbox554=Join-Path $parent554 ('spin554-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $sandbox554
@@ -142,7 +145,11 @@ try {
     $plan.noticeManifest=$previous.pin
     Reject-Spin { Confirm-RothSpinProof $plan $pairedPin $previous.pin }
     $fixturePins=(Read-RatePackage $plan.noticeProgram $previous.pin -Replay -Notices).files
-    function Get-RothNoticePins { return $fixturePins }
+    function Get-RothNoticePins {
+        $pins=[ordered]@{}
+        foreach ($property in $fixturePins.PSObject.Properties) { $pins[$property.Name]=$property.Value }
+        return $pins
+    }
     Reject-Spin { Confirm-RothSpinProof $plan $pairedPin $previous.pin -Worker }
     Confirm-RothSpinProof $plan $pairedPin $previous.pin
     Expect-Spin ($plan.noticeRun -ceq $previous.run -and $plan.noticeSelection -ceq $oldSelection -and
@@ -174,6 +181,7 @@ try {
     Reject-Spin { Confirm-RothSpinProof $unbound $pairedPin $wrong.pin }
     [IO.File]::WriteAllBytes("$sandbox554\prior\release.json",$oldBytes['release.json'])
 
+    $plan.build='3e45c824bd2cf8fec199d6b5c992ef16a6b965bc'
     $bytes=New-RothRatePackage $plan
     $target="$sandbox554\program"
     Stage-SpinFixture $target $bytes
@@ -227,6 +235,121 @@ try {
         Reject-Spin { Invoke-RateReview $ctx }
         Expect-Spin ($tracker.calls -eq 1)
     }
+
+    # Reuse the disposable successful job. Independently supply the compact
+    # completion, as the 5.54 release itself contained no result.
+    [IO.File]::WriteAllText("$sandbox554\result\notice.code",$held)
+    $fresh=$plan.Clone()
+    $fresh.run='a'*32
+    $fresh.program='capture'
+    $fresh.evidence='evidence'
+    $fresh.spinProgram=$target
+    $fresh.spinPrivate="$sandbox554\ok"
+    $fresh.latest=Millis-Spin '2027-01-01T20:00:00Z'
+    $done='{"held":true,"trading":false,"bound":false,"code":"'+$pass+'"}'
+    $raw=[Text.Encoding]::ASCII.GetBytes($done)
+    $digest=Get-RothFundingDigest $raw
+    $tracker.captures=0
+    function Assert-RateCustody($Program,$Evidence,$Record,$Seed) {
+        Expect-Spin ($Program -ceq 'capture' -and $Evidence -ceq 'evidence' -and
+            $Record.capture -ceq $plan.capture -and $Seed.close -ceq '2026-12-30')
+        $tracker.captures++
+    }
+    function Test-Transfer($Context,[switch]$Worker) {
+        return Confirm-RothSpinTransferProof $Context $pairedPin $previous.pin $plan.pin $raw $digest -Worker:$Worker
+    }
+    Reject-Spin { Test-Transfer $fresh }
+    Expect-Spin (!$fresh.ContainsKey('spin'))
+    # This fixture uses the current source files. Historical pin order and
+    # values were independently verified above before replacing this map.
+    function Get-RothSpinPins { return $p.files }
+    Reject-Spin { Test-Transfer $fresh -Worker }
+    $transfer=$fresh.Clone()
+    $tracker.captures=0
+    $proof=Test-Transfer $transfer
+    Expect-Spin (($proof.Keys -join ',') -ceq 'spin,spinRun,spinSelection,spinCompletion,result' -and
+        $proof.spin -ceq $plan.pin -and $proof.spinRun -ceq $plan.run -and $proof.spinSelection -ceq $newSelection -and
+        $proof.spinCompletion -ceq $digest -and $proof.result -ceq $pass)
+    Expect-Spin ((Test-Transfer $transfer -Worker).result -ceq $pass -and $tracker.captures -eq 2)
+    foreach ($field in $proof.Keys) {
+        $fault=$transfer.Clone()
+        $fault[$field]+=[char]0
+        Reject-Spin { Test-Transfer $fault }
+        $fault.Remove($field)
+        Reject-Spin { Test-Transfer $fault -Worker }
+    }
+    foreach ($field in 'notice','noticeRun','noticeSelection','boot','engine','capture','receipt','selection','latest') {
+        $fault=$fresh.Clone()
+        $fault[$field]=switch ($field) {
+            'boot' { $plan.boot+1 }
+            'latest' { $plan.latest-1 }
+            default { $plan[$field]+[char]0 }
+        }
+        Reject-Spin { Test-Transfer $fault }
+    }
+    foreach ($field in 'run','prior','claim','reviewRun','replayRun','diagnosticRun','pairedRun','noticeRun') {
+        $fault=$fresh.Clone()
+        $fault.run=$plan[$field]
+        Reject-Spin { Test-Transfer $fault }
+    }
+    Reject-Spin { Confirm-RothSpinTransferProof $fresh $pairedPin $previous.pin ('b'*64) $raw $digest }
+    Reject-Spin { Confirm-RothSpinTransferProof $fresh $pairedPin $previous.pin $plan.pin $raw ('b'*64) }
+    Reject-Spin { Confirm-RothSpinTransferProof $fresh $pairedPin $previous.pin $plan.pin $done $digest }
+    Reject-Spin { Confirm-RothSpinTransferProof $fresh $pairedPin $previous.pin $plan.pin $raw $digest 'extra' }
+    foreach ($bad in ($done+[char]0),($done+[char]10),$done.Replace('true','false'),$done.Replace('false','true'),
+            $done.Replace('"code"','"extra":0,"code"'),$done.Replace('FYWY','FYVY'),$done.Replace('001','101')) {
+        $badBytes=[Text.Encoding]::ASCII.GetBytes($bad)
+        Reject-Spin { Confirm-RothSpinTransferProof $fresh $pairedPin $previous.pin $plan.pin $badBytes (Get-RothFundingDigest $badBytes) }
+    }
+    foreach ($bad in 'C554.29',$pass.Replace('MATCH','HELD'),$pass.Replace('MATCH','STEP22'),
+            $pass.Replace('001','101'),'R548.ONE.63.60') {
+        [IO.File]::WriteAllText("$sandbox554\ok\spin.code",$bad)
+        $badBytes=[Text.Encoding]::ASCII.GetBytes($done.Replace($pass,$bad))
+        Reject-Spin { Confirm-RothSpinTransferProof $fresh $pairedPin $previous.pin $plan.pin $badBytes (Get-RothFundingDigest $badBytes) }
+    }
+    # Even a well-formed alternative cannot replace a witnessed result.
+    [IO.File]::WriteAllText("$sandbox554\ok\spin.code",$pass.Replace('DDDDM','DDDDN'))
+    Reject-Spin { Test-Transfer $fresh }
+    [IO.File]::WriteAllText("$sandbox554\ok\spin.code",$pass)
+    foreach ($file in 'ok\spin.claim','ok\spin.code','program\release.json','program\spin.py','result\notice.code') {
+        $path="$sandbox554\$file"
+        $saved=[IO.File]::ReadAllBytes($path)
+        [IO.File]::AppendAllText($path,'x')
+        Reject-Spin { Test-Transfer $transfer -Worker }
+        [IO.File]::WriteAllBytes($path,$saved)
+    }
+    # An independently rehashed release cannot choose 5.53's older slot or
+    # predate the notice comparison. Keep all other evidence unchanged.
+    foreach ($bad in 'slot','deadline','build') {
+        $wrong=$plan.Clone()
+        switch ($bad) {
+            'slot' { $wrong.selection=$oldSelection }
+            'deadline' { $wrong.latest=$previous.latest-1; $wrong.selection=$oldSelection }
+            'build' { $wrong.build='a'*40 }
+        }
+        $other=New-RothRatePackage $wrong
+        [IO.File]::WriteAllBytes("$target\release.json",$other['release.json'])
+        Reject-Spin { Confirm-RothSpinTransferProof $fresh $pairedPin $previous.pin $wrong.pin $raw $digest }
+    }
+    [IO.File]::WriteAllBytes("$target\release.json",$bytes['release.json'])
+    Expect-Spin ((Test-Transfer $transfer).result -ceq $pass)
+
+    # A later active receipt does not move either comparison to a new slot.
+    $time554=Millis-Spin '2027-01-02T01:40:00Z'
+    $slot.slot='evening'
+    $slot.started='2027-01-02T01:10:00.0000000Z'
+    $slot.verified='2027-01-02T01:11:00.0000000Z'
+    $evening=$slot|ConvertTo-Json -Compress
+    [IO.File]::WriteAllText("$sandbox554\published.json",$evening)
+    [IO.File]::WriteAllText("$sandbox554\evening-$('e'*32).json",$evening)
+    Reject-Spin { Test-Transfer $transfer -Worker }
+    $later=$fresh.Clone()
+    $later.latest=Millis-Spin '2027-01-02T02:00:00Z'
+    $later.selection=Get-RateDigest "$current|$evening"
+    $proof=Test-Transfer $later
+    Expect-Spin ($proof.spinSelection -ceq $newSelection -and $later.noticeSelection -ceq $oldSelection)
+    [IO.File]::AppendAllText("$sandbox554\morning-$('d'*32).json",' ')
+    Reject-Spin { Test-Transfer $later -Worker }
 } finally {
     $full=(Resolve-Path -LiteralPath $sandbox554).ProviderPath
     if ($full -ceq $sandbox554 -and [IO.Path]::GetDirectoryName($full) -ceq $parent554 -and
@@ -235,4 +358,4 @@ try {
         Remove-Item -LiteralPath $full -Recurse -Force
     }
 }
-'PASS 554 private evidence, custody refresh, one-use job and response checks'
+'PASS 554 private evidence, custody refresh, one-use job and response checks, 560 transfer proof'

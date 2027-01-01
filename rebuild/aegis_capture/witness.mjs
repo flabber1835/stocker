@@ -147,7 +147,7 @@ export function checkedSpin(response) {
   return text
 }
 
-function spinResult(result) {
+export function spinResult(result) {
   check(typeof result === "string" && result.length <= 128 && result.startsWith("R554|MATCH|") &&
     checkedSpin(Buffer.from(result)) === result)
 }

@@ -1,17 +1,18 @@
 // Caller authenticates the release, the earlier launcher's postflight,
-// private folders, exclusive writer lock and time window. Only a successful
-// paired result can use the held witness path.
+// private folders, exclusive writer lock and time window. Each witness
+// requires its own previously successful comparison.
 // No CLI or default sender. Never write to the source or select a close.
 import { lstatSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { base, heldCommand, noticeCommand, spinCommand, raw, sources } from "./review.mjs"
-import { checkedCapture, checkedDay, checkedNotices, checkedSpin, verifyWitness } from "./witness.mjs"
+import { base, heldCommand, noticeCommand, spinCommand, spinWitnessCommand, raw, sources } from "./review.mjs"
+import { checkedCapture, checkedDay, checkedNotices, checkedSpin, spinResult, verifySpinWitness, verifyWitness } from "./witness.mjs"
 
 const { check, command, encode, hash, limit } = await import(new URL("pipe.mjs", base))
 const { json, load, pins, readObjects, scrub } = await import(new URL("store.mjs", base))
 const build = "2b99cf621e3b5470918117c94202f169de60c571"
 const failure = "C548.24.69.07"
 const noticeBuild = "3a0d3b9ba35434953f4d0341bb9ae612ea261ae0"
+const spinBuild = "3e45c824bd2cf8fec199d6b5c992ef16a6b965bc"
 const affected = "R553|FLEX:spin_offs:2027-01-04:B:CHANGED:0001:other"
 const conflict = "Q533.CONFLICT.OK|ESLT:cash_dividends:2026-12-21:changed:rate"
 const token = value => typeof value === "string" && /^[a-f0-9]{32}$/.test(value)
@@ -27,7 +28,7 @@ function equal(dir, name, text) {
 }
 
 // PowerShell writes .NET ticks as an integer larger than Number.MAX_SAFE_INTEGER.
-// Compare the exact decimal tokens across all three authenticated manifests.
+// Compare the exact decimal tokens across the authenticated manifests.
 export function spinManifest(body) {
   return JSON.parse(body, (key, value, context) => {
     if (key !== "boot") return value
@@ -36,44 +37,64 @@ export function spinManifest(body) {
   })
 }
 
-function previousNotice({ noticeProgram, noticePrivate }, pkg, paired) {
-  const body = raw(noticeProgram, "release.json", 8192)
-  check(hash(body) === pkg.notice)
+function previousDiagnostic(paths, pkg, parent, key, buildId, result) {
+  const folder = paths[key + "Private"]
+  const body = raw(paths[key + "Program"], "release.json", 8192)
+  check(hash(body) === pkg[key])
   const old = spinManifest(body)
-  check(old.version === 1 && old.build === noticeBuild && old.run === pkg.noticeRun &&
+  check(old.version === 1 && old.build === buildId && old.run === pkg[key + "Run"] &&
     typeof old.selection === "string" && /^[a-f0-9]{64}$/.test(old.selection) &&
-    old.selection === pkg.noticeSelection && Number.isSafeInteger(old.latest) &&
-    Number.isSafeInteger(paired.latest) && paired.latest <= old.latest && old.latest <= pkg.latest &&
-    typeof old.boot === "string" && old.boot === paired.boot && token(old.engine) && old.engine === paired.engine)
+    old.selection === pkg[key + "Selection"] && Number.isSafeInteger(old.latest) &&
+    Number.isSafeInteger(parent.latest) && parent.latest <= old.latest && old.latest <= pkg.latest &&
+    typeof old.boot === "string" && old.boot === parent.boot && token(old.engine) && old.engine === parent.engine)
   for (const name of ["boot", "engine", "sid", "ops", "claim", "receipt", "prior", "capture",
     "review", "reviewRun", "replay", "replayRun", "diagnostic", "diagnosticRun", "paired", "pairedRun",
     "historicalSelection"]) check(old[name] === pkg[name])
-  members(noticePrivate, ["notice.claim", "notice.code"])
-  equal(noticePrivate, "notice.claim", old.run)
-  equal(noticePrivate, "notice.code", affected)
+  members(folder, [key + ".claim", key + ".code"])
+  equal(folder, key + ".claim", old.run)
+  equal(folder, key + ".code", result)
+  return old
+}
+
+function previousSpin(paths, pkg, notice) {
+  spinResult(pkg.result)
+  // The authenticated launcher completion has no run ID. The caller must
+  // independently pin it to this release, not infer success from spin.code.
+  const record = { held: true, trading: false, bound: false, code: pkg.result }
+  check(hash(Buffer.from(JSON.stringify(record))) === pkg.spinCompletion)
+  const old = previousDiagnostic(paths, pkg, notice, "spin", spinBuild, pkg.result)
+  check(!Object.hasOwn(old, "result") && old.notice === pkg.notice &&
+    old.noticeRun === pkg.noticeRun && old.noticeSelection === pkg.noticeSelection)
+  for (const name of ["ops", "capture", "review", "replay", "diagnostic", "historicalSelection",
+    "noticeSelection", "spinSelection"]) check(pkg[name] !== "0".repeat(64))
 }
 
 function previous(paths, pkg) {
   const { pairedProgram, pairedPrivate, mode } = paths
   const body = raw(pairedProgram, "release.json", 8192)
   check(hash(body) === pkg.paired)
-  const old = mode === spin ? spinManifest(body) : JSON.parse(body)
+  const withNotice = mode === spin || mode === spinWitness
+  const old = withNotice ? spinManifest(body) : JSON.parse(body)
   check(old.version === 1 && old.build === build && old.run === pkg.pairedRun &&
     old.claim === pkg.claim && old.receipt === pkg.receipt)
   const runs = [pkg.run, old.run, old.claim, old.prior, old.reviewRun, old.replayRun, old.diagnosticRun]
-  if (mode === spin) runs.push(pkg.noticeRun)
+  if (withNotice) runs.push(pkg.noticeRun)
+  if (mode === spinWitness) runs.push(pkg.spinRun)
   check(runs.every(token) && new Set(runs).size === runs.length)
   if (mode !== held) {
     // The launcher proves the history of slots. The original and current
     // publication hashes are separate pins, even when their values coincide.
     check(old.selection === pkg.historicalSelection && typeof old.sid === "string" &&
-      old.sid === pkg.sid && (!Object.hasOwn(pkg, "result") || pkg.result === failure))
+      old.sid === pkg.sid && (mode === spinWitness || !Object.hasOwn(pkg, "result") || pkg.result === failure))
     for (const name of ["selection", "ops", "capture", "review", "replay", "diagnostic"]) {
       check(typeof old[name] === "string" && /^[a-f0-9]{64}$/.test(old[name]))
       if (name !== "selection") check(old[name] === pkg[name])
     }
     for (const name of ["prior", "reviewRun", "replayRun", "diagnosticRun"]) check(old[name] === pkg[name])
-    if (mode === spin) previousNotice(paths, pkg, old)
+    if (withNotice) {
+      const notice = previousDiagnostic(paths, pkg, old, "notice", noticeBuild, affected)
+      if (mode === spinWitness) previousSpin(paths, pkg, notice)
+    }
   } else {
     check(old.selection === pkg.selection && ["R548.ONE.63.60", "R548.TWO.63.60"].includes(pkg.result))
   }
@@ -112,13 +133,17 @@ function prepare(paths, pkg) {
   const { files, digest } = paths.mode === held ? checkedDay(custody) : checkedCapture(custody)
   const shared = readObjects(join(paths.root, "shared"), row)
   const args = paths.mode.command(command, modules.pins, pkg.result)
-  const input = encode({ pins: custody.selected, digest }, modules.code, shared, files)
+  const header = { pins: custody.selected, digest }
+  if (paths.mode === spinWitness) header.expected = pkg.result
+  const input = encode(header, modules.code, shared, files)
   return { args, input, wirePin: JSON.parse(custody.receipt).sha256 }
 }
 
 const held = { operation: "witness", command: heldCommand, marker: "held.claim", maximum: 1024, verify: verifyWitness }
 const notices = { operation: "announcements", command: noticeCommand, marker: "notice.claim", maximum: 8192, verify: checkedNotices }
 const spin = { operation: "spin_review", command: spinCommand, marker: "spin.claim", maximum: 128, verify: checkedSpin }
+const spinWitness = { operation: "spin_witness", command: spinWitnessCommand, marker: "witness.claim",
+  maximum: 1024, verify: verifySpinWitness }
 
 export function transferHeld(options) {
   return exchange(options, held)
@@ -132,11 +157,16 @@ export function transferSpin(options) {
   return exchange(options, spin)
 }
 
+export function transferSpinWitness(options) {
+  return exchange(options, spinWitness)
+}
+
 function exchange({ root, folder, directory, output, pairedProgram, pairedPrivate, noticeProgram, noticePrivate,
-  pkg: supplied, before, clock, transfer }, mode) {
+  spinProgram, spinPrivate, pkg: supplied, before, clock, transfer }, mode) {
   let stage = 10
   try {
-    const paths = { root, folder, directory, pairedProgram, pairedPrivate, noticeProgram, noticePrivate, mode }
+    const paths = { root, folder, directory, pairedProgram, pairedPrivate, noticeProgram, noticePrivate,
+      spinProgram, spinPrivate, mode }
     const pkg = { ...supplied, files: { ...supplied.files } }
     const start = clock()
     check(typeof transfer === "function" && Number.isSafeInteger(start) && Number.isSafeInteger(pkg.latest) &&
@@ -146,7 +176,7 @@ function exchange({ root, folder, directory, output, pairedProgram, pairedPrivat
     stage = 12
     const { marker } = mode
     // The diagnostic workers already created an exclusive claim under the writer lock.
-    if (mode === held) {
+    if (mode === held || mode === spinWitness) {
       members(output, [])
       writeFileSync(join(output, marker), pkg.run, { flag: "wx", mode: 0o600, flush: true })
     }
@@ -173,6 +203,7 @@ function exchange({ root, folder, directory, output, pairedProgram, pairedPrivat
   } catch {
     if (mode === spin) return "C554." + stage
     if (mode === notices) return "C553." + stage
+    if (mode === spinWitness) throw Error("C560." + stage)
     throw Error("C552." + stage)
   }
 }
