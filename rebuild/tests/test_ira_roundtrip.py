@@ -257,6 +257,22 @@ def test_rotation_cutoff_during_provisional_sale_leaves_no_identities(invested, 
     assert len(commands) == 20 and r.calls == calls
 
 
+def test_final_check_consumes_last_microsecond_before_rotation_cutoff(invested, monkeypatch):
+    r = invested
+    r.opening(1)
+    sales = r.claim()
+    r.command = sales[0]
+    r.now = pacing.rotation_cutoff(r.plan, remaining_sales=len(sales)) - timedelta(microseconds=1)
+    ticks = iter((0, 1))  # One nanosecond rounds up to one microsecond.
+    monkeypatch.setattr(dispatch, "monotonic_ns", ticks.__next__)
+    before = len(r.calls)
+    assert r.step(r.cutoff) == "held"
+    assert ex.halted(r.db, r.binding) == "rotation_capacity"
+    assert r.calls[before:] == ["GET"]
+    assert ex.status(r.db, r.binding, r.command) == "unknown"
+    assert ex.status(r.db, r.binding, sales[1]) == "ready"
+
+
 def test_twenty_stocks_to_bill_and_back_on_posted_funds(defensive):
     defensive.opening(2)
     defensive.stage("sell", 1)

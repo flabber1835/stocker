@@ -63,6 +63,39 @@ in force. Never reset it or infer that the order can be repeated.
 Simulate the delay at validation and encoding separately. Check exact
 boundaries, restoration and no duplicate submission after a stop.
 
+## 5.62 · Stop during lookup and loss of the writer
+
+The fixture writer keeps its session advisory lock through every step.
+Before looking up an already attempted order, commit any missing-receipt
+stop. Release the gate row lock during the lookup and its observation
+clock. This allows an independent stop to commit before a stalled lookup
+returns. A competing worker must still see a busy writer. Lock the gate
+again and verify the pending identity and prior state before recording the
+result. Reconcile a late fill even under a stop. Preserve the earliest
+stop reason and allow no new submission from the lookup.
+
+Keep the gate locked throughout a new send. After encoding and the last
+clock callback, require a response from the same PostgreSQL transaction
+that holds the gate. Recheck the binding, disabled rehearsal state, absence
+of a stop and restore fence, and exact outstanding marker. A lost connection
+or missing proof must prevent dispatch. A previously committed possible
+delivery remains unresolved and lookup-only. An unavailable database can
+also prevent writing a new hold. Require independent verification on a
+fresh connection before relying on the result.
+
+For the compound simulation, include elapsed monotonic time for the final
+check in the freshness, opening, reservation and rotation vetoes. Round
+elapsed nanoseconds up to microseconds. This can shorten the remaining
+budget only. Preserve the simulated clock as the journal timestamp and
+the historical fixed-cap clock boundary tests.
+
+These checks narrow the gap between database validation and a synthetic
+send. They provide no atomic commit with a broker. A stop requested during
+an in-flight send can still wait for that transaction. Treat an unconfirmed
+stop as unresolved. A committed stop alone cannot establish that an external
+transfer is safe. No production writer, account access, operator interface
+or change to installed tasks is part of this exercise.
+
 ## Rotation funding
 
 A rotation that elects to reuse posted proceeds requires affirmative
