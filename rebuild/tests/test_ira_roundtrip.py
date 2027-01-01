@@ -125,9 +125,17 @@ class Rotation:
                                    plan_hash=guard.fingerprint(self.plan), observed=self.now, allowed=True)
 
     def claim(self):
-        self.now = self.pacer.reserve(self.now, READ_COST, READ) + READ
-        return dispatch.begin(self.db, self.binding, self.plan, self.evidence(), self.now, eligible=self.permit(),
-                              checkpoint_source=None if self.sales else self.source)
+        self.now = self.pacer.reserve(self.now, READ_COST, READ)
+
+        def read():
+            self.now += READ
+            return self.evidence()
+
+        if self.plan.opening == self.binding.first or self.sales:
+            evidence = read()
+            return dispatch.begin(self.db, self.binding, self.plan, evidence, self.now, eligible=self.permit())
+        return dispatch.begin_next(self.db, self.binding, self.plan, read, lambda: self.now,
+                                   checkpoint_source=self.source, eligible=self.permit)
 
     def step(self, end):
         return dispatch.step(self.db, self.binding, self.plan, self.peer, self.evidence, lambda: self.now,
@@ -225,6 +233,28 @@ def defensive(invested):
     invested.stage("buy", 1)
     invested.confirmed({"BIL"}, 21)
     return invested
+
+
+def test_rotation_cutoff_during_provisional_sale_leaves_no_identities(invested, monkeypatch):
+    r = invested
+    r.opening(1)
+    # Isolate the UTC cutoff from actual CPU time at this one-microsecond boundary.
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: 0)
+    cutoff = pacing.rotation_cutoff(r.plan)
+    r.now = cutoff - timedelta(microseconds=1)
+    ticks = iter((r.now, r.now, r.now, cutoff))
+    prior = ex.capture(r.db, r.binding)
+    calls = r.calls.copy()
+    assert guard.evaluate(r.plan, r.evidence(), r.now).stage == "sell"
+    with pytest.raises(ValueError):
+        dispatch.begin_next(r.db, r.binding, r.plan, r.evidence, ticks.__next__,
+                            checkpoint_source=r.source, eligible=r.permit)
+    assert next(ticks, None) is None
+    assert r.calls == calls and ex.capture(r.db, r.binding) == prior
+    assert ex.halted(r.db, r.binding) is None
+    commands = dispatch.begin_next(r.db, r.binding, r.plan, r.evidence, lambda: r.now,
+                                   checkpoint_source=r.source, eligible=r.permit)
+    assert len(commands) == 20 and r.calls == calls
 
 
 def test_twenty_stocks_to_bill_and_back_on_posted_funds(defensive):
@@ -338,8 +368,8 @@ def test_exact_basket_rotates_to_bill_and_back_without_resizing_orders(exact_ret
 def test_exact_return_needs_permission_before_selling_bill(exact_return):
     r, sealed = exact_return
     assert guard.evaluate(r.plan, r.evidence(), r.now).stage == "sell"
-    assert dispatch.begin(r.db, r.binding, r.plan, r.evidence(), r.now, eligible=None,
-                          checkpoint_source=r.source) is None
+    assert dispatch.begin_next(r.db, r.binding, r.plan, r.evidence, lambda: r.now,
+                               checkpoint_source=r.source, eligible=None) is None
     assert ex.halted(r.db, r.binding) == "proceeds_review"
     assert r.positions == {"BIL": D("1249.99")} and guard.fingerprint(r.plan) == sealed
     assert len(r.orders) == r.calls.count("POST") == 41

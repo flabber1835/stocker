@@ -184,7 +184,7 @@ def test_compound_rejects_unlinked_income_and_restores_unchanged_cash(disposable
             p, e, stamp = following(first, evidence, cash)
             capital.verify(b, p)
             with pytest.raises(ValueError):
-                dispatch.begin(db, b, p, e, stamp, checkpoint_source=source)
+                dispatch.begin_next(db, b, p, lambda: e, lambda: stamp, checkpoint_source=source)
             assert ex.capture(db, b) == before
         p, e, stamp = following(first, evidence, D("3.10"))
         paid = journal.Activity(identity=UUID(int=999), effective=stamp, kind="dividend", amount=D(1))
@@ -192,11 +192,13 @@ def test_compound_rejects_unlinked_income_and_restores_unchanged_cash(disposable
                                   proof="f" * 64, cash=p.cash, settled=p.settled, activities=(paid,))
         count = len(peer.calls)
         with pytest.raises(ValueError):
-            dispatch.begin(db, b, p, e, stamp, recovery=review, checkpoint_source=source)
+            dispatch.begin(db, b, p, e, stamp, recovery=review)
+        with pytest.raises(TypeError, match="recovery"):
+            dispatch.begin_next(db, b, p, lambda: e, lambda: stamp, checkpoint_source=source, recovery=review)
         assert ex.capture(db, b) == before
         assert not db.execute("SELECT 1 FROM roth_execution.recoveries").fetchone()
         p, e, stamp = following(first, evidence, D("2.10"))
-        assert dispatch.begin(db, b, p, e, stamp, checkpoint_source=source) == ()
+        assert dispatch.begin_next(db, b, p, lambda: e, lambda: stamp, checkpoint_source=source) == ()
         assert dispatch.step(db, b, p, peer.adapter, lambda: e, lambda: stamp) == "confirmed"
         assert len(peer.calls) == count
         assert ex.previous(db, b).capital == D("10500.00")

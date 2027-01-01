@@ -1,4 +1,6 @@
 """Compare complete transaction-local database images around an offline observation."""
+from collections import Counter
+
 from .guard_journal import _require
 
 
@@ -35,3 +37,14 @@ def snapshot(ledger):
     _require(all(relations[name] == oid and (loc is None or type(digest) is bytes and len(digest) == 32)
                  for name, oid, loc, _, digest in rows))
     return rows
+
+
+def after_claim(ledger, before, orders):
+    """The first stage of a new day only appends. Even an identical rewrite changes its row version."""
+    initial = set(before)
+    image = snapshot(ledger)
+    current = set(image)
+    _require(initial <= current)
+    additions = Counter(row[0] for row in current - initial)
+    _require(additions == Counter(history=1, openings=1, intents=orders, delivery=orders))
+    return image

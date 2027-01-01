@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import execution as ex, guard, guard_journal as journal, quiet_source, reentry, reentry_reads
-from . import recheck, transition, vault
+from . import capacity, recheck, transition, vault
 from .guard_journal import _require
 
 
@@ -107,6 +107,7 @@ def _record(ledger, binding, source, shared, market, read, clock, policy):
         inputs=inputs, issuers=issuers, first=(pair.first_orders.sent, pair.first_orders.received),
         second=(pair.second_orders.sent, pair.second_orders.received), received=pair.clock.received)
     journal._quiet(ledger, event)
+    capacity.require_room(ledger, plan, ())
     ex._confirm(ledger, plan, "idle", plan.cash, shares, ())
     reentry._finish(source, anchor, archive, pair, plan, snapshot.observed, issued, clock())
     return "recorded"

@@ -41,7 +41,8 @@ def test_idle_recovery_and_next_session_without_new_orders(case, checked_sweeps,
     original_calls = x.peer.calls.copy()
     plan, evidence, stamp = _idle(x.plan, x.evidence, x.market.lineage)
     if cut != "before_claim":
-        assert dispatch.begin(x.db, x.binding, plan, evidence, stamp, checkpoint_source=x.source) == ()
+        assert dispatch.begin_next(x.db, x.binding, plan, lambda: evidence, lambda: stamp,
+                                   checkpoint_source=x.source) == ()
         if cut == "after_confirmation":
             assert dispatch.step(x.db, x.binding, plan, x.peer.adapter,
                                  lambda: evidence, lambda: stamp) == "confirmed"
@@ -79,7 +80,8 @@ def test_idle_recovery_and_next_session_without_new_orders(case, checked_sweeps,
     assert dispatch.step(x.db, x.binding, plan, x.peer.adapter, forbidden, forbidden) == "confirmed"
 
     next_plan, next_evidence, when = _idle(plan, x.evidence, "a" * 64)
-    assert dispatch.begin(x.db, x.binding, next_plan, next_evidence, when, checkpoint_source=x.source) == ()
+    assert dispatch.begin_next(x.db, x.binding, next_plan, lambda: next_evidence, lambda: when,
+                               checkpoint_source=x.source) == ()
     assert dispatch.step(x.db, x.binding, next_plan, x.peer.adapter,
                          lambda: next_evidence, lambda: when) == "confirmed"
     pin(x, vault.Market(close=next_plan.close, lineage=next_plan.lineage, shared_sha256="f" * 64))
