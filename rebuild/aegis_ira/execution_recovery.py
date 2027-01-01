@@ -98,7 +98,8 @@ def _deliveries(db, binding, image, halted):
         for command in group:
             delivery = ex._delivery(db, command)
             _require(command.request not in seen and (not delivery.attempted or can_send))
-            _require(not binding.compound or not delivery.attempted or delivery.attempted_at is not None)
+            if binding.compound or binding.order_protocol is not None:
+                _require(not delivery.attempted or delivery.attempted_at is not None)
             if delivery.attempted_at is not None:
                 _require(delivery.attempted and earliest <= delivery.attempted_at < end
                          and (delivery.seen_at is None) == (delivery.seen is None))

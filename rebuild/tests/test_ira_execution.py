@@ -70,25 +70,25 @@ def db(disposable_database):
         yield conn
 
 
-def replay(db, disposable_databases, change=None):
-    archive = ex.capture(db, BINDING)
+def replay(db, disposable_databases, change=None, *, binding=BINDING):
+    archive = ex.capture(db, binding)
     with psycopg.connect(disposable_databases(), autocommit=True) as fresh:
-        ex.initialize(fresh, BINDING)
+        ex.initialize(fresh, binding)
         digest = sha256(archive).hexdigest()
-        assert restore.inspect(archive, digest) == BINDING
+        assert restore.inspect(archive, digest) == binding
         with pytest.raises(ValueError):
-            ex.restore(fresh, BINDING, archive, "0" * 64)
+            ex.restore(fresh, binding, archive, "0" * 64)
         if change:
             raw = json.loads(archive)
             change(raw)
             forged = canonical_json(raw)
             with pytest.raises(ValueError):
-                ex.restore(fresh, BINDING, forged, sha256(forged).hexdigest())
+                ex.restore(fresh, binding, forged, sha256(forged).hexdigest())
             assert not fresh.execute("SELECT 1 FROM roth_execution.fence").fetchone()
-        assert ex.restore(fresh, BINDING, archive, digest) == dict(restored=True, held=True, trading=False)
-        assert ex.capture(fresh, BINDING) == archive
+        assert ex.restore(fresh, binding, archive, digest) == dict(restored=True, held=True, trading=False)
+        assert ex.capture(fresh, binding) == archive
         with pytest.raises(ValueError):
-            ex.halt(fresh, BINDING)
+            ex.halt(fresh, binding)
 
 
 def test_held_disposable_only_and_binding(db, monkeypatch):

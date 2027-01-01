@@ -25,7 +25,7 @@ from test_ira_roundtrip import NAMES, POSTING, PRICE, READ, READ_COST, Rotation,
 
 
 class Defensive(Rotation):
-    def __init__(self, db, disposable_databases):
+    def __init__(self, db, disposable_databases, *, order_protocol=None):
         self.db, self.disposable_databases = db, disposable_databases
         self.stores = dict(objects=Objects(), pins=Pins())
         self.source = None
@@ -34,9 +34,15 @@ class Defensive(Rotation):
         self.base = base.model_copy(update={"account": UUID(int=100001)})
         self.cash = D(125000)
         self.binding = ex.Binding(account=self.base.account, first=mandate.FIRST, capital=self.cash,
-                                  compound=True, mandate="f"*64, reuse_posted=True, defensive_bill="posted-v1")
+                                  compound=True, mandate="f"*64, reuse_posted=True, defensive_bill="posted-v1",
+                                  order_protocol=order_protocol)
         ex.initialize(db, self.binding)
         self.positions, self.orders, self.calls = {}, {}, []
+
+    def prepare(self, *args, **kwargs):
+        inventory = super().prepare(*args, **kwargs)
+        self.sale_fees = self.peer.fees
+        return inventory
 
     def step(self, end):
         result = super().step(end)
@@ -78,9 +84,9 @@ def _sale(run, cmd, price, fee):
     run.command = cmd
     key = run.order_id(cmd.asset)
     if fee is None:
-        del run.peer.fees[key]
+        del run.sale_fees[key]
     else:
-        run.peer.fees[key] = fee
+        run.sale_fees[key] = fee
     delay = timedelta(seconds=3)
     start = run.pacer.reserve(max(run.now, run.earliest - READ), READ_COST + 3, READ + delay + POSTING)
     run.now = start + READ

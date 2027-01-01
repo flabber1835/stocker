@@ -20,7 +20,7 @@ SEALED_519 = {
 }
 MODULES = SEALED_519 | {
     "acquisition", "capacity", "checkpoint_store", "directory", "income", "pacing", "projection", "quiet",
-    "quiet_source", "recheck", "reentry", "reentry_orders", "reentry_reads", "uncertain",
+    "order_wire", "quiet_source", "recheck", "reentry", "reentry_orders", "reentry_reads", "uncertain",
 }
 
 

@@ -28,7 +28,7 @@ POSTING = timedelta(seconds=4)
 class Rotation:
     """One account and durable ledger. The wire and normalized evidence are entirely synthetic."""
 
-    def __init__(self, db, disposable_databases):
+    def __init__(self, db, disposable_databases, *, order_protocol=None):
         self.db = db
         self.disposable_databases = disposable_databases
         self.stores = dict(objects=Objects(), pins=Pins())
@@ -36,7 +36,7 @@ class Rotation:
         _, self.base, _ = sample("formation")
         self.cash = D(125000)
         self.binding = ex.Binding(account=self.base.account, first=mandate.FIRST, capital=self.cash,
-                                  compound=True, mandate="f"*64, reuse_posted=True)
+                                  compound=True, mandate="f"*64, reuse_posted=True, order_protocol=order_protocol)
         ex.initialize(db, self.binding)
         self.positions, self.orders = {}, {}
         self.calls = []

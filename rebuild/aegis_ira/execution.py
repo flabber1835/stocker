@@ -27,6 +27,7 @@ class Binding(Record):
     first: date
     capital: Money
     reuse_posted: bool = False
+    order_protocol: Literal["simulated-http-v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
     compound: bool = Field(default=False, exclude_if=lambda value: not value)
     defensive_bill: DefensiveBill = None
 
@@ -325,7 +326,7 @@ def status(db, binding, intent):
 
 
 def _check_adapter(binding, adapter):
-    _require(type(adapter) is broker._Fixture and adapter.account == binding.account)
+    _require(binding.order_protocol is None and type(adapter) is broker._Fixture and adapter.account == binding.account)
 
 
 def _after_observation(latest, evidence, issued):
@@ -395,7 +396,7 @@ def _consistent(old, new):
                 and (old.fee is None or new.fee == old.fee))
     if old.quantity and new.quantity * new.price <= old.quantity * old.price:
         return False
-    return not old.fee or new.fee is None or new.fee >= old.fee
+    return not old.fee or new.fee is not None and new.fee >= old.fee
 
 
 def _order_time(seen, opening, issued, attempted, received):
@@ -435,8 +436,9 @@ def _delivery_time(delivery, previous, issued, opening):
             _require(delivery.seen_at and (delivery.attempted_at, 0) <= bound <= (delivery.seen_at, 0))
     if previous[0] == "partial":
         _require(bound and seen.broker == previous[1] and seen.quantity >= previous[2] and bound[0] >= previous[5])
+        _require(not previous[4] or seen.fee is not None and seen.fee >= previous[4])
         if seen.quantity == previous[2]:
-            _require(seen.instant and seen.filled == previous[5])
+            _require(seen.instant and seen.filled == previous[5] and seen.fee == previous[4])
 
 
 def _observation(command, delivery, previous, issued):
@@ -588,7 +590,7 @@ def recover(db, binding, intent, adapter):
 
 def reconcile(db, binding, intent, raw: bytes, *, fees=None, timestamps=None):
     """Import a cumulative synthetic broker observation under the original command."""
-    _require(not binding.compound)
+    _require(not binding.compound and binding.order_protocol is None)
     with _locked(db, binding, fixture=True) as ledger:
         journal._original(ledger, intent)
         delivery = _delivery(ledger, intent)
