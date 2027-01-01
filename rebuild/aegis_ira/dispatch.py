@@ -4,7 +4,7 @@ from time import monotonic_ns
 from typing import Callable
 from uuid import UUID
 
-from . import broker, execution as ex, guard, guard_journal as journal, pacing
+from . import broker, capacity, execution as ex, guard, guard_journal as journal, pacing
 from .guard_journal import _require
 
 
@@ -356,6 +356,15 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
                 if current >= guard.opening_window(plan.close, plan.opening)[1]:
                     return "recheck"
         if command:
+            # The writer lock spans this check and both delivery transactions.
+            # Leave attempted lookups above and terminal confirmation independent
+            # of room for a new attempt. Do the scan before acquiring fresh data.
+            if binding.compound:
+                try:
+                    capacity.require_room(ledger, plan, remaining)
+                except ValueError:
+                    ex._stop(ledger, "recovery_capacity")
+                    return "held"
             try:
                 existing = peer._read(command, "GET")
             except broker.Malformed as exc:

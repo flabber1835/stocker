@@ -105,6 +105,7 @@ REQUIRED = frozenset({
     "tests.test_ira_capacity::test_next_idle_opening_rolls_back_before_outgrowing_the_prior_image",
     "tests.test_ira_capacity::test_rotation_must_fit_before_any_sale_and_recheck_at_the_purchase",
     "tests.test_ira_capacity::test_quiet_continuation_retains_prior_image_and_stops",
+    "tests.test_ira_burst::test_compound_burst_holds_before_the_next_order_and_restores",
     "tests.test_ira_roundtrip::test_rotation_cutoff_during_provisional_sale_leaves_no_identities",
 })
 
@@ -160,6 +161,7 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_recheck",
     "tests.test_ira_admission",
     "tests.test_ira_capacity",
+    "tests.test_ira_burst",
     "tests.test_ira_inventory",
     "tests.test_ira_acquisition",
     "tests.test_ira_directory",
