@@ -303,7 +303,8 @@ def _send_proof(ledger, transaction, binding, command, attempted):
 class _Handoff:
     """Check the simulated send after encoding and keep the actual attempt time."""
 
-    def __init__(self, plan, reading, attempted, stamp, clock, send_before, rotation_end, *, proof, compound):
+    def __init__(self, plan, reading, attempted, stamp, clock, send_before, rotation_end, *, proof, compound, command):
+        self.command = command
         _, end = guard.opening_window(plan.close, plan.opening)
         oldest = min((reading.observed, *(q.observed for q in reading.inventory)))
         # Any required permission postdates this inventory and cannot extend its life.
@@ -320,7 +321,11 @@ class _Handoff:
     def __call__(self):
         started = monotonic_ns() if self.compound else None
         now = _time(self.clock)
-        self.proof()
+        try:
+            self.proof()
+        except ValueError:
+            # Invalid proof data must not look like a lost response from the peer.
+            raise RuntimeError("Roth send transaction no longer verified") from None
         elapsed = monotonic_ns() - started if started is not None else 0
         if now is None or not self.stamp <= now < self.end or elapsed < 0:
             raise guard._Hold("stale")
@@ -380,7 +385,13 @@ def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], gua
          clock: Callable[[], datetime], *, eligible: Callable[[], Permission] | None = None,
          send_before: datetime | None = None) -> str:
     """Advance one delivery. A terminal compound replay can require a separate no-send recheck."""
-    ex._check_adapter(binding, peer)
+    if binding.order_protocol is None:
+        ex._check_adapter(binding, peer)
+    else:
+        # The HTTP simulator needs the committed marker and final proof unique to this path.
+        from .order_wire import SimulatedOrders
+        _require(binding.order_protocol == "simulated-http-v1"
+                 and type(peer) is SimulatedOrders and peer.account == binding.account)
     with ex._writer(db, binding) as owned:
         if not owned:
             return "busy"
@@ -530,7 +541,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             _send_proof(ledger, transaction, binding, command, attempted)
 
         handoff = _Handoff(plan, reading, attempted, stamp, clock, send_before, rotation_end,
-                           proof=proof, compound=binding.compound)
+                           proof=proof, compound=binding.compound, command=command)
         try:
             observation = _observe(command, peer, clock, handoff=handoff)
         except guard._Hold as exc:

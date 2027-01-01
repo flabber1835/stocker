@@ -91,7 +91,7 @@ def compare_restore(active, restored, binding: ex.Binding, plan: guard.Plan, sou
                     ) -> Literal["candidate_held", "held"]:
     """Neither result resolves the intent, confirms a stage or releases a stop."""
     try:
-        _require(type(source) is reentry.Source and binding.compound is True
+        _require(type(source) is reentry.Source and binding.compound is True and binding.order_protocol is None
                  and active.info.dbname != restored.info.dbname)
         plan = guard.Plan.model_validate(plan)
         with (ex._locked(active, binding, fixture=True, readonly=True, probe=True) as origin,

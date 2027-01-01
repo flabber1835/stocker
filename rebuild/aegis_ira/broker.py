@@ -140,7 +140,7 @@ class Observation(Record):
             gross = (self.quantity * self.price).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
         volume = self.quantity if intent.side == "sell" else gross
         _require(0 < gross < 10**16 and (self.fee is None or self.fee < gross)
-                 and (intent.side == "sell" or self.fee == 0)
+                 and (intent.side == "sell" or self.fee in (None, 0))
                  and (volume == intent.size if self.status == "filled" else volume < intent.size))
         if self.filled is None or self.fee is None:
             return None
@@ -149,7 +149,7 @@ class Observation(Record):
                        quantity=self.quantity, gross=gross, filled=self.filled, fee=self.fee)
 
 
-def decode(intent, raw: bytes, *, fees=None, timestamps=None) -> Observation:
+def decode(intent, raw: bytes, *, fees=None, timestamps=None, require_fee=False) -> Observation:
     """Decode order JSON only. Fee and last-fill supplements are indexed by broker order UUID."""
     try:
         _require(type(raw) is bytes and 0 < len(raw) <= 65536)
@@ -180,7 +180,7 @@ def decode(intent, raw: bytes, *, fees=None, timestamps=None) -> Observation:
             _exact(extra)
             _require(stamp is None or (stamp, offset) == extra)
             stamp, offset = extra
-        fee = (fees or {}).get(broker, Decimal(0) if intent.side == "buy" else None)
+        fee = (fees or {}).get(broker, Decimal(0) if intent.side == "buy" and not require_fee else None)
         result = Observation(broker=broker, status=row["status"], quantity=quantity,
                              price=price, filled=stamp, offset_ns=offset,
                              created_at=None if row.get("created_at") is None else fill_time(row["created_at"]),
