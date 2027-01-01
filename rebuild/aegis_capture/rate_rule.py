@@ -1,6 +1,6 @@
 """Private replay only. Compare a retained rate change without editing either capture."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date
 from enum import Enum
 
@@ -35,6 +35,11 @@ class Refusal(Enum):
     LISTING = "32"
     POST_ISSUER = "33"
     POST_QUARANTINE = "34"
+    ORDINARY_SHAPE = "70"
+    COMPETING = "71"
+    ORDINARY_PROOF = "72"
+    RATE_PROOF = "73"
+    JOINT_PANEL = "74"
 
 
 class Refused(ValueError):
@@ -117,8 +122,93 @@ def _rule_identity(state, observation, terms, key, symbol, code):
     return sid, issuer
 
 
+@dataclass(frozen=True)
+class _Rate:
+    key: str
+    sid: str
+    issuer: str
+    code: str
+    edits: aegis_amendments._Amendments
+
+
+def _rate_proof(state, observation, previous, terms, unheld):
+    key, ex, old, new = _rule_event(state, observation, previous)
+    symbol, code = new["symbol"], new["cusip"]
+    sid, issuer = _rule_identity(state, observation, terms, key, symbol, code)
+    _check(unheld(ex, sid, symbol) is True, Refusal.OWNERSHIP)
+    prior, current = map(aegis_amendments._fingerprint, (old, new))
+    audit = [dict(rule="unowned-rate", symbol=symbol, ex_date=str(ex), prior=prior, current=current)]
+    return _Rate(key, sid, issuer, code, aegis_amendments._Amendments({current: old}, audit))
+
+
+def _disjoint(state, observation, rate, ordinary):
+    _check(len(ordinary.audit) == len(ordinary.originals) == 1, Refusal.ORDINARY_SHAPE)
+    entry, = ordinary.audit
+    current = entry["current"]
+    _check(ordinary.originals.keys() == {current} and current not in rate.edits.originals,
+           Refusal.COMPETING)
+    old = ordinary.originals[current]
+    _check((entry["rule"] == "foreign-special" and old is not None
+            and entry["prior"] == aegis_amendments._fingerprint(old))
+           or (entry["rule"] == "unowned-window" and old is None), Refusal.ORDINARY_SHAPE)
+    rows = [row for row in observation.actions.groups[aegis_amendments.CASH]
+            if aegis_amendments._fingerprint(row) == current]
+    listings = [(key, asset) for key, asset in state["assets"].items() if asset["ticker"] == entry["symbol"]]
+    original, = rate.edits.originals.values()
+    _check(len(rows) == len(listings) == 1 and rows[0]["symbol"] == entry["symbol"] != original["symbol"]
+           and rows[0]["id"] != original["id"] and rows[0]["cusip"] != rate.code
+           and listings[0][0] != rate.key and listings[0][1]["sid"] != rate.sid, Refusal.COMPETING)
+
+
+def _project(observation, edits):
+    return replace(observation, actions=edits.project(observation.actions))
+
+
+def _actual(state, observation, previous, terms, edits):
+    # Only the historical overlap sees the projection on the actual panel.
+    return aegis_panel.roll(state, observation, previous, _amendments=edits, **terms)
+
+
+def _baseline(state, observation, previous, terms, edits):
+    return aegis_panel.roll(state, _project(observation, edits), previous, **terms)
+
+
+def _compare(state, observation, previous, terms, rate, edits):
+    actual = _actual(state, observation, previous, terms, edits)
+    reference = _baseline(state, observation, previous, terms, edits)
+    _check(actual is not reference and actual == reference, Refusal.DISAGREEMENT)
+    listing = actual.assets[rate.key]
+    _check(listing["sid"] == rate.sid and listing["ticker"] == rate.edits.audit[0]["symbol"]
+           and listing["issuer"] == rate.issuer and listing["cusip"] == rate.code, Refusal.LISTING)
+    _check(not {"issuer_conflict", "issuer_successor"}.intersection(listing), Refusal.POST_ISSUER)
+    _check(rate.issuer not in aegis_issuer.quarantined(actual.assets, actual.identities), Refusal.POST_QUARANTINE)
+    return actual, reference
+
+
+def _ordinary_only(state, observation, previous, terms, unheld, rate, ordinary):
+    actual, reference, audit = _original_screen(
+        state, _project(observation, rate.edits), previous, terms, unheld=unheld)
+    _check(audit == ordinary.audit and actual is not reference and actual == reference, Refusal.ORDINARY_PROOF)
+    return actual
+
+
+def _rate_only(state, observation, previous, terms, unheld, rate, ordinary):
+    projected = _project(observation, ordinary)
+    try:
+        _original_screen(state, projected, previous, terms, unheld=unheld)
+    except PlanningRefused as error:
+        if error.reason != "TESTUDO_PRIOR_ACTION_CONFLICT":
+            raise
+    else:
+        raise Refused(Refusal.RATE_PROOF)
+    repeated = _rate_proof(state, projected, previous, terms, unheld)
+    _check(repeated == rate, Refusal.RATE_PROOF)
+    actual, _ = _compare(state, projected, previous, terms, repeated, repeated.edits)
+    return actual
+
+
 def rate_screen(state, observation, previous, terms, *, unheld=None):
-    """Retain every existing outcome except the single proved native overlap conflict."""
+    """Keep ordinary outcomes. Compare one rate and at most one independent ordinary edit."""
     try:
         return _original_screen(state, observation, previous, terms, unheld=unheld)
     except PlanningRefused as error:
@@ -126,20 +216,16 @@ def rate_screen(state, observation, previous, terms, *, unheld=None):
                 or terms.get("legacy_model") or terms.get("legacy_schedule") or unheld is None):
             raise
 
-    key, ex, old, new = _rule_event(state, observation, previous)
-    symbol, code = new["symbol"], new["cusip"]
-    sid, issuer = _rule_identity(state, observation, terms, key, symbol, code)
-    _check(unheld(ex, sid, symbol) is True, Refusal.OWNERSHIP)
-    prior, current = map(aegis_amendments._fingerprint, (old, new))
-    audit = [dict(rule="unowned-rate", symbol=symbol, ex_date=str(ex), prior=prior, current=current)]
-    edits = aegis_amendments._Amendments({current: old}, audit)
-    actual = aegis_panel.roll(state, observation, previous, _amendments=edits, **terms)
-    baseline = replace(observation, actions=edits.project(observation.actions))
-    reference = aegis_panel.roll(state, baseline, previous, **terms)
-    listing = actual.assets[key]
-    _check(actual == reference, Refusal.DISAGREEMENT)
-    _check(listing["sid"] == sid and listing["ticker"] == symbol
-           and listing["issuer"] == issuer and listing["cusip"] == code, Refusal.LISTING)
-    _check(not {"issuer_conflict", "issuer_successor"}.intersection(listing), Refusal.POST_ISSUER)
-    _check(issuer not in aegis_issuer.quarantined(actual.assets, actual.identities), Refusal.POST_QUARANTINE)
-    return actual, reference, audit
+    rate = _rate_proof(state, observation, previous, terms, unheld)
+    ordinary = aegis_amendments._propose(state, observation, previous, terms, unheld)
+    edits = rate.edits
+    if ordinary.audit or ordinary.originals:
+        _disjoint(state, observation, rate, ordinary)
+        left = _ordinary_only(state, observation, previous, terms, unheld, rate, ordinary)
+        right = _rate_only(state, observation, previous, terms, unheld, rate, ordinary)
+        edits = aegis_amendments._Amendments(edits.originals | ordinary.originals, edits.audit + ordinary.audit)
+        actual, reference = _compare(state, observation, previous, terms, rate, edits)
+        _check(actual == left == right, Refusal.JOINT_PANEL)
+    else:
+        actual, reference = _compare(state, observation, previous, terms, rate, edits)
+    return actual, reference, edits.audit

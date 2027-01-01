@@ -24,8 +24,8 @@ if ($Rate) {
     $expectedName='Aegis 5.40 Roth Rate Review'
     $expectedRelease='540'
     if ($Replay) {
-        $expectedName='Aegis 5.46 Roth Replay Diagnostic'
-        $expectedRelease='546'
+        $expectedName='Aegis 5.48 Roth Paired Replay'
+        $expectedRelease='548'
     }
 }
 function Get-RothCaptureClock { return $clock533 }
@@ -165,6 +165,8 @@ function Test-CaptureTask($Fault) {
         if ($Fault -eq 'old533') { return @{Name='Aegis 5.33 Roth Capture'} }
         if ($Fault -eq 'old540') { return @{Name='Aegis 5.40 Roth Rate Review'} }
         if ($Fault -eq 'old544') { return @{Name='Aegis 5.44 Roth Rate Replay'} }
+        if ($Fault -eq 'old546') { return @{Name='Aegis 5.46 Roth Replay Diagnostic'} }
+        if ($Fault -eq 'old548') { return @{Name='Aegis 5.48 Roth Paired Replay'} }
         [pscustomobject]@{Name='Aegis 5.29 Roth Directory'}
         if ($tracker.item) { return $tracker.item }
     }
@@ -201,7 +203,7 @@ function Test-CaptureTask($Fault) {
     }
     $cred=[pscustomobject]@{UserName="$env:COMPUTERNAME\AegisSvc";Password='synthetic'}
     $cred | Add-Member ScriptMethod GetNetworkCredential { return $this }
-    if ($Fault -in 'old','old533','old540','old544','collision','principal','password','pin','writer') {
+    if ($Fault -in 'old','old533','old540','old544','old546','old548','collision','principal','password','pin','writer') {
         if ($Fault -eq 'principal') { $cred.UserName='other' }
         if ($Fault -eq 'password') { $cred.Password='' }
         if ($Fault -eq 'pin') { $check.pin+='x' }
@@ -247,6 +249,6 @@ foreach ($fault533 in '','collision','old','principal','password','pin','writer'
          'lost','stale','failed','ambiguous','replacement','rerun','result') {
     Test-CaptureTask $fault533
 }
-if ($Rate) { Test-CaptureTask 'old533'; Test-CaptureTask 'old544' }
-if ($Replay) { Test-CaptureTask 'old540' }
+if ($Rate) { Test-CaptureTask 'old533'; Test-CaptureTask 'old544'; Test-CaptureTask 'old546' }
+if ($Replay) { Test-CaptureTask 'old540' } elseif ($Rate) { Test-CaptureTask 'old548' }
 Write-Output "Held $expectedRelease task synthetic guards passed."

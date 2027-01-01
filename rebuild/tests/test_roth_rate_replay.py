@@ -46,7 +46,12 @@ def _append(root, row, context, parent, case):
     controller = NS(helpers=helpers, advance=lambda _: reading)
     obs = NS(receipt=NS(session=DAY, version="rc1-daily-1"), receipt_sha256=row[1], digest=row[2],
              actions=_actions("0.832"))
-    return log.append(work, prior, controller, obs, _actions("1"), context, lambda *a: (None, None))
+    before = _actions("1")
+    if getattr(case, "dual", False):
+        extra = dict(id="other", symbol="OTHER", foreign=True, special=False, rate=Decimal("1.2"))
+        before.groups["cash_dividends"].append(extra)
+        obs.actions.groups["cash_dividends"].append(dict(extra, special=True))
+    return log.append(work, prior, controller, obs, before, context, lambda *a: (None, None))
 
 
 @pytest.fixture
@@ -92,7 +97,25 @@ def trial(guest_home, monkeypatch, tmp_path):
         reference = deepcopy(cross)
         if case.fault == "diverged":
             reference.assets["unrelated"] = 1
-        return cross, None if case.fault == "no-reference" else reference, [audit]
+        reviews = [audit]
+        if getattr(case, "dual", False):
+            if case.fault == "mutated-pair":
+                for source in previous, observation.actions:
+                    source.groups["cash_dividends"][1]["rate"] = Decimal("1.3")
+
+            def other(source):
+                return rc1_actions.fingerprint("cash_dividends", source.groups["cash_dividends"][1])
+            reviews.append(dict(rule="foreign-special", symbol="OTHER",
+                                prior=other(previous), current=other(observation.actions)))
+            if case.fault == "duplicate":
+                reviews.append(reviews[1])
+            if case.fault == "wrong-symbol":
+                reviews[1]["symbol"] = "ESLT"
+            if case.fault == "substitution":
+                reviews[1]["prior"] = reviews[1]["current"]
+            if case.fault == "changed-review" and len(case.scratch) == 2:
+                reviews.pop()
+        return cross, None if case.fault == "no-reference" else reference, reviews
 
     def books(*args):
         case.advances.append(case.stages[-1])
@@ -160,7 +183,7 @@ def _run(trial):
 def test_private_rehearsal_checks_both_dual_paths_and_discards_artifacts(trial, capsys):
     shared, _, frame, _, digest = trial.args
     prior = {p.name: p.read_bytes() for p in shared.iterdir()}
-    assert _run(trial) == "R546.OK.63.60"
+    assert _run(trial) == "R548.ONE.63.60"
     assert trial.stages == ["strict", "build", "dual", "restore", "dual"]
     assert trial.advances == ["dual"] * 4
     assert prior == {p.name: p.read_bytes() for p in shared.iterdir()} and envelope.frame_digest(frame) == digest
@@ -173,7 +196,7 @@ def test_exact_original_facts_must_be_reproduced_before_the_override(trial, chan
     tokens = REPORT.split("|")
     tokens[field] = changed
     trial.report = "|".join(tokens)
-    assert _run(trial) == "C546.21" and trial.stages == ["strict"]
+    assert _run(trial) == "C548.21" and trial.stages == ["strict"]
 
 
 @pytest.mark.parametrize("fault,stage", [
@@ -184,14 +207,14 @@ def test_exact_original_facts_must_be_reproduced_before_the_override(trial, chan
 ])
 def test_any_disagreement_is_held_and_silent(trial, capsys, fault, stage):
     trial.fault = fault
-    suffix = (".56" if fault == "baseline" else ".37") if stage == 24 else ""
-    assert _run(trial) == f"C546.{stage}{suffix}"
+    suffix = (".56.00" if fault == "baseline" else ".37.01") if stage == 24 else ""
+    assert _run(trial) == f"C548.{stage}{suffix}"
     assert capsys.readouterr() == ("", "")
 
 
 def test_journal_must_have_only_the_new_review(trial, monkeypatch):
     monkeypatch.setattr(log, "_renames", lambda *a: [dict(rule="unexpected")])
-    assert _run(trial) == "C546.25"
+    assert _run(trial) == "C548.25"
 
 
 @pytest.mark.parametrize("code,changed", [("24", "_candidate"), ("26", "_rebuild")])
@@ -199,18 +222,18 @@ def test_opaque_failure_never_attests_or_leaks(trial, monkeypatch, capsys, code,
     target = probe.advance if code == "24" else archive
 
     def unexpected(*a, **kw):
-        raise RuntimeError("R546.OK.63.60|private")
+        raise RuntimeError("R548.ONE.63.60|private")
 
     monkeypatch.setattr(target, changed, unexpected)
     # A substituted function is not the reviewed operation.
-    assert _run(trial) == f"C546.{code}.00"
+    assert _run(trial) == f"C548.{code}.00.00"
     assert capsys.readouterr() == ("", "")
 
 
 def test_classifier_failure_has_an_independent_fixed_fallback(trial, monkeypatch):
     trial.fault = "private"
     monkeypatch.setattr(probe, "_substep", lambda exc: 1 / 0)
-    assert _run(trial) == "C546.24.00"
+    assert _run(trial) == "C548.24.00.00"
 
 
 def test_outer_cleanup_failure_after_two_matching_builds_is_still_held(trial, monkeypatch):
@@ -226,12 +249,12 @@ def test_outer_cleanup_failure_after_two_matching_builds_is_still_held(trial, mo
             raise OSError("private cleanup detail")
 
     monkeypatch.setattr(probe.recovery, "_scratch", interrupted)
-    assert _run(trial) == "C546.29"
+    assert _run(trial) == "C548.29"
     assert trial.advances == ["dual"] * 4
 
 
 def test_unknown_payload_cannot_supply_diagnostic_text():
-    assert probe._substep(ValueError("C546.24.14")) == "00"
+    assert probe._substep(ValueError("C548.24.14")) == "00"
     assert probe._substep(probe.rate_rule.Refused("private")) == "00"
     for step in probe.rate_rule.Refusal:
         assert probe._substep(probe.rate_rule.Refused(step)) == step.value
@@ -247,7 +270,7 @@ def test_failure_keeps_its_private_build_stage_and_fixed_guard(which, trial, mon
         return original(*a, **kw)
 
     monkeypatch.setattr(probe, "rate_screen", rate)
-    assert _run(trial) == ("C546.24.30" if which == "build" else "C546.26.30")
+    assert _run(trial) == ("C548.24.30.01" if which == "build" else "C548.26.30.01")
 
 
 def test_prior_path_and_original_screen_survive_missing_rehearsal(monkeypatch):
@@ -271,3 +294,60 @@ def test_duplicate_rehearsal_stops_before_second_comparison(trial):
         assert len(witnessed) == 1
     assert trial.stages == ["build", "dual"]
     assert aegis_amendments.screen is trial.original
+
+
+def test_two_verified_reviews_survive_independent_restore(trial, capsys):
+    trial.dual = True
+    assert _run(trial) == "R548.TWO.63.60"
+    assert trial.stages == ["strict", "build", "dual", "restore", "dual"]
+    assert trial.advances == ["dual"] * 4
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("fault,code", [
+    ("duplicate", "C548.24.37.01"), ("substitution", "C548.24.37.01"),
+    ("mutated-pair", "C548.24.37.01"),
+    ("wrong-symbol", "C548.24.93.09"), ("changed-review", "C548.27"),
+])
+def test_extra_reviews_are_exact_and_identical_on_restart(trial, fault, code):
+    trial.dual = True
+    trial.fault = fault
+    assert _run(trial) == code
+
+
+def test_disjoint_window_audit_binds_new_id_and_ex_date():
+    prior = _actions("1")
+    prior.end = DAY
+    current = _actions("0.832")
+    current.end = date(2027, 1, 5)
+    new = dict(id="extra", foreign=True, symbol="OTHER", ex_date="2026-12-16", process_date="2027-01-04")
+    current.groups["cash_dividends"].append(new)
+    review = dict(rule="unowned-window", symbol="OTHER", ex_date=new["ex_date"],
+                  current=rc1_actions.fingerprint("cash_dividends", new))
+    assert probe._additional(prior, current, review) == review
+    prior.groups["cash_dividends"].append(new)
+    with pytest.raises(ValueError):
+        probe._additional(prior, current, review)
+
+
+def test_two_distinct_action_refusals_cannot_share_the_same_code():
+    from stocker_batch import testudo_collection
+    from stocker_batch.planning import PlanningRefused
+    from test_aegis_amendments import _cash, _capture
+
+    row = _cash(1, "2026-12-21", "2027-01-04")
+    old = _capture(PRIOR, [row, _cash(2, str(DAY), "2027-01-04")])
+    current = _capture(DAY, [dict(row, rate=Decimal(".832"))])
+    with pytest.raises(PlanningRefused) as overlap:
+        testudo_collection.check_earlier(PRIOR, {"T0"}, set(), current, old)
+    with pytest.raises(PlanningRefused) as announcement:
+        testudo_collection.check_announced(PRIOR, DAY, {"T0"}, set(), current, old)
+    assert probe._substep(overlap.value) == "68"
+    assert probe._substep(announcement.value) == "69"
+
+
+def test_date_override_requires_actual_journal_module(monkeypatch):
+    monkeypatch.setattr(probe.cold, "ledger", NS())
+    with pytest.raises(ValueError):
+        with probe._paired():
+            pytest.fail("unrelated module")

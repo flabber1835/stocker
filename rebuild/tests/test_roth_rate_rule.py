@@ -9,12 +9,12 @@ from uuid import UUID
 
 import pytest
 
-from aegis_capture import rate_rule
+from aegis_capture import rate_rule, replay
 from stocker_batch import aegis_amendments, aegis_panel, rc1_actions
 from stocker_batch.planning import PlanningRefused
 from test_aegis_actions import OTHER
 from test_aegis_amendments import CASH, EX, NATIVE, PAYABLE, Observation, _capture, _case, _cash
-from test_aegis_books import CODE, DAY, KEY, PRIOR, frame
+from test_aegis_books import CODE, DAY, KEY, PRIOR, asset, frame
 
 
 def _changed(*, held=False):
@@ -245,3 +245,190 @@ def test_dual_panel_projection_is_exact_and_economic_divergence_refuses(monkeypa
     with pytest.raises(ValueError):
         rate_rule.rate_screen(state, obs, previous, NATIVE, unheld=lambda *_: True)
     assert rates == [Decimal(".832"), Decimal(".832"), Decimal("1")]
+
+
+def _mixed(*, additional=False):
+    state, obs, previous = _case(held=not additional, additional=additional)
+    key = UUID(int=42)
+    state["assets"][str(key)] = dict(asset(1), cusip=OTHER, figi=["other", "other2"])
+    state["prices"]["S1"] = state["assets"][str(key)]["raw"]
+    item = deepcopy(obs.eligible[KEY])
+    item.asset.asset_id, item.asset.ticker = key, "T1"
+    item.decision.composite, item.decision.share_class = "other", "other2"
+    obs.eligible[key] = item
+    obs.catalog.entries = obs.eligible
+    obs.prices.equities["T1"] = obs.prices.equities["T0"]
+    old = _cash(41, str(EX), PAYABLE, rate=Decimal("1"), symbol="T1", cusip=OTHER)
+    previous = _capture(PRIOR, [*previous.groups[CASH], old])
+    obs.actions = _capture(DAY, [*obs.actions.groups[CASH], dict(old, rate=Decimal(".832"))])
+    return state, obs, previous
+
+
+@pytest.mark.parametrize("additional", [False, True])
+def test_paired_corrections_need_both_directions_and_keep_native_events(monkeypatch, additional):
+    state, obs, previous = _mixed(additional=additional)
+    original = deepcopy((state, obs, previous))
+    # The installed screen can project the ordinary edit, but the rate remains.
+    with pytest.raises(PlanningRefused) as strict:
+        aegis_amendments.screen(state, obs, previous, NATIVE, unheld=lambda *_: True)
+    assert strict.value.reason == "TESTUDO_PRIOR_ACTION_CONFLICT"
+    rate = rate_rule._rate_proof(state, obs, previous, NATIVE, lambda *_: True)
+    # Projecting only the rate loses the other edit, reproducing the earlier stop.
+    with pytest.raises(PlanningRefused) as second:
+        aegis_panel.roll(state, obs, previous, _amendments=rate.edits, **NATIVE)
+    assert second.value.reason == "TESTUDO_PRIOR_ACTION_CONFLICT"
+
+    roll = aegis_panel.roll
+    native = []
+
+    def observe(seed, record, earlier, **terms):
+        edits = terms.get("_amendments")
+        if edits and len(edits.audit) == 2:
+            assert record is obs and earlier is previous
+            native.append(edits)
+        return roll(seed, record, earlier, **terms)
+
+    monkeypatch.setattr(aegis_panel, "roll", observe)
+    proof = Mock(return_value=True)
+    actual, baseline, audit = rate_rule.rate_screen(state, obs, previous, NATIVE, unheld=proof)
+    assert actual is not baseline and actual == baseline
+    assert (state, obs, previous) == original
+    assert [call.args for call in proof.call_args_list if call.args[-1] == "T1"] == [(EX, "S1", "T1")] * 2
+    ordinary = aegis_amendments._propose(state, obs, previous, NATIVE, lambda *_: True)
+    assert audit == rate.edits.audit + ordinary.audit
+    assert [row["rule"] for row in audit] == ["unowned-rate", "unowned-window" if additional else "foreign-special"]
+    assert native == [aegis_amendments._Amendments(rate.edits.originals | ordinary.originals, audit)]
+
+
+def test_another_ordinary_correction_cannot_join_the_pair():
+    state, obs, previous = _mixed(additional=True)
+    previous.groups[CASH][0]["special"] = True
+    with pytest.raises(rate_rule.Refused) as blocked:
+        rate_rule.rate_screen(state, obs, previous, NATIVE, unheld=lambda *_: True)
+    assert blocked.value.step is rate_rule.Refusal.ORDINARY_SHAPE
+
+
+def test_an_unresolved_announcement_is_not_an_overlap_correction():
+    state, obs, previous = _mixed()
+    previous.groups[CASH].append(_cash(42, "2026-12-30", "2027-01-04", symbol="T1", cusip=OTHER))
+    with pytest.raises(PlanningRefused) as blocked:
+        rate_rule.rate_screen(state, obs, previous, NATIVE, unheld=lambda *_: True)
+    assert blocked.value.reason == "TESTUDO_ANNOUNCEMENT_CONFLICT"
+    assert (replay._substep(blocked.value), replay._phase(blocked.value)) == ("69", "05")
+
+
+def test_historical_proof_must_hold_after_projecting_only_the_ordinary_change():
+    proof = Mock(side_effect=[True, False])
+    with pytest.raises(rate_rule.Refused) as blocked:
+        rate_rule.rate_screen(*_mixed(), NATIVE, unheld=proof)
+    assert blocked.value.step is rate_rule.Refusal.OWNERSHIP
+    assert replay._phase(blocked.value) == "10"
+    assert [call.args for call in proof.call_args_list] == [(EX, "S1", "T1")] * 2
+
+
+@pytest.mark.parametrize("baseline,phase", [(False, "11"), (True, "12")])
+def test_failure_in_independent_rate_panel_keeps_its_phase(baseline, phase, monkeypatch):
+    state, obs, previous = _mixed()
+    roll = aegis_panel.roll
+    rate = rate_rule._rate_proof(state, obs, previous, NATIVE, lambda *_: True)
+    ordinary = aegis_amendments._propose(state, obs, previous, NATIVE, lambda *_: True)
+
+    def interrupted(seed, record, earlier, **terms):
+        special, rate = record.actions.groups[CASH]
+        if not special["special"] and (rate["rate"] == 1) == baseline and (baseline or "_amendments" in terms):
+            raise ValueError("fixture")
+        return roll(seed, record, earlier, **terms)
+
+    monkeypatch.setattr(aegis_panel, "roll", interrupted)
+    with pytest.raises(ValueError, match="fixture") as blocked:
+        rate_rule._rate_only(state, obs, previous, NATIVE, lambda *_: True, rate, ordinary)
+    assert replay._phase(blocked.value) == phase
+
+
+@pytest.mark.parametrize("fault", ["id", "symbol", "cusip", "listing", "sid", "fingerprint", "ambiguous"])
+def test_independently_valid_terms_must_still_be_disjoint(fault):
+    state, obs, previous = _mixed()
+    rate = rate_rule._rate_proof(state, obs, previous, NATIVE, lambda *_: True)
+    ordinary = aegis_amendments._propose(state, obs, previous, NATIVE, lambda *_: True)
+    rate_rule._disjoint(state, obs, rate, ordinary)
+    original, = rate.edits.originals.values()
+    if fault in ("id", "symbol"):
+        original[fault] = obs.actions.groups[CASH][0][fault]
+    elif fault == "cusip":
+        rate = replace(rate, code=CODE)
+    elif fault == "listing":
+        rate = replace(rate, key=str(KEY))
+    elif fault == "sid":
+        rate = replace(rate, sid="S0")
+    elif fault == "fingerprint":
+        ordinary.audit[0]["current"] = rate.edits.audit[0]["current"]
+    else:
+        state["assets"]["extra"] = state["assets"][str(KEY)].copy()
+    with pytest.raises(rate_rule.Refused) as blocked:
+        rate_rule._disjoint(state, obs, rate, ordinary)
+    assert blocked.value.step is rate_rule.Refusal.COMPETING
+
+
+@pytest.mark.parametrize("fault", ["audit", "aliased", "divergent", "unexpected_accept", "unexpected_refusal"])
+def test_each_projected_input_must_get_exactly_the_expected_ordinary_outcome(monkeypatch, fault):
+    state, obs, previous = _mixed()
+    screen = rate_rule._original_screen
+
+    def changed(seed, record, earlier, terms, *, unheld):
+        if record is not obs:
+            special, rate = record.actions.groups[CASH]
+            if rate["rate"] == 1:
+                assert special["special"] is True
+                actual, baseline, audit = screen(seed, record, earlier, terms, unheld=unheld)
+                if fault == "audit":
+                    return actual, baseline, [dict(audit[0], prior="0" * 64)]
+                if fault == "aliased":
+                    return actual, actual, audit
+                if fault == "divergent":
+                    return actual, replace(baseline, payments={"unexpected": PAYABLE}), audit
+                return actual, baseline, audit
+            assert special["special"] is False
+            if fault == "unexpected_accept":
+                return object(), None, []
+            raise PlanningRefused("TESTUDO_ANNOUNCEMENT_CONFLICT", "Unrelated refusal")
+        return screen(seed, record, earlier, terms, unheld=unheld)
+
+    monkeypatch.setattr(rate_rule, "_original_screen", changed)
+    if fault == "unexpected_refusal":
+        with pytest.raises(PlanningRefused) as blocked:
+            rate_rule.rate_screen(state, obs, previous, NATIVE, unheld=lambda *_: True)
+        assert blocked.value.reason == "TESTUDO_ANNOUNCEMENT_CONFLICT"
+    else:
+        with pytest.raises(rate_rule.Refused) as blocked:
+            rate_rule.rate_screen(state, obs, previous, NATIVE, unheld=lambda *_: True)
+        expected = rate_rule.Refusal.RATE_PROOF if fault == "unexpected_accept" else rate_rule.Refusal.ORDINARY_PROOF
+        assert blocked.value.step is expected
+
+
+def test_repeated_rate_proof_must_bind_the_same_native_fingerprints(monkeypatch):
+    state, obs, previous = _mixed()
+    prove = rate_rule._rate_proof
+
+    def changed(seed, record, *args):
+        result = prove(seed, record, *args)
+        if record is not obs:
+            result.edits.audit[0]["prior"] = "0" * 64
+        return result
+
+    monkeypatch.setattr(rate_rule, "_rate_proof", changed)
+    with pytest.raises(rate_rule.Refused) as blocked:
+        rate_rule.rate_screen(state, obs, previous, NATIVE, unheld=lambda *_: True)
+    assert blocked.value.step is rate_rule.Refusal.RATE_PROOF
+
+
+@pytest.mark.parametrize("leg", ["_ordinary_only", "_rate_only"])
+def test_even_two_equal_joint_panels_must_match_each_independent_result(monkeypatch, leg):
+    compare = getattr(rate_rule, leg)
+
+    def different(*args):
+        return replace(compare(*args), payments={"unexpected": PAYABLE})
+
+    monkeypatch.setattr(rate_rule, leg, different)
+    with pytest.raises(rate_rule.Refused) as blocked:
+        rate_rule.rate_screen(*_mixed(), NATIVE, unheld=lambda *_: True)
+    assert blocked.value.step is rate_rule.Refusal.JOINT_PANEL
