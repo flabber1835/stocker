@@ -64,6 +64,15 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_quiet_journal::test_preserve",
     "tests.test_ira_quiet_source::test_preserve",
     "tests.test_ira_rotation::test_preserve",
+    "tests.test_ira_idle_restart::test_idle_recovery_and_next_session_without_new_orders[before_claim]",
+    "tests.test_ira_idle_restart::test_idle_recovery_and_next_session_without_new_orders[after_claim]",
+    "tests.test_ira_idle_restart::test_idle_recovery_and_next_session_without_new_orders[after_confirmation]",
+    "tests.test_ira_roundtrip::test_twenty_stocks_to_bill_and_back_on_posted_funds",
+    "tests.test_ira_roundtrip::test_last_sale_must_reach_both_balances_before_bill_purchase[cash]",
+    "tests.test_ira_roundtrip::test_last_sale_must_reach_both_balances_before_bill_purchase[power]",
+    "tests.test_ira_roundtrip::test_bill_sale_without_fee_evidence_stays_unknown",
+    "tests.test_ira_roundtrip::test_exact_formation_cannot_claim_twenty_buys_without_rounding_reserve",
+    "tests.test_ira_roundtrip::test_exact_return_blocks_before_selling_bill",
     "tests.test_ira_checkpoint::test_preserve",
     "tests.test_ira_inventory::test_preserve",
     "tests.test_ira_acquisition::test_preserve",
@@ -74,7 +83,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 17
+    assert len(offline_ci.REQUIRED) == 26
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
