@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -46,7 +47,13 @@ def _exercise(root, december, *, detail=difference.action_detail):
     assert calls == ["collect"] and not output.getvalue() and b"private label" not in retained.getvalue()
     stream = io.BytesIO(retained.getvalue())
     header = json.loads(stream.read(int.from_bytes(stream.read(4))))
-    target = guest.receive(stream, root / "recheck", guest.DAY.__contains__, [guest.LIMIT])
+    # This direct call skips guest.main, which sets a private mask before
+    # receiving any files. Never depend on another test having run first.
+    previous_mask = os.umask(0o077)
+    try:
+        target = guest.receive(stream, root / "recheck", guest.DAY.__contains__, [guest.LIMIT])
+    finally:
+        os.umask(previous_mask)
     assert not stream.read()
     assert set(header) == {"report", "captured", "digest"} and header["captured"] == "2026-12-31"
     assert c.envelope.frame_digest(target) == header["digest"] == c.envelope.frame_digest(root / "day")
