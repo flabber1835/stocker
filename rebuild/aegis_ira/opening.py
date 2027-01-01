@@ -42,6 +42,7 @@ def _basket(model, validated, capacity, cash, power):
     observer._require(not allocation.retain and gross.keys() <= required, "funding")
     if gross.keys() != required:
         return "insufficient", []
+    gross = sizing._reserve_rounding(allocation, capacity, model["marks"]).budgets
 
     # Use actual checked instruments and the allocator's priority. A full Plan
     # would require an independent mandate and settlement evidence we lack.

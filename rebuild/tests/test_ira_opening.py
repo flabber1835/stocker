@@ -22,8 +22,8 @@ MANDATORY = ["emergency_hold", "authority", "settlement", "reconciliation", "bro
 
 
 def _setup(wire, monkeypatch, *, target=.375, source="independent", full=False, cash="10000", power=None,
-           stamp=BEGIN):
-    value = dict(model(target, full=full), source=source)
+           stamp=BEGIN, swap=False):
+    value = dict(model(target, full=full, swap=swap), source=source)
     initial = snapshot()
     initial[0].update(cash=cash, buying_power=power if power is not None else cash, equity=cash,
                       pending_reg_taf_fees="0", intraday_adjustments="0", account_type="ira", ira_type="roth")
@@ -213,9 +213,23 @@ def test_cash_and_power_must_agree_before_rounding(wire, monkeypatch):
     assert "cash_power" in report["blockers"] and report["reason"] == "funding"
 
 
+@pytest.mark.parametrize("target,swap,amounts", [
+    (1., False, ["99.00", "198.99"]),
+    (1., True, ["98.99", "199.00"]),
+    (.5, True, ["49.00", "99.00", "148.99"]),
+])
+def test_full_cash_preview_trims_last_symbol_or_bill_without_reordering(wire, monkeypatch, target, swap, amounts):
+    value = _setup(wire, monkeypatch, cash="300", target=target, full=True, swap=swap)
+    original = deepcopy(value)
+    report = _observe(value)
+    assert report["legs"] == [dict(original["assets"][i], notional=amount) for i, amount in enumerate(amounts)]
+    assert value == original and not wire.rows
+
+
 @pytest.mark.parametrize("kwargs,status", [
     (dict(cash="0"), "unfunded"), (dict(cash="1.99", target=0.), "insufficient"),
-    (dict(cash="300", target=1., full=True), "insufficient"), (dict(target=.999999999999), "insufficient"),
+    (dict(cash="6", target=1., full=True, swap=True), "insufficient"),
+    (dict(target=.999999999999), "insufficient"),
 ])
 def test_no_partial_group_or_missing_rounding_reserve(wire, monkeypatch, kwargs, status):
     report = _observe(_setup(wire, monkeypatch, **kwargs))
