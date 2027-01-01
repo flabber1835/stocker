@@ -19,6 +19,7 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot\spin_protocol.ps1"
 . "$PSScriptRoot\spin_transfer.ps1"
 . "$PSScriptRoot\duplicate_protocol.ps1"
+. "$PSScriptRoot\inventory_protocol.ps1"
 function Get-RateAdvanceSource { return "$PSScriptRoot\..\aegis_roth\advance.py" }
 function Get-Credential { throw 'No prompts' }
 function Expect-Spin([bool]$OK) {
@@ -68,11 +69,34 @@ foreach ($digit in '1','2','3','4','5','6','7','a','b') {
     Reject-Spin { Confirm-DuplicateCode ($witness.Replace($digit*64,'0'*64)) }
 }
 
+$report565='R565|27|00000010010001000000000000000000'
+foreach ($ok in $report565,('R565|21|'+'1'*32),('R565|29|'+'0'*8+'1'+'0'*23),'C565.10','C565.49') {
+    Expect-Spin ((Confirm-InventoryCode $ok).Equals($ok,[StringComparison]::Ordinal))
+    Reject-Spin { Confirm-DuplicateCode $ok }
+}
+foreach ($bad in @($null,@($report565),$witness,$refusal,'C564.32','R564|OTHER','C565.09','C565.50','C565.2a',
+    ('R565|21|'+'0'*32),('R565|20|'+'1'*32),('R565|30|'+'0'*9+'1'+'0'*22),
+    ($report565+'0'),($report565+[char]10),([string][char]0xFEFF+$report565),$report565.Substring(0,39),
+    $report565.Replace('27','26'),$report565.Replace('27','28'),$report565.Replace('27','24'),
+    $report565.Replace('R565','r565'),$report565.Replace('00','02'))) {
+    Reject-Spin { Confirm-InventoryCode $bad }
+}
+$fixed565=Get-RothInventoryPins
+Expect-Spin ($fixed565.duplicate -ceq '81cb8bb402be2ffab9179610084c75dae3483d6d9c38a3f0023bdb2fae023e87' -and
+    $fixed565.spin -ceq '3b05153dcfba583b90b4b5b2fe8ceb63ecb8f85d34c65a900fe720d4a41e9f87')
+
 $pairedPin='638d8a64dad5c9df3af435e6a2659dcae2a221f391260b78d2067262303bcdbc'
 $sidTest='S-1-5-21-11-22-33-1001'
 $held='R553|FLEX:spin_offs:2027-01-04:B:CHANGED:0001:other'
 $time554=Millis-Spin '2027-01-01T17:00:00Z'
 $latest554=Millis-Spin '2027-01-01T18:22:00Z'
+$si=Get-RateStartInfo $latest554 -Replay -Notices -Spin -Duplicate -Inventory
+Expect-Spin ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth565' -and
+    $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth565\inventory.mjs"' -and
+    $si.EnvironmentVariables.Count -eq 3 -and $si.EnvironmentVariables['AEGIS_INVENTORY_BEFORE'] -ceq [string]$latest554)
+Reject-Spin { Get-RateStartInfo $latest554 -Replay -Notices -Spin -Inventory }
+Reject-Spin { Get-RateFiles -Replay -Notices -Spin -Inventory }
+Reject-Spin { . "$PSScriptRoot\rate_task.ps1" -Replay -Notices -Spin -Inventory }
 $si=Get-RateStartInfo $latest554 -Replay -Notices -Spin -Duplicate
 Expect-Spin ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth564' -and
     $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth564\duplicate.mjs"' -and
@@ -118,6 +142,20 @@ Expect-Spin ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth554' -and
     Reject-Spin { Invoke-RothDuplicateInstall ('b'*40) $sidTest ('e'*64) $pairedPin $noticePin ('d'*63) -CheckOnly }
     $result=Invoke-RothDuplicateInstall ('b'*40) $sidTest ('e'*64) $pairedPin $noticePin ('d'*64) -CheckOnly
     Expect-Spin ($result -ceq 'checked' -and $entries564.calls -eq 1)
+    function Invoke-RothRateStep($Scheduler,$Check,[switch]$CheckOnly) {
+        $entries564.calls++
+        Expect-Spin ($Scheduler -ceq 'offline' -and $CheckOnly -and $Check.completedManifest -ceq $pairedPin -and
+            $Check.noticeManifest -ceq $noticePin -and $Check.spinManifest -ceq $fixed565.spin -and
+            $Check.duplicateProgram -ceq 'C:\ProgramData\AegisMaxRoth564' -and
+            $Check.duplicatePrivate -ceq 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth564' -and
+            $Check.private -ceq 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth565' -and
+            (Get-RothCaptureTaskName) -ceq 'Aegis 5.65 Roth Identity Inventory' -and
+            (Get-RothCaptureProgram) -ceq 'C:\ProgramData\AegisMaxRoth565')
+        return 'checked'
+    }
+    Reject-Spin { Invoke-RothInventoryInstall ('b'*40) $sidTest ('e'*64) $pairedPin $noticePin ('d'*64) -CheckOnly }
+    $result=Invoke-RothInventoryInstall ('b'*40) $sidTest ('e'*64) $pairedPin $noticePin $fixed565.spin -CheckOnly
+    Expect-Spin ($result -ceq 'checked' -and $entries564.calls -eq 2)
 }
 # Independent compact map digest of the LF Git blobs in 5.53 package order.
 Expect-Spin ((Get-RateDigest ((Get-RothNoticePins)|ConvertTo-Json -Compress)) -ceq
@@ -388,7 +426,7 @@ try {
     & {
         $candidate=$fresh.Clone()
         $candidate.spinManifest=$plan.pin
-        $candidate.build='f'*40
+        $candidate.build='6bf53aa9c051fb2705ecb562a8edf4ca5fdf69c6'
         $statusPath="$sandbox554\ok\spin.code"
         function Test-Duplicate($Context,[switch]$Worker) {
             return Confirm-RothDuplicateProof $Context $pairedPin $previous.pin $plan.pin -Worker:$Worker
@@ -485,6 +523,120 @@ try {
                 Expect-Spin ($tracker.calls -eq 1)
             }
         }
+        # 5.65 accepts only the pinned job's identity refusal. Exercise the
+        # complete preceding chain with the disposable 5.64 package above.
+        $time554=Millis-Spin '2027-01-01T19:00:00Z'
+        $job565=$fresh.Clone()
+        $job565.spinManifest=$plan.pin
+        $job565.run='e'*32
+        $job565.latest=Millis-Spin '2027-01-01T21:00:00Z'
+        $job565.duplicateProgram=$root564
+        $job565.duplicatePrivate="$sandbox554\prior564"
+        $null=New-Item -ItemType Directory -Path $job565.duplicatePrivate
+        $claim564="$($job565.duplicatePrivate)\duplicate.claim"
+        $code564="$($job565.duplicatePrivate)\duplicate.code"
+        [IO.File]::WriteAllText($claim564,$candidate.run)
+        [IO.File]::WriteAllText($code564,'C564.32')
+        function Test-InventoryProof($Context,[switch]$Worker) {
+            return Confirm-RothInventoryProof $Context $pairedPin $previous.pin $plan.pin -Worker:$Worker
+        }
+        Reject-Spin { Test-InventoryProof $job565 }
+        $anchors565=@{spin=$plan.pin;duplicate=$candidate.pin}
+        function Get-RothInventoryPins { return $anchors565 }
+        Reject-Spin { Test-InventoryProof $job565 -Worker }
+        foreach ($bad in 'C564.31','C564.33','R564|OTHER',$witness,('C564.32'+[char]10)) {
+            [IO.File]::WriteAllText($code564,$bad)
+            Reject-Spin { Test-InventoryProof $job565 }
+        }
+        [IO.File]::WriteAllText($code564,'C564.32')
+        Expect-Spin (!$job565.ContainsKey('spin') -and (Test-InventoryProof $job565).result -ceq $refusal -and
+            $job565.spin -ceq $plan.pin -and (Test-InventoryProof $job565 -Worker).spinRun -ceq $plan.run)
+        foreach ($path in $claim564,$statusPath,"$root564\release.json","$root564\duplicate.mjs") {
+            $saved=[IO.File]::ReadAllBytes($path)
+            [IO.File]::AppendAllText($path,'x')
+            Reject-Spin { Test-InventoryProof $job565 -Worker }
+            [IO.File]::WriteAllBytes($path,$saved)
+        }
+        $fault=$job565.Clone()
+        $fault.run=$candidate.run
+        Reject-Spin { Test-InventoryProof $fault }
+        # Even a freshly authenticated prior manifest must bind the same
+        # receipt window, unique chain, engine, owner, files and boot.
+        foreach ($name in 'build','boot','sid','engine','latest','early','selection','receipt','modules','spinRun') {
+            $bad=$candidate.Clone()
+            switch ($name) {
+                'build' { $bad.build='f'*40 }
+                'boot' { $bad.boot++ }
+                'sid' { $bad.sid+='1' }
+                'engine' { $bad.engine='f'*32 }
+                'latest' { $bad.latest=$job565.latest+1 }
+                'early' { $bad.latest=$plan.latest-1 }
+                'selection' { $bad.selection=$oldSelection }
+                'receipt' { $bad.receipt='e'*64 }
+                'modules' { $bad.modules=[ordered]@{'pipe.mjs'='A'*64} }
+                'spinRun' { $bad.spinRun='f'*32 }
+            }
+            $changed=New-RothRatePackage $bad
+            $anchors565.duplicate=$bad.pin
+            [IO.File]::WriteAllBytes("$root564\release.json",$changed['release.json'])
+            Reject-Spin { Test-InventoryProof $job565 -Worker }
+        }
+        $anchors565.duplicate=$candidate.pin
+        [IO.File]::WriteAllBytes("$root564\release.json",$payload564['release.json'])
+        $root565="$sandbox554\release565"
+        $payload565=New-RothRatePackage $job565
+        Stage-SpinFixture $root565 $payload565
+        $pkg565=Read-RatePackage $root565 $job565.pin -Replay -Notices -Spin -Duplicate -Inventory
+        Expect-Spin ($payload565.Count -eq 28 -and $pkg565.result -ceq $refusal -and
+            ($pkg565.PSObject.Properties.Name -join ',') -ceq ($pkg564.PSObject.Properties.Name -join ',') -and
+            ($pkg565.files.PSObject.Properties.Name[-2..-1] -join ',') -ceq 'inventory.mjs,inventory_protocol.ps1')
+        Reject-Spin { Read-RatePackage $root565 $job565.pin -Replay -Notices -Spin -Duplicate }
+        Reject-Spin { Read-RatePackage $root564 $candidate.pin -Replay -Notices -Spin -Duplicate -Inventory }
+        function Invoke-RateNode($Latest,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory) {
+            $tracker.calls++
+            $claim="$($ctx.private)\inventory.claim"
+            Expect-Spin ($Replay -and $Notices -and $Spin -and $Duplicate -and $Inventory -and $Latest -eq $job565.latest -and
+                [IO.File]::ReadAllText($claim) -ceq $job565.run -and
+                @(Get-ChildItem -LiteralPath $ctx.private -Force).Count -eq 1)
+            switch ($tracker.mode) {
+                'interrupt' { throw 'Unconfirmed' }
+                'changed' { [IO.File]::WriteAllText($code564,'C564.31') }
+                'claim' { [IO.File]::WriteAllText($claim,'f'*32) }
+                'wrong' { return $witness }
+                'error' { return 'C565.32' }
+            }
+            return $report565
+        }
+        foreach ($mode in 'ok','error','interrupt','wrong','claim','changed','expired') {
+            $tracker.mode=$mode
+            $tracker.calls=0
+            $tracker.captures=0
+            $ctx=$job565.Clone()
+            $ctx.root=$root565
+            $ctx.package=$pkg565
+            $ctx.digest=$job565.pin
+            $ctx.config=@{seed=$seed}
+            $ctx.bases=@{ops='ops'}
+            $ctx.private="$sandbox554\inventory-$mode"
+            $null=New-Item -ItemType Directory -Path $ctx.private
+            if ($mode -ceq 'expired') { $time554=$job565.latest }
+            if ($mode -in 'ok','error') {
+                Invoke-RateReview $ctx
+                $expected=if ($mode -ceq 'ok') { $report565 } else { 'C565.32' }
+                Expect-Spin ((Read-RateResult $ctx) -ceq $expected -and $tracker.captures -eq 2)
+            } else {
+                Reject-Spin { Invoke-RateReview $ctx }
+                Expect-Spin (!(Test-Path -LiteralPath "$($ctx.private)\inventory.code"))
+            }
+            [IO.File]::WriteAllText($code564,'C564.32')
+            if ($mode -ceq 'expired') {
+                Expect-Spin ($tracker.calls -eq 0 -and @(Get-ChildItem -LiteralPath $ctx.private -Force).Count -eq 0)
+            } else {
+                Expect-Spin (Test-Path -LiteralPath "$($ctx.private)\inventory.claim")
+                Reject-Spin { Invoke-RateReview $ctx }
+                Expect-Spin ($tracker.calls -eq 1)
+            }
+        }
         [IO.File]::WriteAllText($statusPath,$pass)
     }
 
@@ -512,4 +664,4 @@ try {
         Remove-Item -LiteralPath $full -Recurse -Force
     }
 }
-'PASS 554 private evidence, custody refresh, one-use job and response checks, 560 transfer proof, 564 duplicate review'
+'PASS 554 private evidence, custody refresh, one-use job and response checks, 560 transfer proof, 564 duplicate review, 565 inventory'

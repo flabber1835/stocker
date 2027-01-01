@@ -23,6 +23,7 @@ import test_roth_rate_rollover as market
 MATCH = b"R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000"
 EXPECTED = MATCH.decode("ascii")
 HELD = "R554|HELD|FYFO11DDDDM|FYWY11DDDDM|001100000000"
+INVENTORY = b"R565|27|00000010010001000000000000000000"
 KEY, SID = str(UUID(int=25)), "S24"
 FAMILY = "spin_offs"
 
@@ -406,6 +407,12 @@ def _listing(obs, symbol="AXMVV", *, status="excluded", composite=None):
     obs.catalog.entries[uid] = market.figi_cache.Entry(asset, DAY, decision, PRIOR)
 
 
+def install_inventory(trial, patch):
+    state, obs, previous = install_duplicate(trial, patch)
+    _listing(obs, "FLEXV", composite=state["assets"][KEY]["figi"][0])
+    return state, obs, previous
+
+
 def test_duplicate_is_private_and_reproved_on_each_independent_build(trial, monkeypatch, capsys):
     _, obs, previous = case = install_duplicate(trial, monkeypatch)
     _listing(obs)
@@ -523,3 +530,65 @@ def test_duplicate_retains_when_issued_notice_and_holds_regular_way_ticker(monke
     with pytest.raises(PlanningRefused) as changed:
         aegis_amendments.screen(checkpoint, current, obs.actions, NATIVE)
     assert changed.value.reason == "TESTUDO_ANNOUNCEMENT_CONFLICT"
+
+
+def test_identity_inventory_reproduces_only_the_typed_refusal(trial, monkeypatch, capsys):
+    case = install_inventory(trial, monkeypatch)
+    before = deepcopy(case)
+    for wrong in (HELD.encode(), HELD + "\n", EXPECTED, "C564.32", "R564|DUPLICATE|63|60"):
+        assert replay.identity_inventory(*trial.args, expected=wrong) == b"C565.30"
+    assert trial.stages == []
+    assert replay.duplicate_witness(*trial.args, expected=HELD) == b"C564.32"
+    assert replay.identity_inventory(*trial.args, expected=HELD) == INVENTORY
+    assert trial.stages == ["strict", "build"] * 2 and not trial.advances and not trial.audits
+    assert case == before and all(not path.exists() for path in trial.scratch)
+    assert reviewed.CLOSES == () and aegis_amendments.screen is trial.original
+    assert capsys.readouterr() == ("", "")
+
+
+def test_inventory_reports_independent_simultaneous_findings(trial, monkeypatch):
+    state, obs, previous = install_inventory(trial, monkeypatch)
+    del state["assets"][KEY]["cusip"]
+    monkeypatch.setitem(NATIVE, "cusips", {str(UUID(int=565)): "05460J100"})
+    state["receivables"] = {"right": dict(sid="other", ticker="AXMVV", cusip="05460J100",
+                                           family="cash_dividends", effective="2026-12-22")}
+    state["announcements"][KEY] *= 2
+    for cap in previous, obs.actions:
+        cap.groups[FAMILY].append(_row(id=str(UUID(int=565))))
+    result = replay.identity_inventory(*trial.args, expected=HELD)
+    assert result.startswith(b"R565|23|") and len(result) == 40
+    assert [i for i, bit in enumerate(result[8:], 1) if bit == ord("1")] == [3, 7, 10, 14, 18, 22, 23, 28, 29]
+    assert trial.stages == ["strict", "build"] and not trial.advances and not trial.audits
+
+
+@pytest.mark.parametrize("fault", ["match", "duplicate", "other", "changed", "catalog", "reason", "flags"])
+def test_inventory_never_converts_inconclusive_evidence_into_findings(trial, monkeypatch, capsys, fault):
+    if fault == "match":
+        install_spin(trial, monkeypatch)
+    elif fault in ("duplicate", "other"):
+        install_duplicate(trial, monkeypatch, old_cusip="594918104" if fault == "other" else "Y2573F102")
+    else:
+        state, obs, previous = install_inventory(trial, monkeypatch)
+        if fault == "changed":
+            obs.actions.groups[FAMILY][0]["new_symbol"] = "AXM"
+        elif fault == "catalog":
+            state["assets"][KEY]["cusip"] = "594918104"
+        elif fault == "reason":
+            def unrelated(*args):
+                raise rate_rule.Refused(rate_rule.Refusal.OWNERSHIP)
+
+            monkeypatch.setattr(spin, "_protected", unrelated)
+        else:
+            monkeypatch.setattr(spin, "_flags", lambda *args: (True,) * 32)
+    assert replay.identity_inventory(*trial.args, expected=HELD) == b"C565.24"
+    assert trial.stages == ["strict", "build"] and not trial.advances and not trial.audits
+    assert all(not path.exists() for path in trial.scratch) and capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("result", [
+    b"R565|27|" + b"0" * 32, b"R565|27|" + b"1" * 32, INVENTORY + b"\n", INVENTORY[:-1],
+    INVENTORY.replace(b"|27|", b"|20|"), b"R564|OTHER", b'{"private":"data"}',
+])
+def test_inventory_output_has_a_fixed_alphabet_and_matching_first_refusal(trial, monkeypatch, result):
+    monkeypatch.setattr(replay, "_run", lambda *args, **kwargs: result)
+    assert replay.identity_inventory(*trial.args, expected=HELD) == b"C565.31"

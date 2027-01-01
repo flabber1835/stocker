@@ -7,7 +7,7 @@ import test from "node:test"
 import { wire } from "./synthetic.mjs"
 import { decode, hash } from "../aegis_roth/pipe.mjs"
 import { seal } from "./vault.mjs"
-import { verifyDuplicateWitness, verifySpinWitness, verifyWitness } from "./witness.mjs"
+import { verifyDuplicateWitness, verifyInventory, verifySpinWitness, verifyWitness } from "./witness.mjs"
 
 const selected = { close: "2026-12-30", lineage: "e".repeat(64), shared_sha256: "a".repeat(64) }
 const claim = "b".repeat(32)
@@ -211,6 +211,31 @@ test("duplicate witness separates the original refusal, new proof and bounded gu
   for (const result of ["R564|OTHER", "C564.20", spinHeld, spin]) {
     refuse(json({ ...record, result }), custody, verifyDuplicateWitness)
   }
+})
+
+test("inventory requires the exact held capture and original reason in the first nine flags", t => {
+  const { custody, response } = witness(t, duplicate)
+  const reject = status => refuse(Buffer.from(status), custody, verifyInventory)
+  for (let i = 0; i < 9; i++) {
+    const flags = "0".repeat(i) + "1" + "0".repeat(31 - i)
+    const status = "R565|" + (21 + i) + "|" + flags
+    assert.equal(verifyInventory(Buffer.from(status), custody), status)
+    reject("R565|" + (21 + (i + 1) % 9) + "|" + flags)
+  }
+  const report = "R565|27|00000010010001000000000000000000"
+  for (const status of [report, "C565.20", "C565.31", "C565.49"]) {
+    const data = Buffer.from(status)
+    assert.equal(verifyInventory(data, custody), status)
+    refuse(data, { ...custody, result: spin }, verifyInventory)
+    refuse(data, { ...custody, receiptSha256: zero }, verifyInventory)
+    refuse(data, custody, verifyDuplicateWitness)
+  }
+  for (const status of ["C565.19", "C565.50", "C565.20\n", "C564.32", "R564|OTHER",
+    "R565|21|" + "0".repeat(32), "R565|21|" + "0".repeat(9) + "1".repeat(23),
+    report.replace("27", "20"), report.replace("27", "30"), report.replace("000", "010"),
+    report.slice(0, -1), report + "0", report.slice(0, -1) + "2", report + "\0", spinHeld]) reject(status)
+  refuse(response, custody, verifyInventory)
+  refuse(report, custody, verifyInventory)
 })
 
 test("even matching guest and prior reports cannot turn an invalid or incomplete spin into evidence", t => {

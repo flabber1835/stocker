@@ -17,11 +17,13 @@ function New-RothRatePackage($Check,[switch]$ReviewPinOnly,[switch]$ReplayPinOnl
     $notices=$Check.ContainsKey('completedManifest')
     $spin=$Check.ContainsKey('noticeManifest')
     $duplicate=$Check.ContainsKey('spinManifest')
+    $inventory=$Check.ContainsKey('duplicateProgram')
+    Assert-AegisTransport (!$inventory -or $duplicate)
     Assert-AegisTransport (!$duplicate -or $spin)
     Assert-AegisTransport (!$spin -or $notices)
     Assert-AegisTransport (!$notices -or ($replay -and !$ReplayPinOnly -and !$DiagnosticPinOnly))
     $payload=[ordered]@{HOLD=[Text.Encoding]::ASCII.GetBytes('HELD')}
-    foreach ($leaf in (Get-RateFiles -Replay:$replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate)) {
+    foreach ($leaf in (Get-RateFiles -Replay:$replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate -Inventory:$inventory)) {
         $path=switch ($leaf) {
             'worker.ps1' { "$PSScriptRoot\rate_worker.ps1" }
             'proof.ps1' { "$PSScriptRoot\worker.ps1" }
@@ -141,7 +143,9 @@ function Confirm-RothRateHost($Folder,$Check,[switch]$Completed) {
         $Check.receipt=$receipt
         $Check.selection=$selectionPin
     }
-    if ($Check.ContainsKey('spinManifest')) {
+    if ($Check.ContainsKey('duplicateProgram')) {
+        $null=Confirm-RothInventoryProof $Check $Check.completedManifest $Check.noticeManifest $Check.spinManifest
+    } elseif ($Check.ContainsKey('spinManifest')) {
         # The transfer proof checks the captured files and the entire prior chain.
         $null=Confirm-RothDuplicateProof $Check $Check.completedManifest $Check.noticeManifest $Check.spinManifest
     } else {
@@ -163,10 +167,12 @@ function Read-RateResult($Check) {
     if ($Check.ContainsKey('completedManifest')) {
         $spin=$Check.ContainsKey('noticeManifest')
         $duplicate=$Check.ContainsKey('spinManifest')
-        $name=if ($duplicate) { 'duplicate' } elseif ($spin) { 'spin' } else { 'notice' }
+        $inventory=$Check.ContainsKey('duplicateProgram')
+        $name=if ($inventory) { 'inventory' } elseif ($duplicate) { 'duplicate' } elseif ($spin) { 'spin' } else { 'notice' }
         Assert-CapturePrivate $Check.private $true $Check.sid
         Assert-AegisTransport (@(Get-ChildItem -LiteralPath $Check.private -Force).Count -eq 2 -and
             (Read-CaptureText "$($Check.private)\$name.claim" 32 $Check.sid) -ceq $Check.run)
+        if ($inventory) { return Confirm-InventoryCode (Read-CaptureText "$($Check.private)\inventory.code" 40 $Check.sid) }
         if ($duplicate) { return Confirm-DuplicateCode (Read-CaptureText "$($Check.private)\duplicate.code" 1024 $Check.sid) }
         if ($spin) { return Confirm-SpinCode (Read-CaptureText "$($Check.private)\spin.code" 128 $Check.sid) }
         return Confirm-NoticeCode (Read-CaptureText "$($Check.private)\notice.code" 8192 $Check.sid)
@@ -184,7 +190,9 @@ function Invoke-RothRateStep($Scheduler,$Check,[switch]$CheckOnly) {
     $notices=$Check.ContainsKey('completedManifest')
     $spin=$Check.ContainsKey('noticeManifest')
     $duplicate=$Check.ContainsKey('spinManifest')
-    $operation=if ($duplicate) { 'FLEX duplicate review' }
+    $inventory=$Check.ContainsKey('duplicateProgram')
+    $operation=if ($inventory) { 'FLEX identity inventory' }
+        elseif ($duplicate) { 'FLEX duplicate review' }
         elseif ($spin) { 'spin-off review' } elseif ($notices) { 'announcement review' }
         elseif ($replay) { 'paired replay' } else { 'comparison' }
     $credential=Get-Credential -UserName $account -Message "AegisSvc password for one offline $operation of held market evidence. No broker access or trading."
@@ -195,7 +203,7 @@ function Invoke-RothRateStep($Scheduler,$Check,[switch]$CheckOnly) {
             Confirm-RothRateHost $folder $Check
             $payload=New-RothRatePackage $Check
             Publish-RothCapturePackage $Check $payload
-            $null=Read-RatePackage (Get-RothCaptureProgram) $Check.pin -Replay:$replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate
+            $null=Read-RatePackage (Get-RothCaptureProgram) $Check.pin -Replay:$replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate -Inventory:$inventory
             Register-RothCaptureJob $Scheduler $folder $Check $credential
         } finally { if ($credential) { $credential.Password.Dispose() } }
         Start-RothCaptureJob $folder $Check
@@ -236,7 +244,13 @@ function Invoke-RothDuplicateInstall($SignedBuild,$sid59,$anchor59,$CompletedMan
         -CompletedManifest $CompletedManifest -NoticeManifest $NoticeManifest -SpinManifest $SpinManifest
 }
 
-function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly,[switch]$Replay,$CompletedManifest,$NoticeManifest,$SpinManifest) {
+function Invoke-RothInventoryInstall($SignedBuild,$sid59,$anchor59,$CompletedManifest,$NoticeManifest,$SpinManifest,[switch]$CheckOnly) {
+    if ($args.Count -ne 0) { throw 'Unexpected inventory inputs' }
+    return Invoke-RothRateInstall $SignedBuild $sid59 $anchor59 -Replay -Inventory -CheckOnly:$CheckOnly `
+        -CompletedManifest $CompletedManifest -NoticeManifest $NoticeManifest -SpinManifest $SpinManifest
+}
+
+function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly,[switch]$Replay,$CompletedManifest,$NoticeManifest,$SpinManifest,[switch]$Inventory) {
     $notices=$PSBoundParameters.ContainsKey('CompletedManifest')
     $spin=$PSBoundParameters.ContainsKey('NoticeManifest')
     $duplicate=$PSBoundParameters.ContainsKey('SpinManifest')
@@ -277,7 +291,11 @@ function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly
             . "$PSScriptRoot\duplicate_protocol.ps1"
             . "$PSScriptRoot\spin_transfer.ps1"
         }
-        . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate
+        if ($Inventory) {
+            Assert-AegisTransport ($duplicate -and $SpinManifest.Equals('3b05153dcfba583b90b4b5b2fe8ceb63ecb8f85d34c65a900fe720d4a41e9f87',[StringComparison]::Ordinal))
+            . "$PSScriptRoot\inventory_protocol.ps1"
+        }
+        . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate -Inventory:$Inventory
         . "$PSScriptRoot\rate_worker.ps1"
         Assert-AegisTransport ($PSVersionTable.PSVersion.Major -eq 5 -and
             $SignedBuild -is [string] -and $SignedBuild -cmatch '\A[a-f0-9]{40}\z' -and
@@ -312,7 +330,11 @@ function Invoke-RothRateInstall($SignedBuild,$sid59,$anchor59,[switch]$CheckOnly
             $check540.spinProgram=Get-RateProgram -Replay -Notices -Spin
             $check540.spinPrivate='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth554'
         }
-        Assert-AegisTransport ((Get-RothCaptureProgram) -ceq (Get-RateProgram -Replay:$Replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate))
+        if ($Inventory) {
+            $check540.duplicateProgram=Get-RateProgram -Replay -Notices -Spin -Duplicate
+            $check540.duplicatePrivate='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth564'
+        }
+        Assert-AegisTransport ((Get-RothCaptureProgram) -ceq (Get-RateProgram -Replay:$Replay -Notices:$notices -Spin:$spin -Duplicate:$duplicate -Inventory:$Inventory))
         return Invoke-RothRateStep (Get-AegisRecoveryScheduler) $check540 -CheckOnly:$CheckOnly
     } catch { throw 'Held offline comparison blocked' }
 }

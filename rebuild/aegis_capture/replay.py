@@ -226,9 +226,11 @@ def _evidence(status, selected, digest, entry, key, witnessed):
 
 
 def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, diagnostic=False,
-         describe=False, proof=None, duplicate=False):
+         describe=False, proof=None, duplicate=False, inventory=False):
     stage = "C548.20"
     try:
+        if inventory:
+            require(diagnostic and describe and not duplicate)
         if describe:
             require(diagnostic and proof is None)
         if duplicate:
@@ -334,6 +336,8 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
                 require(envelope.frame_digest(frame) == digest and roth_guest._shared(shared, pins) == selected)
                 if describe:
                     from . import spin
+                    if inventory:
+                        return spin.inventory(failure, _comparison)
                     if duplicate:
                         try:
                             return spin.duplicate(failure, _comparison)
@@ -447,6 +451,28 @@ def duplicate_witness(shared, pins, frame, root, digest, *, expected):
             require(re.fullmatch(r"C548\.2[0-9](?:\.[0-9]{2}\.[0-9]{2})?", result))
             return b"C564.4" + result[6].encode("ascii")
         require(type(result) is bytes and 0 < len(result) <= 1024 and result.isascii())
+        return result
+    except Exception:
+        return stage
+
+
+def identity_inventory(shared, pins, frame, root, digest, *, expected):
+    """One diagnostic build only. Never replay a candidate or emit witness bytes."""
+    stage = b"C565.30"
+    try:
+        from . import spin
+
+        require(type(expected) is str and expected == spin.HELD)
+        guards = aegis_amendments.screen, getattr(log, "_ordinary_audit", None)
+        stage = b"C565.31"
+        result = _run(shared, pins, frame, root, digest, diagnostic=True, describe=True, inventory=True)
+        require((aegis_amendments.screen, getattr(log, "_ordinary_audit", None)) == guards)
+        _unapproved()
+        require(type(result) is bytes)
+        if re.fullmatch(rb"C553\.2[0-9]", result):
+            return b"C565." + result[-2:]
+        match = re.fullmatch(rb"R565\|2([1-9])\|([01]{32})", result)
+        require(match and match[2][:9].index(b"1") + 1 == int(match[1]))
         return result
     except Exception:
         return stage

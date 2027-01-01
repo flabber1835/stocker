@@ -45,6 +45,9 @@ def exercise(run, actual):
                 if actual == "notices":
                     from test_roth_announcements import install_notice
                     install_notice(trial, patch)
+                elif actual == "inventory":
+                    from test_roth_spin import install_inventory
+                    install_inventory(trial, patch)
                 elif duplicate:
                     from test_roth_spin import install_duplicate
                     install_duplicate(trial, patch, old_cusip="Y2573F102" if actual == "duplicate" else "594918104")
@@ -67,8 +70,9 @@ def exercise(run, actual):
             assert "aegis_capture" not in sys.modules and not (root / "shared").exists()
             raise SystemExit(3) from None
         case, = cases
-        if actual in ("spin-mismatch", "duplicate_other"):
+        if actual in ("spin-mismatch", "duplicate_other", "inventory"):
             assert case.stages == ["strict", "build"] and not case.audits
+            assert not case.advances
             assert all(not path.exists() for path in case.scratch)
             return
         if actual == "notices" or spin:

@@ -175,3 +175,18 @@ export function verifyDuplicateWitness(response, custody) {
     return match(response, custody, duplicatePrior, "R564|DUPLICATE|63|60")
   } catch { throw Error("Invalid held witness") }
 }
+
+export function verifyInventory(response, custody) {
+  try {
+    duplicatePrior(custody.result)
+    check(Buffer.isBuffer(response) && response.length <= 40)
+    const status = response.toString("latin1")
+    if (!/^C565\.[2-4][0-9]$/.test(status)) {
+      const report = /^R565\|(2[1-9])\|([01]{32})$/.exec(status)
+      // The original failure must be the first failed identity check.
+      check(report && report[2].indexOf("1") === Number(report[1]) - 21)
+    }
+    checkedCapture(custody)
+    return status
+  } catch { throw Error("Invalid held witness") }
+}

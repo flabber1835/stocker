@@ -9,7 +9,8 @@ const rehearsal = file === "C:\\ProgramData\\AegisMaxRoth548\\review.mjs"
 const installed = rehearsal || file === "C:\\ProgramData\\AegisMaxRoth540\\review.mjs"
 // Later diagnostics use the same 5.5 engine, without a 5.40 or 5.48 entry point.
 const staged = installed || file === "C:\\ProgramData\\AegisMaxRoth553\\review.mjs" ||
-  file === "C:\\ProgramData\\AegisMaxRoth554\\review.mjs" || file === "C:\\ProgramData\\AegisMaxRoth564\\review.mjs"
+  file === "C:\\ProgramData\\AegisMaxRoth554\\review.mjs" || file === "C:\\ProgramData\\AegisMaxRoth564\\review.mjs" ||
+  file === "C:\\ProgramData\\AegisMaxRoth565\\review.mjs"
 export const base = new URL(staged ? "../AegisMaxRoth55/" : "../aegis_roth/", import.meta.url).href
 const local = "C:\\Users\\AegisSvc\\AppData\\Local"
 const report = "Q533.CONFLICT.OK|ESLT:cash_dividends:2026-12-21:changed:rate"
@@ -32,9 +33,10 @@ export function raw(dir, name, limit) {
 const helpers = ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advance.py"]
 const noticeHelpers = [...helpers, "notices.py"]
 const spinHelpers = [...noticeHelpers, "spin.py"]
+const withExpectedHeader = new Set(["spin_witness", "duplicate_witness", "identity_inventory"])
 
 function helperNames(operation) {
-  if (operation === "spin_review" || operation === "spin_witness" || operation === "duplicate_witness") return spinHelpers
+  if (operation === "spin_review" || withExpectedHeader.has(operation)) return spinHelpers
   if (operation === "announcements") return noticeHelpers
   return helpers
 }
@@ -120,13 +122,18 @@ export function duplicateCommand(command, pins) {
   return build(command, pins, null, "duplicate_witness")
 }
 
+export function inventoryCommand(command, pins) {
+  check(pins)
+  return build(command, pins, null, "identity_inventory")
+}
+
 function heldCall(operation, result) {
   const expected = operation === "witness" ? JSON.stringify(result) : 'header["expected"]'
-  const failure = { witness: "C552", spin_witness: "C560", duplicate_witness: "C564" }[operation]
+  const failure = { witness: "C552", spin_witness: "C560", duplicate_witness: "C564", identity_inventory: "C565" }[operation]
   check(failure)
   return `try:
         data = ${operation}(shared, header["pins"], frame, root, header["digest"], expected=${expected})
-        check(type(data) is bytes and 0 < len(data) <= 1024)
+        check(type(data) is bytes and 0 < len(data) <= ${operation === "identity_inventory" ? 40 : 1024})
     except Exception:
         terms = "${failure}.20"
     else:
@@ -148,7 +155,7 @@ function diagnosticCall(operation) {
 
 function build(command, pins, result, diagnostic = null) {
   const operation = diagnostic ?? (result ? "witness" : "rehearse")
-  const witness = operation === "spin_witness" || operation === "duplicate_witness"
+  const witness = withExpectedHeader.has(operation)
   const fields = witness ? '{"pins", "digest", "expected"}' : '{"pins", "digest"}'
   const args = command("restore")
   check(args.includes("--net") && args.at(-3) === "-c" && args.at(-1) === "restore")

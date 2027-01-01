@@ -68,6 +68,12 @@ def _rows(capture, event):
     return row
 
 
+def _watch_matches(watches, key, event, processed, prior, current, expected):
+    found = [(k, term) for k, entries in watches.items() for term in entries
+             if UUID(term["event"]) == event or term["fingerprint"] in (prior, current)]
+    return found == [(key, dict(event=str(event), due=_DUE, processed=processed, fingerprint=expected))]
+
+
 @dataclass(frozen=True)
 class Review:
     old: str
@@ -138,10 +144,7 @@ class Proof:
                             and row["sid"] != self.sid and set(self.figi).isdisjoint(row["figi"]))
 
     def _check_watch(self, watches, digest):
-        found = [(k, term) for k, entries in watches.items() for term in entries
-                 if UUID(term["event"]) == self.event or term["fingerprint"] in (self.prior, self.current)]
-        require(found == [(self.key, dict(event=str(self.event), due=_DUE, processed=self.processed,
-                                          fingerprint=digest))])
+        require(_watch_matches(watches, self.key, self.event, self.processed, self.prior, self.current, digest))
 
     def check_tip(self, state):
         self._identity(state["assets"], state.get("identities", {}))
@@ -242,6 +245,16 @@ class DuplicateRefused(ValueError):
         self.stage = stage
 
 
+def _competing(capture, event, names):
+    return any(rc1_actions.overlaps(kind, row, names, _CODES)
+               for kind, rows in capture.groups.items() for row in rows if row["id"] != str(event))
+
+
+def _related_terms(terms, names):
+    return any(k in names or item[0] in _CODES for group in ("completed", "entitlements")
+               for k, item in (terms.get(group) or {}).items())
+
+
 def _protected(kind_of_proof, state, observation, previous, terms, event, old, new):
     names = kind_of_proof.names
     stage = 37
@@ -258,14 +271,10 @@ def _protected(kind_of_proof, state, observation, previous, terms, event, old, n
                         (item.asset.ticker in ("AXMVV", "AXM") and item.decision.status == "excluded"))
         stage = 35
         require(_CHILD not in (terms.get("cusips") or {}).values())
-        for group in ("completed", "entitlements"):
-            require(all(k not in names and item[0] not in _CODES for k, item in (terms.get(group) or {}).items()))
+        require(not _related_terms(terms, names))
         stage = 36
         for cap in previous, observation.actions:
-            for kind, rows in cap.groups.items():
-                for row in rows:
-                    if row["id"] != str(event):
-                        require(not rc1_actions.overlaps(kind, row, names, _CODES))
+            require(not _competing(cap, event, names))
         proof = kind_of_proof(event, key, sid, issuer, tuple(source["figi"]), _fingerprint(old),
                               _fingerprint(new), new["process_date"])
         stage = 38
@@ -360,7 +369,10 @@ def inspect(error, comparison):
 
 def duplicate(error, comparison):
     """Reproduce the refusal and inspect the actual old identifier, never its 'O' code alone."""
-    scope, event, old, new = _trace(error, comparison)
+    return _duplicate(*_trace(error, comparison))
+
+
+def _duplicate(scope, event, old, new):
     review = _review(scope, event, old, new)
     require(review.status("HELD") == HELD.encode("ascii"))
     _terms(event, old, new, review.changes)
@@ -371,3 +383,82 @@ def duplicate(error, comparison):
         return b"R564|OTHER"
     return _protected(Duplicate, scope["state"], scope["observation"], scope["previous"],
                       scope["terms"], event, old, new)
+
+
+def _catalog_flags(observation, key, figis):
+    """Separate the four conflicting tickers from the four kinds of current alias."""
+    listings, aliases = set(), set()
+    for uid, entry in observation.catalog.entries.items():
+        if str(uid) == key:
+            continue
+        name, decision = entry.asset.ticker, entry.decision
+        excluded = decision is not None and decision.status == "excluded"
+        if name in ("FLEXV", "FLEX") or not excluded:
+            listings.add(name)
+        if decision is None or not figis.isdisjoint((decision.composite, decision.share_class)):
+            if name == "FLEXV":
+                aliases.add("flexv")
+            elif name in ("AXMVV", "AXM"):
+                aliases.add("child")
+            else:
+                aliases.add("excluded" if excluded else "other")
+    return (tuple(name in listings for name in ("FLEXV", "AXMVV", "AXM", "FLEX"))
+            + tuple(kind in aliases for kind in ("flexv", "child", "excluded", "other")))
+
+
+def _flags(scope, event, old, new):
+    """Independent observations only. Never build a proof or replace a failed predicate."""
+    state, obs, terms = scope["state"], scope["observation"], scope["terms"]
+    assets, dormant = state["assets"], state.get("identities", {})
+    key, = (k for k, asset in assets.items() if asset["ticker"] == "FLEX")
+    source = assets[key]
+    sid, issuer, figis = source["sid"], source["issuer"], set(source["figi"])
+    directory = terms.get("cusips") or {}
+    books = [p.book for p in state["books"].values()]
+    rights = state.get("receivables", {}).values()
+    names = Duplicate.names
+    catalog = _catalog_flags(obs, key, figis)
+    stored = [[v for k, v in group.items() if k != key] for group in (assets, dormant)]
+    same_sid = any(v["sid"] == sid for group in stored for v in group)
+    past = [any(not figis.isdisjoint(v["figi"]) for v in group) for group in stored]
+    related = [any(v["ticker"] in names or v.get("cusip") in _CODES for v in group) for group in stored]
+    prior = _fingerprint(old)
+    watch = _watch_matches(state["announcements"], key, event, new["process_date"], prior, _fingerprint(new), prior)
+    try:
+        parent = aegis_actions.parent(dict(source, cusip=_PARENT), date.fromisoformat(_DUE), new) == 1
+    except ValueError:
+        parent = False
+
+    # 1–9 correspond to _rule_identity's typed refusals 21–29, in order.
+    return (
+        not issuer or issuer.startswith("UNRESOLVED:"), issuer in aegis_issuer.quarantined(assets, dormant),
+        _PARENT not in (source.get("cusip"), directory.get(key)),
+        "FLEX" in terms["entitlements"], any(v[0] == _PARENT for v in (terms.get("completed") or {}).values()),
+        same_sid or any(past), any(catalog[4:]),
+        any(r["ticker"] == "FLEX" or r["cusip"] == _PARENT for r in rights),
+        any(c.security_id == sid for book in books for c in book.claims),
+        *catalog, _CHILD in directory.values(), _related_terms(terms, names), *related,
+        _competing(scope["previous"], event, names), _competing(obs.actions, event, names),
+        sid not in state["prices"] or not parent,
+        any(lot.security_id == sid for book in books for lot in book.holdings),
+        any(lot.security_id == sid for book in books for lot in book.entries),
+        any(book.pending for book in books),
+        any(r["sid"] == sid or r["ticker"] in names or r["cusip"] in _CODES for r in rights),
+        not watch, same_sid, *past,
+    )
+
+
+def inventory(error, comparison):
+    """Only a typed refusal on the exact duplicated parent authorizes these diagnostic flags."""
+    inputs = _trace(error, comparison)
+    try:
+        _duplicate(*inputs)
+    except rate_rule.Refused as failure:
+        require(type(failure) is rate_rule.Refused and type(failure.step) is rate_rule.Refusal)
+        number = failure.step.value
+        require(re.fullmatch("2[1-9]", number))
+        flags = _flags(*inputs)
+        require(len(flags) == 32 and all(type(flag) is bool for flag in flags)
+                and flags[:9].index(True) == int(number) - 21)
+        return ("R565|" + number + "|" + "".join("1" if flag else "0" for flag in flags)).encode("ascii")
+    raise ValueError("Missing original identity refusal")
