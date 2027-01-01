@@ -45,10 +45,10 @@ export function checkedCapture({ wire, receipt, receiptSha256, claim, selected }
   return { captured, digest, files, day, supplement }
 }
 
-function match(response, custody, requireResult) {
+function match(response, custody, requireResult, result = custody.result) {
   check(Buffer.isBuffer(response) && response.length > 0 && response.length <= 1024)
-  const { selected: { lineage, shared_sha256 }, result } = custody
-  requireResult(result)
+  const { selected: { lineage, shared_sha256 } } = custody
+  requireResult(custody.result)
   const { captured, digest, day, supplement } = checkedCapture(custody)
   // Only an independent rebuild can corroborate the three guest output pins.
   const output = JSON.parse(response)
@@ -155,4 +155,23 @@ export function spinResult(result) {
 export function verifySpinWitness(response, custody) {
   try { return match(response, custody, spinResult) }
   catch { throw Error("Invalid held witness") }
+}
+
+// The prior refusal is an input to this one comparison. It can never
+// stand in for the distinct result of replaying the original records.
+export function duplicatePrior(result) {
+  check(result === "R554|HELD|FYFO11DDDDM|FYWY11DDDDM|001100000000")
+}
+
+export function verifyDuplicateWitness(response, custody) {
+  try {
+    if (Buffer.isBuffer(response) && response.length <= 10) {
+      duplicatePrior(custody.result)
+      const status = response.toString("latin1")
+      check(status === "R564|OTHER" || /^C564\.[2-4][0-9]$/.test(status))
+      checkedCapture(custody)
+      return status
+    }
+    return match(response, custody, duplicatePrior, "R564|DUPLICATE|63|60")
+  } catch { throw Error("Invalid held witness") }
 }

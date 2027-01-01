@@ -19,6 +19,22 @@ function Get-RothSpinPins {
 
 function Confirm-RothSpinTransferProof($Check,$CompletedManifest,$NoticeManifest,$SpinManifest,
         $CompletionBytes,$CompletionSha256,[switch]$Worker) {
+    Assert-AegisTransport ($args.Count -eq 0)
+    return Confirm-RothSpinCustody $Check $CompletedManifest $NoticeManifest $SpinManifest $CompletionBytes $CompletionSha256 -Worker:$Worker
+}
+
+function Confirm-RothDuplicateProof($Check,$CompletedManifest,$NoticeManifest,$SpinManifest,[switch]$Worker) {
+    Assert-AegisTransport ($args.Count -eq 0)
+    # The authenticated launcher verifies the original completion record.
+    # Only this specific refusal may enter the separate diagnostic.
+    $prior=Get-RateDuplicatePredecessor
+    $completion='{"held":true,"trading":false,"bound":false,"code":"'+$prior.result+'"}'
+    $bytes=[Text.Encoding]::ASCII.GetBytes($completion)
+    return Confirm-RothSpinCustody $Check $CompletedManifest $NoticeManifest $SpinManifest $bytes $prior.spinCompletion -Worker:$Worker -Duplicate
+}
+
+function Confirm-RothSpinCustody($Check,$CompletedManifest,$NoticeManifest,$SpinManifest,
+        $CompletionBytes,$CompletionSha256,[switch]$Worker,[switch]$Duplicate) {
     Assert-AegisTransport ($args.Count -eq 0 -and $Check -is [hashtable] -and
         $Check.boot -is [long] -and $Check.latest -is [long] -and
         $SpinManifest -is [string] -and $SpinManifest -cmatch '\A[a-f0-9]{64}\z' -and
@@ -45,8 +61,14 @@ function Confirm-RothSpinTransferProof($Check,$CompletedManifest,$NoticeManifest
         (Read-CaptureText "$private\spin.claim" 32 $Check.sid).Equals($old.run,[StringComparison]::Ordinal))
     $code=Confirm-SpinCode (Read-CaptureText "$private\spin.code" 128 $Check.sid)
     $exact='{"held":true,"trading":false,"bound":false,"code":"'+$code+'"}'
-    Assert-AegisTransport ($code.StartsWith('R554|MATCH|',[StringComparison]::Ordinal) -and
-        [Text.Encoding]::ASCII.GetString($CompletionBytes).Equals($exact,[StringComparison]::Ordinal) -and
+    if ($Duplicate) {
+        $prior=Get-RateDuplicatePredecessor
+        Assert-AegisTransport ($code.Equals($prior.result,[StringComparison]::Ordinal) -and
+            $CompletionSha256.Equals($prior.spinCompletion,[StringComparison]::Ordinal))
+    } else {
+        Assert-AegisTransport ($code.StartsWith('R554|MATCH|',[StringComparison]::Ordinal))
+    }
+    Assert-AegisTransport ([Text.Encoding]::ASCII.GetString($CompletionBytes).Equals($exact,[StringComparison]::Ordinal) -and
         (Get-RateDigest $exact).Equals($CompletionSha256,[StringComparison]::Ordinal))
     $proof=[ordered]@{spin=$SpinManifest;spinRun=$old.run;spinSelection=$old.selection
         spinCompletion=$CompletionSha256;result=$code}

@@ -123,6 +123,7 @@ jobs:
           .\aegis_capture\test_notices_proof.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_capture\test_notice_worker.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_capture\test_task.ps1 -Spin
+          .\aegis_capture\test_task.ps1 -Duplicate
           .\aegis_capture\test_spin.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_jobs.ps1
           .\aegis_backup\test_bridge.ps1 -TemporaryRoot $env:RUNNER_TEMP

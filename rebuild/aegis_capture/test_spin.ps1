@@ -18,6 +18,7 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot\spin_proof.ps1"
 . "$PSScriptRoot\spin_protocol.ps1"
 . "$PSScriptRoot\spin_transfer.ps1"
+. "$PSScriptRoot\duplicate_protocol.ps1"
 function Get-RateAdvanceSource { return "$PSScriptRoot\..\aegis_roth\advance.py" }
 function Get-Credential { throw 'No prompts' }
 function Expect-Spin([bool]$OK) {
@@ -44,11 +45,41 @@ foreach ($bad in @($null,@($pass),'C553.10','C554.09','C554.40','C554.3a',($pass
     $pass.Replace('DDDDM','DDDD'),$pass.Replace('DDDDM','DDDD1'),$pass.Replace('001','000'),
     $pass.Replace('001','002'))) { Reject-Spin { Confirm-SpinCode $bad } }
 
+$refusal='R554|HELD|FYFO11DDDDM|FYWY11DDDDM|001100000000'
+$witness=([ordered]@{
+    admitted=$false;books=63;close='2026-12-31';format='aegis-held-review/1';frame='1'*64;held=$true
+    lineage='a'*64;observation='3'*64;previous='2'*64;prior_shared='4'*64;receipt='5'*64
+    result='R564|DUPLICATE|63|60';reviews='6'*64;shared_sha256='b'*64;supplement='7'*64;trading=$false;voters=60
+}|ConvertTo-Json -Compress)
+foreach ($ok in $witness,'R564|OTHER','C564.10','C564.49') {
+    Expect-Spin ((Confirm-DuplicateCode $ok).Equals($ok,[StringComparison]::Ordinal))
+    Reject-Spin { Confirm-SpinCode $ok }
+}
+foreach ($bad in @($null,@($witness),$pass,$refusal,'R564|DUPLICATE|63|60','R564|other','R564|OTHER ',
+    'C564.09','C564.50','C554.20',('a'*1025),($witness+[char]0),($witness+[char]10),([string][char]0xFEFF+$witness),
+    $witness.Replace('":','": '),$witness.Replace('{"admitted":false,','{"books":63,'),
+    $witness.Replace('63,','64,'),$witness.Replace('60}','61}'),$witness.Replace('12-31','12-30'),
+    $witness.Replace('review/1','review/2'),$witness.Replace('held":true','held":false'),
+    $witness.Replace('trading":false','trading":true'),$witness.Replace('admitted":false','admitted":true'),
+    $witness.Replace('R564|DUPLICATE|63|60',$refusal),$witness.Replace('a'*64,'2'*64),
+    $witness.Replace('b'*64,'4'*64),$witness.Replace('a'*64,'A'*64),$witness.Replace('b'*64,'b'*63),
+    $witness.Replace('}',',"extra":false}'))) { Reject-Spin { Confirm-DuplicateCode $bad } }
+foreach ($digit in '1','2','3','4','5','6','7','a','b') {
+    Reject-Spin { Confirm-DuplicateCode ($witness.Replace($digit*64,'0'*64)) }
+}
+
 $pairedPin='638d8a64dad5c9df3af435e6a2659dcae2a221f391260b78d2067262303bcdbc'
 $sidTest='S-1-5-21-11-22-33-1001'
 $held='R553|FLEX:spin_offs:2027-01-04:B:CHANGED:0001:other'
 $time554=Millis-Spin '2027-01-01T17:00:00Z'
 $latest554=Millis-Spin '2027-01-01T18:22:00Z'
+$si=Get-RateStartInfo $latest554 -Replay -Notices -Spin -Duplicate
+Expect-Spin ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth564' -and
+    $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth564\duplicate.mjs"' -and
+    $si.EnvironmentVariables.Count -eq 3 -and $si.EnvironmentVariables['AEGIS_DUPLICATE_BEFORE'] -ceq [string]$latest554)
+Reject-Spin { Get-RateStartInfo $latest554 -Replay -Notices -Duplicate }
+Reject-Spin { Get-RateFiles -Replay -Spin -Duplicate }
+Reject-Spin { . "$PSScriptRoot\rate_task.ps1" -Replay -Notices -Duplicate }
 $si=Get-RateStartInfo $latest554 -Replay -Notices -Spin
 Expect-Spin ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth554' -and
     $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth554\spin.mjs"' -and
@@ -69,6 +100,24 @@ Expect-Spin ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth554' -and
     Reject-Spin { Invoke-RothSpinInstall ('b'*40) $sidTest ('e'*64) $pairedPin ('a'*63) -CheckOnly }
     $result=Invoke-RothSpinInstall ('b'*40) $sidTest ('e'*64) $pairedPin ('a'*64) -CheckOnly
     Expect-Spin ($result -ceq 'checked')
+    $noticePin='9ba3b2edbdd244b88e6e5b84dd13518b7a005428cab94aa8ec41f04a75ef1a41'
+    $entries564=@{calls=0}
+    function Invoke-RothRateStep($Scheduler,$Check,[switch]$CheckOnly) {
+        $entries564.calls++
+        Expect-Spin ($Scheduler -ceq 'offline' -and $CheckOnly -and $Check.completedManifest -ceq $pairedPin -and
+            $Check.noticeManifest -ceq $noticePin -and $Check.spinManifest -ceq ('d'*64) -and
+            $Check.spinProgram -ceq 'C:\ProgramData\AegisMaxRoth554' -and
+            $Check.spinPrivate -ceq 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth554' -and
+            $Check.private -ceq 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth564' -and
+            (Get-RothCaptureTaskName) -ceq 'Aegis 5.64 Roth Duplicate Review' -and
+            (Get-RothCaptureProgram) -ceq 'C:\ProgramData\AegisMaxRoth564')
+        return 'checked'
+    }
+    Reject-Spin { Invoke-RothDuplicateInstall ('b'*40) $sidTest ('e'*64) ('c'*64) $noticePin ('d'*64) -CheckOnly }
+    Reject-Spin { Invoke-RothDuplicateInstall ('b'*40) $sidTest ('e'*64) $pairedPin ('c'*64) ('d'*64) -CheckOnly }
+    Reject-Spin { Invoke-RothDuplicateInstall ('b'*40) $sidTest ('e'*64) $pairedPin $noticePin ('d'*63) -CheckOnly }
+    $result=Invoke-RothDuplicateInstall ('b'*40) $sidTest ('e'*64) $pairedPin $noticePin ('d'*64) -CheckOnly
+    Expect-Spin ($result -ceq 'checked' -and $entries564.calls -eq 1)
 }
 # Independent compact map digest of the LF Git blobs in 5.53 package order.
 Expect-Spin ((Get-RateDigest ((Get-RothNoticePins)|ConvertTo-Json -Compress)) -ceq
@@ -334,6 +383,111 @@ try {
     [IO.File]::WriteAllBytes("$target\release.json",$bytes['release.json'])
     Expect-Spin ((Test-Transfer $transfer).result -ceq $pass)
 
+    # Only the exact historical HELD result qualifies for the new operation.
+    # It never qualifies for the earlier MATCH-only transfer, even when hashed.
+    & {
+        $candidate=$fresh.Clone()
+        $candidate.spinManifest=$plan.pin
+        $candidate.build='f'*40
+        $statusPath="$sandbox554\ok\spin.code"
+        function Test-Duplicate($Context,[switch]$Worker) {
+            return Confirm-RothDuplicateProof $Context $pairedPin $previous.pin $plan.pin -Worker:$Worker
+        }
+        foreach ($bad in $pass,'C554.20',$refusal.Replace('FYFO','FYFY'),$refusal.Replace('0011','0010')) {
+            [IO.File]::WriteAllText($statusPath,$bad)
+            Reject-Spin { Test-Duplicate $candidate }
+            Expect-Spin (!$candidate.ContainsKey('spin'))
+        }
+        [IO.File]::WriteAllText($statusPath,$refusal)
+        $postflight=[Text.Encoding]::ASCII.GetBytes($done.Replace($pass,$refusal))
+        $postflightPin=Get-RothFundingDigest $postflight
+        Reject-Spin { Confirm-RothSpinTransferProof $candidate $pairedPin $previous.pin $plan.pin $postflight $postflightPin }
+        Reject-Spin { Test-Duplicate $candidate -Worker }
+        $proof564=Test-Duplicate $candidate
+        Expect-Spin ($proof564.spinCompletion -ceq $postflightPin -and $proof564.result -ceq $refusal -and
+            $proof564.spin -ceq $plan.pin -and $proof564.spinRun -ceq $plan.run -and
+            $proof564.spinSelection -ceq $newSelection -and (Test-Duplicate $candidate -Worker).result -ceq $refusal)
+        foreach ($name in $proof564.Keys) {
+            $fault=$candidate.Clone()
+            $fault[$name]+=[char]0
+            Reject-Spin { Test-Duplicate $fault -Worker }
+        }
+
+        $root564="$sandbox554\release564"
+        $payload564=New-RothRatePackage $candidate
+        Stage-SpinFixture $root564 $payload564
+        $pkg564=Read-RatePackage $root564 $candidate.pin -Replay -Notices -Spin -Duplicate
+        Expect-Spin ($payload564.Count -eq 26 -and $pkg564.spinCompletion -ceq $postflightPin -and
+            $pkg564.result -ceq $refusal -and $pkg564.spin -ceq $plan.pin)
+        Reject-Spin { Read-RatePackage $root564 $candidate.pin -Replay -Notices -Spin }
+        Reject-Spin { Read-RatePackage $target $plan.pin -Replay -Notices -Spin -Duplicate }
+        foreach ($leaf in 'spin_transfer.ps1','duplicate_protocol.ps1','duplicate.mjs') {
+            [IO.File]::AppendAllText("$root564\$leaf",'x')
+            Reject-Spin { Read-RatePackage $root564 $candidate.pin -Replay -Notices -Spin -Duplicate }
+            [IO.File]::WriteAllBytes("$root564\$leaf",$payload564[$leaf])
+        }
+        foreach ($name in 'spinRun','spinCompletion','spin','spinSelection','result') {
+            $bad=$candidate.Clone()
+            $bad[$name]=switch ($name) {
+                'spinRun' { $candidate.noticeRun }
+                'spinCompletion' { 'a'*64 }
+                'result' { $pass }
+                default { 'd'*63 }
+            }
+            $changed=New-RothRatePackage $bad
+            [IO.File]::WriteAllBytes("$root564\release.json",$changed['release.json'])
+            Reject-Spin { Read-RatePackage $root564 $bad.pin -Replay -Notices -Spin -Duplicate }
+        }
+        [IO.File]::WriteAllBytes("$root564\release.json",$payload564['release.json'])
+        function Invoke-RateNode($Latest,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate) {
+            $tracker.calls++
+            $claim="$($ctx.private)\duplicate.claim"
+            Expect-Spin ($Replay -and $Notices -and $Spin -and $Duplicate -and $Latest -eq $candidate.latest -and
+                [IO.File]::ReadAllText($claim) -ceq $candidate.run -and
+                @(Get-ChildItem -LiteralPath $ctx.private -Force).Count -eq 1)
+            switch ($tracker.mode) {
+                'interrupt' { throw 'Unconfirmed' }
+                'changed' { [IO.File]::WriteAllText($statusPath,$pass) }
+                'claim' { [IO.File]::WriteAllText($claim,'f'*32) }
+                'wrong' { return $refusal }
+                'other' { return 'R564|OTHER' }
+                'error' { return 'C564.29' }
+            }
+            return $witness
+        }
+        foreach ($mode in 'ok','other','error','interrupt','wrong','claim','changed','expired') {
+            $tracker.mode=$mode
+            $tracker.calls=0
+            $tracker.captures=0
+            $ctx=$candidate.Clone()
+            $ctx.root=$root564
+            $ctx.package=$pkg564
+            $ctx.digest=$candidate.pin
+            $ctx.config=@{seed=$seed}
+            $ctx.bases=@{ops='ops'}
+            $ctx.private="$sandbox554\duplicate-$mode"
+            $null=New-Item -ItemType Directory -Path $ctx.private
+            if ($mode -ceq 'expired') { $time554=$candidate.latest }
+            if ($mode -in 'ok','other','error') {
+                Invoke-RateReview $ctx
+                $expected=switch ($mode) { 'ok' { $witness } 'other' { 'R564|OTHER' } 'error' { 'C564.29' } }
+                Expect-Spin ((Read-RateResult $ctx) -ceq $expected -and $tracker.captures -eq 2)
+            } else {
+                Reject-Spin { Invoke-RateReview $ctx }
+                Expect-Spin (!(Test-Path -LiteralPath "$($ctx.private)\duplicate.code"))
+            }
+            [IO.File]::WriteAllText($statusPath,$refusal)
+            if ($mode -ceq 'expired') {
+                Expect-Spin ($tracker.calls -eq 0 -and @(Get-ChildItem -LiteralPath $ctx.private -Force).Count -eq 0)
+            } else {
+                Expect-Spin (Test-Path -LiteralPath "$($ctx.private)\duplicate.claim")
+                Reject-Spin { Invoke-RateReview $ctx }
+                Expect-Spin ($tracker.calls -eq 1)
+            }
+        }
+        [IO.File]::WriteAllText($statusPath,$pass)
+    }
+
     # A later active receipt does not move either comparison to a new slot.
     $time554=Millis-Spin '2027-01-02T01:40:00Z'
     $slot.slot='evening'
@@ -358,4 +512,4 @@ try {
         Remove-Item -LiteralPath $full -Recurse -Force
     }
 }
-'PASS 554 private evidence, custody refresh, one-use job and response checks, 560 transfer proof'
+'PASS 554 private evidence, custody refresh, one-use job and response checks, 560 transfer proof, 564 duplicate review'

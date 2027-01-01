@@ -7,9 +7,9 @@ import { verify } from "./vault.mjs"
 const file = fileURLToPath(import.meta.url)
 const rehearsal = file === "C:\\ProgramData\\AegisMaxRoth548\\review.mjs"
 const installed = rehearsal || file === "C:\\ProgramData\\AegisMaxRoth540\\review.mjs"
-// Neither diagnostic has a 5.40 or 5.48 entry point.
+// Later diagnostics use the same 5.5 engine, without a 5.40 or 5.48 entry point.
 const staged = installed || file === "C:\\ProgramData\\AegisMaxRoth553\\review.mjs" ||
-  file === "C:\\ProgramData\\AegisMaxRoth554\\review.mjs"
+  file === "C:\\ProgramData\\AegisMaxRoth554\\review.mjs" || file === "C:\\ProgramData\\AegisMaxRoth564\\review.mjs"
 export const base = new URL(staged ? "../AegisMaxRoth55/" : "../aegis_roth/", import.meta.url).href
 const local = "C:\\Users\\AegisSvc\\AppData\\Local"
 const report = "Q533.CONFLICT.OK|ESLT:cash_dividends:2026-12-21:changed:rate"
@@ -34,7 +34,7 @@ const noticeHelpers = [...helpers, "notices.py"]
 const spinHelpers = [...noticeHelpers, "spin.py"]
 
 function helperNames(operation) {
-  if (operation === "spin_review" || operation === "spin_witness") return spinHelpers
+  if (operation === "spin_review" || operation === "spin_witness" || operation === "duplicate_witness") return spinHelpers
   if (operation === "announcements") return noticeHelpers
   return helpers
 }
@@ -115,13 +115,20 @@ export function spinWitnessCommand(command, pins) {
   return build(command, pins, null, "spin_witness")
 }
 
-function heldCall(result, spin = false) {
-  const expected = spin ? 'header["expected"]' : JSON.stringify(result)
+export function duplicateCommand(command, pins) {
+  check(pins)
+  return build(command, pins, null, "duplicate_witness")
+}
+
+function heldCall(operation, result) {
+  const expected = operation === "witness" ? JSON.stringify(result) : 'header["expected"]'
+  const failure = { witness: "C552", spin_witness: "C560", duplicate_witness: "C564" }[operation]
+  check(failure)
   return `try:
-        data = ${spin ? "spin_witness" : "witness"}(shared, header["pins"], frame, root, header["digest"], expected=${expected})
+        data = ${operation}(shared, header["pins"], frame, root, header["digest"], expected=${expected})
         check(type(data) is bytes and 0 < len(data) <= 1024)
     except Exception:
-        terms = "${spin ? "C560" : "C552"}.20"
+        terms = "${failure}.20"
     else:
         output.write(data)
         return`
@@ -141,7 +148,7 @@ function diagnosticCall(operation) {
 
 function build(command, pins, result, diagnostic = null) {
   const operation = diagnostic ?? (result ? "witness" : "rehearse")
-  const witness = operation === "spin_witness"
+  const witness = operation === "spin_witness" || operation === "duplicate_witness"
   const fields = witness ? '{"pins", "digest", "expected"}' : '{"pins", "digest"}'
   const args = command("restore")
   check(args.includes("--net") && args.at(-3) === "-c" && args.at(-1) === "restore")
@@ -161,7 +168,7 @@ def run(root, action, pipe, output):
     budget[0] = min(budget[0], LIMIT)
     frame = receive(pipe, root / "day", DAY.__contains__, budget)
     check({p.name for p in frame.iterdir()} == DAY and not pipe.read(1))
-    ${witness || result ? heldCall(result, witness) : diagnostic ? diagnosticCall(operation) : pins ? `try:
+    ${witness || result ? heldCall(operation, result) : diagnostic ? diagnosticCall(operation) : pins ? `try:
         terms = rehearse(shared, header["pins"], frame, root, header["digest"])
         check(type(terms) is str and re.fullmatch(r"${replayCode}", terms))
     except Exception:

@@ -6,7 +6,7 @@ from decimal import Decimal
 import re
 from uuid import UUID
 
-from stocker_batch import aegis_actions, aegis_issuer, rc1_actions
+from stocker_batch import aegis_actions, aegis_issuer, rc1_actions, rc1_evidence
 from stocker_batch.aegis_books import lots, require
 from stocker_batch.planning import PlanningRefused, session_input
 
@@ -14,6 +14,7 @@ from . import rate_rule
 
 
 _REPORT = b"R553|FLEX:spin_offs:2027-01-04:B:CHANGED:0001:other"
+HELD = "R554|HELD|FYFO11DDDDM|FYWY11DDDDM|001100000000"
 _KIND = "spin_offs"
 _DUE = "2027-01-04"
 _RECORD = "2026-12-21"
@@ -105,6 +106,8 @@ class Review:
 
 @dataclass(frozen=True)
 class Proof:
+    names = _NAMES
+
     event: UUID
     key: str
     sid: str
@@ -119,7 +122,7 @@ class Proof:
         for p in state["books"].values():
             require(all(item.security_id != self.sid for item in (*lots(p.book), *p.book.claims)))
         for right in state.get("receivables", {}).values():
-            require(right["sid"] != self.sid and right["ticker"] not in _NAMES
+            require(right["sid"] != self.sid and right["ticker"] not in self.names
                     and right["cusip"] not in _CODES)
 
     def _identity(self, assets, dormant):
@@ -131,7 +134,7 @@ class Proof:
         for group in assets, dormant:
             for key, row in group.items():
                 if key != self.key:
-                    require(row["ticker"] not in _NAMES and row.get("cusip") not in _CODES
+                    require(row["ticker"] not in self.names and row.get("cusip") not in _CODES
                             and row["sid"] != self.sid and set(self.figi).isdisjoint(row["figi"]))
 
     def _check_watch(self, watches, digest):
@@ -152,13 +155,16 @@ class Proof:
                    for term in watches[self.key]]
         return {**watches, self.key: sorted(updated, key=lambda term: term["fingerprint"])}
 
+    def _refusal(self, error, comparison):
+        require(inspect(error, comparison).proof == self)
+
     def compare(self, comparison, state, observation, previous, terms, unheld, witnessed):
         """Prove the original refusal again in each fresh build, including detached restore."""
         require(not witnessed)
         try:
             comparison(state, observation, previous, terms, unheld, [])
         except PlanningRefused as error:
-            require(inspect(error, comparison).proof == self)
+            self._refusal(error, comparison)
         else:
             raise ValueError("Missing announcement refusal")
 
@@ -197,42 +203,82 @@ class Proof:
         return actual, reference, audit
 
 
-def _prove(state, observation, previous, terms, event, old, new, changes):
+@dataclass(frozen=True)
+class Duplicate(Proof):
+    """Private comparison only. This cannot produce a 5.54 MATCH."""
+    names = _NAMES | {"FLEXV"}
+
+    def _refusal(self, error, comparison):
+        require(duplicate(error, comparison) == self)
+
+    def _absent(self, state):
+        super()._absent(state)
+        require(all(not p.book.pending for p in state["books"].values()))
+
+
+def _terms(event, old, new, changes):
     require(old.keys() <= {*_FIELDS, "id"} and new.keys() <= {*_FIELDS, "id"}
             and old["id"] == new["id"] == str(event) and new["source_symbol"] == "FLEX"
-            and new["source_cusip"] == _PARENT and new["new_symbol"] == "AXM" and new["new_cusip"] == _CHILD
+            and new["source_cusip"] == _PARENT and new["new_cusip"] == _CHILD
             and new["record_date"] == _RECORD and new["payable_date"] == new["ex_date"] == _DUE
             and new.get("effective_date") in (None, _DUE)
             and all(type(new[k]) is Decimal and new[k] == 1 for k in ("new_rate", "source_rate"))
             and changes[0] == "0" and changes[4:] == "00000000" and "1" in changes[1:4])
+
+
+def _prove(state, observation, previous, terms, event, old, new, changes):
+    _terms(event, old, new, changes)
     # Each identification needs another known link. Never replace a different code.
-    require(old.get("source_cusip") in (_PARENT, None, "")
+    require(new["new_symbol"] == "AXM" and old.get("source_cusip") in (_PARENT, None, "")
             and old.get("new_symbol") in ("AXMVV", "AXM", None, "")
             and old.get("new_cusip") in (_CHILD, None, "")
             and (old.get("new_symbol") or old.get("new_cusip")))
-    key, = (key for key, asset in state["assets"].items() if asset["ticker"] == "FLEX")
-    source = state["assets"][key]
-    sid, issuer = rate_rule._rule_identity(state, observation, terms, key, "FLEX", _PARENT)
-    require(sid in state["prices"] and (old.get("source_cusip") == _PARENT or source.get("cusip") == _PARENT)
-            and aegis_actions.parent(dict(source, cusip=_PARENT), date.fromisoformat(_DUE), new) == 1)
-    for uid, item in observation.catalog.entries.items():
-        if str(uid) != key:
-            require(item.asset.ticker != "FLEX" and (item.asset.ticker not in _NAMES
-                                                      or item.decision.status == "excluded"))
-    require(_CHILD not in (terms.get("cusips") or {}).values())
-    for group in ("completed", "entitlements"):
-        require(all(k not in _NAMES and item[0] not in _CODES for k, item in (terms.get(group) or {}).items()))
-    for cap in previous, observation.actions:
-        for kind, rows in cap.groups.items():
-            for row in rows:
-                if row["id"] != str(event):
-                    require(not rc1_actions.overlaps(kind, row, _NAMES, _CODES))
-    proof = Proof(event, key, sid, issuer, tuple(source["figi"]), _fingerprint(old), _fingerprint(new),
-                  new["process_date"])
-    proof._absent(state)
-    proof._identity(state["assets"], state.get("identities", {}))
-    proof._check_watch(state["announcements"], proof.prior)
-    return proof
+    return _protected(Proof, state, observation, previous, terms, event, old, new)
+
+
+class DuplicateRefused(ValueError):
+    def __init__(self, stage):
+        super().__init__("Duplicate evidence refused")
+        self.stage = stage
+
+
+def _protected(kind_of_proof, state, observation, previous, terms, event, old, new):
+    names = kind_of_proof.names
+    stage = 37
+    try:
+        key, = (key for key, asset in state["assets"].items() if asset["ticker"] == "FLEX")
+        source = state["assets"][key]
+        sid, issuer = rate_rule._rule_identity(state, observation, terms, key, "FLEX", _PARENT)
+        require(sid in state["prices"] and (old.get("source_cusip") == _PARENT or source.get("cusip") == _PARENT)
+                and aegis_actions.parent(dict(source, cusip=_PARENT), date.fromisoformat(_DUE), new) == 1)
+        stage = 34
+        for uid, item in observation.catalog.entries.items():
+            if str(uid) != key:
+                require(item.asset.ticker not in names or
+                        (item.asset.ticker in ("AXMVV", "AXM") and item.decision.status == "excluded"))
+        stage = 35
+        require(_CHILD not in (terms.get("cusips") or {}).values())
+        for group in ("completed", "entitlements"):
+            require(all(k not in names and item[0] not in _CODES for k, item in (terms.get(group) or {}).items()))
+        stage = 36
+        for cap in previous, observation.actions:
+            for kind, rows in cap.groups.items():
+                for row in rows:
+                    if row["id"] != str(event):
+                        require(not rc1_actions.overlaps(kind, row, names, _CODES))
+        proof = kind_of_proof(event, key, sid, issuer, tuple(source["figi"]), _fingerprint(old),
+                              _fingerprint(new), new["process_date"])
+        stage = 38
+        proof._absent(state)
+        stage = 37
+        proof._identity(state["assets"], state.get("identities", {}))
+        stage = 39
+        proof._check_watch(state["announcements"], proof.prior)
+        return proof
+    except ValueError as error:
+        if kind_of_proof is Duplicate and type(error) is ValueError:
+            raise DuplicateRefused(stage) from None
+        raise
 
 
 def _cash_pair(previous, current):
@@ -279,7 +325,7 @@ def reconstruct(state, observation, previous, terms, *, unheld, match):
     return actual, reference, audit, proof
 
 
-def inspect(error, comparison):
+def _trace(error, comparison):
     """Only describe the single conflict as witnessed by the original 5.53 path."""
     from . import notices
 
@@ -294,10 +340,34 @@ def inspect(error, comparison):
     observation, previous = scope["observation"], scope["previous"]
     old, new = (_rows(cap, item.event) for cap in (previous, observation.actions))
     require(notices._matches((_KIND, old), item) and notices._matches((_KIND, new), current))
+    return scope, item.event, old, new
+
+
+def _review(scope, event, old, new):
     changes = _mask(old, new)
     codes = ["".join(_code(row, field) for field in _FIELDS) for row in (old, new)]
     try:
-        proof = _prove(scope["state"], observation, previous, scope["terms"], item.event, old, new, changes)
+        proof = _prove(scope["state"], scope["observation"], scope["previous"], scope["terms"],
+                       event, old, new, changes)
     except (ValueError, KeyError, TypeError, ArithmeticError):
         proof = None
     return Review(*codes, changes, proof)
+
+
+def inspect(error, comparison):
+    return _review(*_trace(error, comparison))
+
+
+def duplicate(error, comparison):
+    """Reproduce the refusal and inspect the actual old identifier, never its 'O' code alone."""
+    scope, event, old, new = _trace(error, comparison)
+    review = _review(scope, event, old, new)
+    require(review.status("HELD") == HELD.encode("ascii"))
+    _terms(event, old, new, review.changes)
+    require(review.changes == "001100000000" and new["new_symbol"] == "AXMVV"
+            and old["source_symbol"] == old["new_symbol"] == "FLEX"
+            and old["source_cusip"] == _PARENT and rc1_evidence.valid_cusip(old["new_cusip"]))
+    if old["new_cusip"] != old["source_cusip"]:
+        return b"R564|OTHER"
+    return _protected(Duplicate, scope["state"], scope["observation"], scope["previous"],
+                      scope["terms"], event, old, new)
