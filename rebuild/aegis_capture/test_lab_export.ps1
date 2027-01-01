@@ -91,6 +91,7 @@ function Test-LabRoute {
     Reject-Lab { Invoke-RothLabExport @params -InteractiveSid $params.sid59 }
     Reject-Lab { Invoke-RothLabExport @params -InteractiveSid $reader -CheckOnly }
     Reject-Lab { Invoke-RothRateInstall @params -Replay -Inventory -PrepareMarketLab -CheckOnly -InteractiveSid $reader }
+    Reject-Lab { Invoke-RothRateInstall @params -Replay -Inventory -Watch -PrepareMarketLab -InteractiveSid $reader }
     Reject-Lab { Invoke-RothRateInstall @params -Replay -PrepareMarketLab -InteractiveSid $reader }
     Reject-Lab { Invoke-RothRateInstall @params -Replay -Inventory -InteractiveSid $reader }
     Reject-Lab { Invoke-RothRateInstall @params -Replay -Inventory -PrepareMarketLab }

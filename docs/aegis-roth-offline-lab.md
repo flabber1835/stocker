@@ -75,3 +75,88 @@ uses an empty read-only market directory to test isolation and a local
 PostgreSQL startup with TCP disabled. Reject a failed preflight before
 exposing the export to the test process. No interactive shell or service
 token is needed. Code-only inputs come from the selected reviewed build.
+
+## Local investigation after the matching reproduction
+
+Within the same isolated environment, reverify every file for each
+experiment. For the December 31 FLEX case, require the original refusal
+and the exact authenticated inventory before examining a candidate. Limit
+diagnostics to public identifiers, listing classifications, dated notice
+fields, equality checks and aggregate counts. Never emit records, arbitrary
+exceptions or serialized model state. No candidate can write an approval,
+publish a close, replace an input, alter the shared archive or enable orders.
+
+Test a dated exception using Nasdaq ECA2026-947 as independent evidence
+of the parent, ex-distribution listing and when-issued child. Require
+separate listing identities, check both sides for positions, claims,
+receivables, entries and other rights across all 63 books. Preserve the
+native observation and never insert a CUSIP in the saved directory. Compare
+the corrected and original notices allowing only the exact expected watch
+and future-warning changes. Require unchanged economics, decisions and votes
+and an independent restore from the candidate archive. Keep January 4
+symbol changes a separate qualification. Lab evidence is never authority
+for operational use.
+
+Require the input leader basket to include FLEX alone among the three
+listings. The rank calculation determines the next leader basket. Verify
+the original and corrected calculations independently and compare the
+entire serialized economic result with only the documented announcement
+projection permitted. Do not carry the previous ranking forward by
+assumption. In the saved market case the unmodified calculation removed
+FLEX from the leader basket, so require none of the three in the output.
+No positions, claims or pending rights are permitted on either side.
+
+## Automatic future notice comparison in isolation
+
+The dated experiment above is a diagnostic control only. The candidate
+rule must be deterministic from authenticated daily observations, the
+existing terms, model state and archived ownership proof. No ticker,
+issuer, event id, instrument code, particular session, receipt hash, news
+article, human classification or language model may select an outcome.
+The one-time job still authenticates its specific source and destination.
+Keep those custody checks outside the decision.
+
+After the strict screen refuses a changed announcement, consider one
+future spin-off whose old recipient duplicated both source fields. Require
+a unique matching event, stable parent, valid distinct replacement fields,
+unchanged positive ratios, dates and all other typed terms. Require the
+carried watch to match the old fingerprint exactly. Check listings, codes,
+identifiers, issuer links, alternate listings, participants and pending
+rights. An uncorroborated vendor code is useful only for detecting risk.
+Never bind an identifier, merge listings or synthesize an entitlement.
+Treat ticker extensions, a possible shorter when-issued name, and other
+listings with those issuers as additional reasons to stop. Check for
+overlapping US ISINs. Require a trading session for the ex-date.
+Use the existing independent cash comparison on both paths. Any conflict,
+missing proof, unsupported combination or additional correction outside
+that comparison stays held.
+
+Compare the native corrected panel with the original version, allowing
+only an exact replacement of the parent's warning and a new warning for
+the recipient. Recompute both economic results and compare the entire
+model state apart from that watch projection, every vote, decision and
+close. Check all books before and after, including pending and contingent
+exposure. Repeat from a separate restore and require matching journals.
+The output is held evidence only. Keep normal due-date and disappearance
+checks. Before any operational use require durable pending-risk tracking,
+a block on newly affected exposure and separate authority for publication.
+An unresolved future warning cannot prove identity, delivery or settlement.
+
+## Protected verification of the automatic comparison
+
+After the offline lab, independent review and CI succeed, a separate
+one-use 5.67 service job may repeat the comparison against the protected
+originals. Validate the full 5.65 inventory, release, one-use claim and
+previous custody chain before and after, under the inherited boot, backup
+and time limits. The administrator verifies the private 5.65 completion.
+The restricted worker rechecks the authenticated package and private
+receipt. Keep the original manifest and HELD field format. Use the new
+AegisMaxRoth567 folder, watch.claim and watch.code, watch.mjs, the
+AEGIS_WATCH_BEFORE deadline and the watch_witness guest in replay.py
+with watch.py as the additional helper. The 1024-byte maximum allows
+only a bounded C567 code or the existing exact held witness format with
+result R567|WATCH|63|60. Both the primary and detached rebuilds must
+match. Reuse the earlier custody adapter strictly for authentication.
+The rule receives no dated classifications or expected decision. No
+access to brokerage services, production publication, NAS writes, or
+persistent schedule change. Keep this job separate from the lab export.

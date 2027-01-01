@@ -159,6 +159,10 @@ def _paired(proof=None):
             return proof.compare(_comparison, state, observation, previous, terms, unheld, witnessed)
         return _comparison(state, observation, previous, terms, unheld, witnessed)
 
+    watch = type(proof) is _WatchReplay
+    if watch:
+        require(log._compare is proof.original_compare)
+        log._compare = proof.economics
     aegis_amendments.screen = screen
     try:
         if ordinary is not None:
@@ -169,6 +173,8 @@ def _paired(proof=None):
         if ordinary is not None:
             log._ordinary_audit = ordinary
         aegis_amendments.screen = original
+        if watch:
+            log._compare = proof.original_compare
 
 
 _OPERATIONS = _operations()
@@ -239,7 +245,10 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
                     (evidence and type(proof) is spin.Duplicate and expected == spin.HELD))
         if proof is not None:
             require(not diagnostic)
-            if evidence and not duplicate:
+            if type(proof) is _WatchReplay:
+                from . import spin
+                require(evidence and not duplicate and type(expected) is str and expected == spin.HELD)
+            elif evidence and not duplicate:
                 from . import spin
                 require(type(expected) is spin.Review and type(proof) is spin.Proof and proof is expected.proof)
             elif not evidence:
@@ -262,8 +271,11 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
         archive._reserve(sum(p.lstat().st_size for folder in (frame, shared) for p in folder.iterdir()), root)
         with recovery._scratch() as work:
             stage = "C548.21"
-            # Reproduce the strict refusal before introducing any code substitution.
-            require(review(shared, pins, frame, work, digest) == _REPORT)
+            if type(proof) is _WatchReplay:
+                # The generic screen itself requires the refusal on both real paths.
+                _watch_seed(shared, pins, frame, work, digest)
+            else:
+                require(review(shared, pins, frame, work, digest) == _REPORT)
             stage = "C548.22"
             held = work / "held"
             roth_guest._proof(held, selected)
@@ -309,6 +321,10 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
         archive._held(root)
         if proof is not None:
             _unapproved()
+            if type(proof) is _WatchReplay:
+                require(not lexists(work) and not lexists(detached) and proof.completed == 2
+                        and [a["rule"] for a in first] == ["unowned-rate", "spin-watch"])
+                return _evidence("R567|WATCH|63|60", selected, digest, original[0], key, first)
             require(not lexists(work) and len(first) == 2 and first[1]["rule"] == "spin-identity")
             if evidence:
                 require(not lexists(detached) and first[0]["rule"] == "unowned-rate" and first[0]["symbol"] == "ESLT"
@@ -473,6 +489,99 @@ def identity_inventory(shared, pins, frame, root, digest, *, expected):
             return b"C565." + result[-2:]
         match = re.fullmatch(rb"R565\|2([1-9])\|([01]{32})", result)
         require(match and match[2][:9].index(b"1") + 1 == int(match[1]))
+        return result
+    except Exception:
+        return stage
+
+
+class _WatchReplay:
+    """One private process. Recompute proofs and both economic paths on each build."""
+
+    def __init__(self):
+        self.pending = self.reference = None
+        self.compared = False
+        self.completed = 0
+        self.original_compare = log._compare
+
+    def compare(self, _legacy, state, observation, previous, terms, unheld, witnessed):
+        from . import watch
+
+        require(not witnessed and self.pending is None and self.completed < 2)
+        actual, ref, audit, proof = watch.compare(state, observation, previous, terms, unheld=unheld)
+        require(type(proof) is watch.Comparison and proof.day == _DAY and actual is not ref and actual == ref
+                and [a["rule"] for a in audit] == ["unowned-rate", "spin-watch"])
+        self.pending, self.reference = proof, ref
+        witnessed.extend(dict(item) for item in audit)
+        return actual, ref, audit
+
+    def economics(self, tip, controller, context, reference, actual, close):
+        from copy import deepcopy
+
+        expected = self.original_compare(tip, controller, context, reference, actual, close)
+        if tip.reading.next_open != _DAY:
+            return expected
+        proof = self.pending
+        require(not self.compared and proof is not None and reference is self.reference
+                and reference.announcements == proof.watches and proof.original.announcements != proof.watches)
+        # Also compute the economic result with the original notice untouched.
+        # Replace only the exact prior watches already compared at the panel boundary.
+        control = deepcopy(controller)
+        state, original_close = log.books.advance(tip.state, control, proof.original, context)
+        require(state["announcements"] == proof.original.announcements
+                and log.serialize(dict(state, announcements=proof.watches)) == actual
+                and original_close.model_dump_json() == close.model_dump_json())
+        reading = control.advance(original_close)
+        log.books.validate(state, control)
+        require((log.decision(reading), log._ballot(control, reading)) == expected)
+        self.compared = True
+        return expected
+
+    def check_tip(self, state):
+        require(self.compared and self.pending is not None)
+        self.pending.check_tip(state)
+        self.pending = self.reference = None
+        self.compared = False
+        self.completed += 1
+
+
+def _watch_seed(shared, pins, frame, work, digest):
+    """Restore the predecessor without any dated instrument or amount tests."""
+    from datetime import timedelta
+    from stocker_batch.planning import closing_calendar
+    from .rate import _rate_load
+
+    envelope._private(frame)
+    require(pins.keys() == {"close", "shared_sha256", "lineage"} and pins["close"] == str(_PRIOR)
+            and envelope.frame_digest(frame) == store.pin(digest))
+    record, context = _rate_load(frame, _DAY)
+    close = closing_calendar(_DAY).session_close(_DAY).to_pydatetime()
+    require(record.receipt.captured_at >= close + timedelta(minutes=45)
+            and json.loads(context, object_pairs_hook=unique_keys)["schema"] == "aegis-context/5")
+    result = archive.restore(shared, pins["shared_sha256"], pins["lineage"], retain=work / "held")
+    require(result["status"] == "retained" and result["recovery_hold"] is True
+            and result["trading_enabled"] is False and result["books"] == 63 and result["voters"] == 60
+            and all(result[k] == v for k, v in pins.items()))
+
+
+def watch_witness(shared, pins, frame, root, digest, *, expected):
+    """Authenticate one held input, independently qualify the generic rule, return no admission."""
+    from . import spin
+
+    stage = b"C567.30"
+    try:
+        require(type(expected) is str and expected == spin.HELD)
+        guards = aegis_amendments.screen, getattr(log, "_ordinary_audit", None), log._compare
+        stage = b"C567.31"
+        proof = _WatchReplay()
+        result = _run(shared, pins, frame, root, digest, proof=proof, evidence=True, expected=expected)
+        stage = b"C567.32"
+        require((aegis_amendments.screen, getattr(log, "_ordinary_audit", None), log._compare) == guards)
+        _unapproved()
+        if type(result) is str:
+            require(re.fullmatch(r"C548\.2[0-9](?:\.[0-9]{2}\.[0-9]{2})?", result))
+            return b"C567.4" + result[6].encode("ascii")
+        require(proof.completed == 2 and type(result) is bytes and 0 < len(result) <= 1024
+                and result.isascii())
         return result
     except Exception:
         return stage

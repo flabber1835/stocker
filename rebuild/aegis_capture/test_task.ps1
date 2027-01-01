@@ -1,17 +1,18 @@
 #requires -Version 5.1
 # No Windows scheduler, credentials, service, filesystem state or outbound calls.
-param([switch]$Rate,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory)
+param([switch]$Rate,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory,[switch]$Watch)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\..\aegis_backup\smb.ps1"
 . "$PSScriptRoot\..\aegis_backup\rehearsal_task.ps1"
 . "$PSScriptRoot\task.ps1"
+if ($Watch) { $Inventory=$true }
 if ($Inventory) { $Duplicate=$true }
 if ($Duplicate) { $Spin=$true }
 if ($Spin) { $Notices=$true }
 if ($Notices) { $Replay=$true }
 if ($Replay) { $Rate=$true }
-if ($Rate) { . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory }
+if ($Rate) { . "$PSScriptRoot\rate_task.ps1" -Replay:$Replay -Notices:$Notices -Spin:$Spin -Duplicate:$Duplicate -Inventory:$Inventory -Watch:$Watch }
 
 function Expect-Capture([bool]$Condition) {
     if (!$Condition) { throw "Capture assertion failed at line $($MyInvocation.ScriptLineNumber)" }
@@ -47,6 +48,10 @@ if ($Rate) {
             }
         }
     }
+}
+if ($Watch) {
+    $expectedName='Aegis 5.67 Roth Watch Review'
+    $expectedRelease='567'
 }
 function Get-RothCaptureClock { return $clock533 }
 function Get-LocalUser { return @{SID=@{Value=$sample533.sid}} }
@@ -191,6 +196,7 @@ function Test-CaptureTask($Fault) {
         if ($Fault -eq 'old554') { return @{Name='Aegis 5.54 Roth Spin Review'} }
         if ($Fault -eq 'old564') { return @{Name='Aegis 5.64 Roth Duplicate Review'} }
         if ($Fault -eq 'old565') { return @{Name='Aegis 5.65 Roth Identity Inventory'} }
+        if ($Fault -eq 'old567') { return @{Name='Aegis 5.67 Roth Watch Review'} }
         [pscustomobject]@{Name='Aegis 5.29 Roth Directory'}
         if ($tracker.item) { return $tracker.item }
     }
@@ -227,7 +233,7 @@ function Test-CaptureTask($Fault) {
     }
     $cred=[pscustomobject]@{UserName="$env:COMPUTERNAME\AegisSvc";Password='synthetic'}
     $cred | Add-Member ScriptMethod GetNetworkCredential { return $this }
-    if ($Fault -in 'old','old533','old540','old544','old546','old548','old553','old554','old564','old565','collision','principal','password','pin','writer') {
+    if ($Fault -in 'old','old533','old540','old544','old546','old548','old553','old554','old564','old565','old567','collision','principal','password','pin','writer') {
         if ($Fault -eq 'principal') { $cred.UserName='other' }
         if ($Fault -eq 'password') { $cred.Password='' }
         if ($Fault -eq 'pin') { $check.pin+='x' }
@@ -278,5 +284,6 @@ if ($Notices) { Test-CaptureTask 'old548' }
 if ($Spin) { Test-CaptureTask 'old553' } elseif ($Rate) { Test-CaptureTask 'old554' }
 if ($Duplicate) { Test-CaptureTask 'old554' } elseif ($Rate) { Test-CaptureTask 'old564' }
 if ($Inventory) { Test-CaptureTask 'old564' } elseif ($Rate) { Test-CaptureTask 'old565' }
+if ($Watch) { Test-CaptureTask 'old565' } elseif ($Rate) { Test-CaptureTask 'old567' }
 if ($Replay) { Test-CaptureTask 'old540' } elseif ($Rate) { Test-CaptureTask 'old548' }
 Write-Output "Held $expectedRelease task synthetic guards passed."

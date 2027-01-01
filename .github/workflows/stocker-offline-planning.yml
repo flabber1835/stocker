@@ -125,6 +125,7 @@ jobs:
           .\aegis_capture\test_task.ps1 -Spin
           .\aegis_capture\test_task.ps1 -Duplicate
           .\aegis_capture\test_task.ps1 -Inventory
+          .\aegis_capture\test_task.ps1 -Watch
           .\aegis_capture\test_spin.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_capture\test_lab_export.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_jobs.ps1
