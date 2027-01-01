@@ -24,10 +24,12 @@ lists, duplicate identifiers and the complete combined list of finished
 tests before accepting either report.
 
 The uninstrumented run combines each worker's JUnit results and requires a
-pass exactly once for each of the 17 named deployment cases plus every
+pass exactly once for each case named in `offline_ci.REQUIRED` plus every
 reported case in the required recovery and IRA modules. Missing modules,
 skips, duplicates and errors in those checks block delivery. Recoveries and
-interrupted backups remain part of this gate.
+interrupted backups remain part of this gate. Require the individual
+[restart, module and two-lot scenarios](aegis-roth-restart-qualification.md)
+even if other cases from the same module pass.
 
 Measure branches on the separate runner. Combine both sets of branch arcs
 and report line and branch totals for the batch, deployment, backup, IRA,

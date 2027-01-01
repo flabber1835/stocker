@@ -9,7 +9,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from aegis_ira import acquisition as acq, checkpoint, dispatch, execution as ex, guard, inventory
+from aegis_ira import acquisition as acq, broker, checkpoint, dispatch, execution as ex, guard, inventory
 from aegis_ira import pacing, reentry, reentry_reads as reads, vault
 from stocker_batch.planning import closing_calendar
 from test_ira_acquisition import US
@@ -352,6 +352,59 @@ def test_two_stage_invested_rotation_needs_both_days_and_the_fee(exercise, fault
         assert run(x, restored=True) == run(x) == "held"
         assert state(x.db) == ("reentry", False, 2)
     assert peer.calls.count("POST") == 2
+
+
+def test_precrash_witness_still_latest_cannot_erase_committed_attempt(exercise):
+    x = exercise(1)
+    prior = x.source.expected
+    original = x.source.objects.get(prior.digest)
+    first, last = ex.lookup(x.db, x.binding, x.plan)
+    key = broker.client_id(last)
+
+    def interrupt(order):
+        assert order["client_order_id"] == key
+        raise KeyboardInterrupt  # The peer accepted the order before the reply was recorded.
+
+    x.peer.failure = interrupt
+    reading = snapshot(1, plan_hash=x.evidence.plan_hash, approved_cap=x.binding.capital)
+    with pytest.raises(KeyboardInterrupt):
+        dispatch.step(x.db, x.binding, x.plan, x.peer.adapter, lambda: reading, lambda: NOW)
+    x.db.close()
+    x.db = x.other()
+    delivery = ex._delivery(x.db, last)
+    assert delivery.attempted_at == NOW and delivery.client == key and delivery.seen is None
+    assert ex.status(x.db, x.binding, last) == "unknown" and key in x.peer.orders
+
+    # The independent pin is genuine, but predates the committed delivery marker.
+    stale = x.fresh()
+    assert x.source.pins.latest() == prior
+    checkpoint.recover(stale, x.binding, MARKET, expected=prior, **x.stores)
+    assert ex.status(stale, x.binding, last) == "ready"
+    with pytest.raises(ValueError):
+        dispatch.step(stale, x.binding, x.plan, x.peer.adapter, forbidden, lambda: NOW)
+
+    def lookup(method, path, body):
+        assert method == "GET" and path == "/v2/orders:by_client_order_id?client_order_id=" + key
+        return x.peer(method, path, body)
+
+    peer = broker.synthetic(x.binding.account, lookup)
+    assert dispatch.step(x.db, x.binding, x.plan, peer, forbidden, lambda: NOW + 100 * MS) == "filled"
+    assert state(x.db) == ("lost_receipt", False, 0)
+    # Even with all fills known, reentry must reject the old witness before reading the account.
+    x.pair = observations(x.plan, list(x.peer.orders.values()))
+    assert run(x, read=forbidden) == "held"
+    pin(x, MARKET)
+    latest = x.source.expected
+    assert latest.tip.prior == prior.digest and latest.tip.sequence == prior.tip.sequence + 1
+    assert x.source.objects.get(prior.digest) == original
+    assert run(x) == run(x, restored=True) == "matched_held"
+    for db in (x.db, x.cold):
+        assert ex.status(db, x.binding, first) == ex.status(db, x.binding, last) == "filled"
+        assert ex._delivery(db, last).attempted_at == delivery.attempted_at
+        assert state(db) == ("lost_receipt", False, 0)
+    with pytest.raises(ValueError):
+        checkpoint.recover(x.fresh(), x.binding, MARKET, expected=prior, **x.stores)
+    assert x.peer.calls == ["GET", "POST", "GET", "POST", "GET"]
 
 
 @pytest.mark.parametrize("lost", [True, False])

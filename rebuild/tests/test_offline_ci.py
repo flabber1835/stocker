@@ -57,6 +57,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_uncertain::test_preserve",
     "tests.test_ira_recheck::test_preserve",
     "tests.test_ira_dispatch::test_preserve",
+    "tests.test_ira_offline_package::test_preserve",
     "tests.test_ira_reentry::test_preserve",
     "tests.test_ira_reentry_reads::test_preserve",
     "tests.test_ira_reentry_orders::test_preserve",
