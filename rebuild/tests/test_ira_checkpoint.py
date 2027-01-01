@@ -212,6 +212,43 @@ def test_unconfirmed_publication_never_rewinds_or_clears_hold(drill, failure):
     assert ex.halted(source, BINDING) == ("manual" if failure == "source" else "checkpoint")
 
 
+@pytest.mark.parametrize("operation", ["before_swap", "publish", "recover"])
+@pytest.mark.parametrize("damage", ["fence", "journal"])
+def test_final_pin_read_cannot_hide_damaged_cold_target(drill, operation, damage):
+    source, empty, stores = drill
+    pins, objects = stores["pins"], stores["objects"]
+    anchor, data = vault.seal(source, BINDING, MARKET)
+    if operation == "recover":
+        assert publish(source, empty(), stores) == anchor
+    target = empty()
+    damaged = False
+
+    def latest():
+        nonlocal damaged
+        # Interrupt the last pin read before the swap, or the one after publication or restore.
+        if not damaged and (operation == "before_swap" or pins.anchor == anchor) and target.execute(
+            "SELECT 1 FROM roth_execution.fence WHERE account=%s AND digest=%s",
+            (BINDING.account, anchor.tip.journal),
+        ).fetchone():
+            if damage == "fence":
+                assert target.execute("DELETE FROM roth_execution.fence").rowcount == 1
+            else:
+                assert target.execute("UPDATE roth_execution.gate SET halt='manual' WHERE halt IS NULL").rowcount == 1
+            damaged = True
+        return pins.anchor
+
+    pins.latest = latest
+    with pytest.raises(ValueError):
+        if operation != "recover":
+            publish(source, target, stores)
+        else:
+            checkpoint.recover(target, BINDING, MARKET, expected=anchor, **stores)
+    assert damaged
+    assert (pins.calls, pins.anchor) == ((0, None) if operation == "before_swap" else (1, anchor))
+    assert objects.get(anchor.digest) == data
+    assert ex.halted(source, BINDING) == (None if operation == "recover" else "checkpoint")
+
+
 def test_refuse_source_alias_dirty_or_foreign_target_before_writing(drill):
     source, empty, stores = drill
     dirty = empty()

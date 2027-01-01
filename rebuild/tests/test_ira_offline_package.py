@@ -19,8 +19,8 @@ SEALED_519 = {
     "sizing", "transition", "vault",
 }
 MODULES = SEALED_519 | {
-    "acquisition", "capacity", "directory", "income", "pacing", "projection", "quiet", "quiet_source", "recheck",
-    "reentry", "reentry_orders", "reentry_reads", "uncertain",
+    "acquisition", "capacity", "checkpoint_store", "directory", "income", "pacing", "projection", "quiet",
+    "quiet_source", "recheck", "reentry", "reentry_orders", "reentry_reads", "uncertain",
 }
 
 

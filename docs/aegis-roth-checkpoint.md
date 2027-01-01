@@ -25,3 +25,34 @@ connection can prevent writing the hold and must be treated as an
 unresolved failure. Neither a successful publication nor an independent
 restore can release a hold or grant trading permission. No production
 storage, production account or scheduler participates.
+
+## 5.61 · Restarting the offline drill
+
+Exercise the same interfaces with two separate, disposable, owner-private
+Linux directories. The test harness supplies stable local directories and
+retains the expected anchor independently of both. Initialize only empty,
+disjoint roots outside other archives. Identify each as a private archive
+and bind the pair with distinct immutable role records and a common random
+identifier. Reopening never initializes or repairs either root. A missing
+or malformed latest record is a failure even on the very first publication.
+Only an explicitly initialized empty record means no prior generation.
+
+Use the existing no-replace, synced archive record primitive for immutable
+objects. Verify the content address on every read and write. Keep the latest
+record separate and bounded. Serialize its compare-and-swap with a directory
+lock, require an exact predecessor and the next sequence for the same account
+and mandate, sync the candidate, replace atomically, sync the directory and
+read it back. A crash before replacement can leave an unreferenced object.
+A lost acknowledgement after replacement must preserve the winning record.
+Neither case authorizes choosing an object from a listing or resetting the
+latest record. The publisher still owns the cold replay and the stop on error.
+
+After the final storage callbacks, recheck both the permanent fence and the
+restored journal in one transaction under the gate lock before returning success
+from publication or recovery. A failure after advancement leaves the pin in
+place. A process restart must be able to recover into a new blank fixture
+with the exact independent anchor and market input and remain disarmed.
+This models process loss and cooperative writers on a local filesystem.
+It provides no evidence of NAS durability, off-host pin retention, power-loss
+behavior or the safety of restarting a production writer. Keep the sealed
+5.19 installation unchanged.
