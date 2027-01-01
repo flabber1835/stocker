@@ -39,6 +39,21 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 
 @pytest.mark.parametrize("fault", [None, "missing", "skipped", "failure", "error", "duplicate"])
 @pytest.mark.parametrize("target", [
+    "tests.test_ira_reentry::test_precrash_witness_still_latest_cannot_erase_committed_attempt",
+    "tests.test_ira_offline_package::test_isolated_module_set",
+    "tests.test_ira_offline_package::test_old_list_would_miss_deferred_import",
+    "tests.test_ira_lots::test_single_net_sale_and_retained_quantity[True]",
+    "tests.test_ira_lots::test_single_net_sale_and_retained_quantity[False]",
+    "tests.test_ira_lots::test_ownership_scope_and_missing_evidence",
+    "tests.test_ira_roundtrip::test_exact_basket_rotates_to_bill_and_back_without_resizing_orders",
+    "tests.test_ira_roundtrip::test_exact_return_needs_permission_before_selling_bill",
+    "tests.test_ira_roundtrip::test_exact_return_needs_posted_power_even_if_cash_covers_the_basket",
+    "tests.test_ira_roundtrip::test_one_cent_worse_bill_sale_cannot_trim_the_last_stock_again",
+    "tests.test_ira_rounding::test_bounded_rounding_only_trims_the_last_leg",
+    "tests.test_roth_rate_rollover::test_reconstruct_twice_and_restart_across_payment_and_monthly_formation",
+    "tests.test_roth_rate_rollover::test_identifiers_from_excluded_listings_are_checked_before_absence_proof[composite]",
+    "tests.test_roth_rate_rollover::test_identifiers_from_excluded_listings_are_checked_before_absence_proof[share_class]",
+    "tests.test_roth_rate_rollover::test_identifiers_from_excluded_listings_are_checked_before_absence_proof[unrelated_warrant]",
     "tests.test_ira_funding::test_preserve",
     "tests.test_ira_funding_entry::test_preserve",
     "tests.test_ira_timing::test_preserve",
@@ -58,6 +73,9 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_recheck::test_preserve",
     "tests.test_ira_dispatch::test_preserve",
     "tests.test_ira_offline_package::test_preserve",
+    "tests.test_roth_rate_rollover::test_preserve",
+    "tests.test_ira_lots::test_preserve",
+    "tests.test_ira_rounding::test_preserve",
     "tests.test_ira_reentry::test_preserve",
     "tests.test_ira_reentry_reads::test_preserve",
     "tests.test_ira_reentry_orders::test_preserve",
@@ -84,17 +102,21 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 26
+    assert len(offline_ci.REQUIRED) == 41
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
     archive = {f"{module}::test_preserve" for module in offline_ci.ARCHIVE_MODULES}
     archive.remove("tests.test_aegis_archive_days::test_preserve")
     archive.add("tests.test_aegis_archive_days::test_day[True]")
-    if fault != "missing":
+    if fault != "missing" or target != "tests.test_aegis_archive_days::test_day[True]":
         archive.add("tests.test_aegis_archive_days::test_day[False]")
     for key in offline_ci.REQUIRED | archive:
         module, name = key.split("::")
+        # A synthetic module sentinel represents removal of the whole
+        # module. For a named scenario, omit that case alone.
+        if fault == "missing" and target == f"{module}::test_preserve":
+            continue
         case = ElementTree.SubElement(root, "testcase", classname=module, name=name)
         if key == target and fault:
             if fault == "missing":
