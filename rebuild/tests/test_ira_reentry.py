@@ -134,10 +134,46 @@ def test_recovery_only_supplies_missing_confirmation_and_never_submits(exercise,
     assert NUMBER not in repr(x.source)
 
 
+@pytest.mark.parametrize("sale", [False, True], ids=["idle", "sell"])
+def test_recovered_confirmation_must_reach_the_independent_checkpoint(exercise, sale):
+    x = exercise(2)
+    stale = x.source
+    calls = x.peer.calls.copy()
+    assert run(x) == "confirmed"
+    assert state(x.cold) == (None, False, 0) and state(x.db) == (None, False, 1)
+    image = ex.capture(x.db, x.binding)
+    plan, evidence, stamp = following(x.plan, x.evidence, D("2.10"))
+    if sale:
+        first, second = plan.lines
+        plan = plan.model_copy(update=dict(lines=(first.model_copy(update=dict(sell=first.start)), second)))
+        evidence = evidence.model_copy(update=dict(plan_hash=guard.fingerprint(plan)))
+    assert guard.evaluate(plan, evidence, stamp).stage == ("sell" if sale else "idle")
+
+    def refuse(source, db):
+        with pytest.raises(ValueError):
+            dispatch.begin(db, x.binding, plan, evidence, stamp, checkpoint_source=source)
+        assert ex.capture(db, x.binding) == image and x.peer.calls == calls
+
+    # Even the actual latest pin is insufficient if it predates confirmation.
+    refuse(stale, x.db)
+    refuse(None, x.db)
+    pin(x, MARKET)
+    assert x.source.expected != stale.expected and ex.capture(x.cold, x.binding) == image
+    refuse(x.source, x.cold)
+    refuse(stale, x.db)
+    refuse(replace(x.source, market=MARKET.model_copy(update=dict(lineage="0" * 64))), x.db)
+    corrupt = Objects()
+    corrupt.put_if_absent(x.source.expected.digest, b"damaged")
+    refuse(replace(x.source, objects=corrupt), x.db)
+    commands = dispatch.begin(x.db, x.binding, plan, evidence, stamp, checkpoint_source=x.source)
+    assert len(commands) == int(sale) and x.peer.calls == calls
+    assert ex.capture(x.cold, x.binding) == image
+
+
 def test_confirm_idle_after_an_invested_opening_without_reusing_yesterdays_orders(exercise):
     x = exercise(3)
     x.plan, ev, stamp = following(x.plan, x.evidence, D("2.10"))
-    assert dispatch.begin(x.db, x.binding, x.plan, ev, stamp) == ()
+    assert dispatch.begin(x.db, x.binding, x.plan, ev, stamp, checkpoint_source=x.source) == ()
     x.pair = observations(x.plan, [])
     pin(x, vault.Market(close=x.plan.close, lineage=x.plan.lineage, shared_sha256="e"*64))
     assert dispatch.step(x.db, x.binding, x.plan, x.peer.adapter, forbidden,
@@ -317,7 +353,8 @@ def test_two_stage_invested_rotation_needs_both_days_and_the_fee(exercise, fault
                              eligible=permission)
 
     def claim(evidence):
-        return dispatch.begin(x.db, x.binding, plan, evidence, start, eligible=permission())
+        return dispatch.begin(x.db, x.binding, plan, evidence, start, eligible=permission(),
+                              checkpoint_source=x.source if not evidence.sales else None)
 
     assert len(claim(before)) == 1 and advance(before) == "filled"
     sale = guard.Sale(asset=stock.asset, broker=UUID(int=9801), quantity=stock.start,

@@ -41,7 +41,7 @@ def test_idle_recovery_and_next_session_without_new_orders(case, checked_sweeps,
     original_calls = x.peer.calls.copy()
     plan, evidence, stamp = _idle(x.plan, x.evidence, x.market.lineage)
     if cut != "before_claim":
-        assert dispatch.begin(x.db, x.binding, plan, evidence, stamp) == ()
+        assert dispatch.begin(x.db, x.binding, plan, evidence, stamp, checkpoint_source=x.source) == ()
         if cut == "after_confirmation":
             assert dispatch.step(x.db, x.binding, plan, x.peer.adapter,
                                  lambda: evidence, lambda: stamp) == "confirmed"

@@ -34,6 +34,23 @@ Check the final time again before committing. Fresh comparison alone
 does not grant spending authority or satisfy future opening preflight.
 The completed journal must be checkpointed again after a change.
 
+## Before a new compound opening
+
+An ordinary final confirmation and a recovered confirmation have the
+same durable representation. Require the same independent checkpoint
+read for both. While holding the existing writer and ledger locks, verify
+that the latest expected checkpoint matches the entire local journal,
+including the final confirmation, account and previous plan's market
+lineage. Use the same check as the quiet-session path. Require it before
+the first claim on a later date, including an idle claim. Leave initial
+formation, fixed-cap exercises and continuation of a same-day rotation
+unchanged. A missing, stale, mismatched or unreadable checkpoint refuses
+the new claim without changing the previous journal or sending anything.
+The owner may still publish a replacement through the existing independent
+cold-restore procedure. Restored copies stay fenced. An existing stop or
+an unresolved outcome still blocks progress. This is an offline contract
+and grants no authority to submit orders.
+
 ## Reading the independent account
 
 Use two non-overlapping simulated bulk account batches and two matching
