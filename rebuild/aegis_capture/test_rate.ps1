@@ -543,11 +543,15 @@ try {
         Remove-Item -LiteralPath $full -Recurse -Force
     }
 }
-function Test-RateFlow($Failure) {
+function Test-RateFlow($Failure,[switch]$WithDuplicate,[switch]$WithInventory) {
     $trace=@{prompts=0;checks=0;starts=0;removed=0;inspected=0}
     $scheduler=[pscustomobject]@{}
     $scheduler|Add-Member ScriptMethod GetFolder { return 'synthetic' }
     $plan=@{sid='test';pin='1'*64}
+    if ($WithDuplicate) {
+        foreach ($field in 'reviewProgram','completedManifest','noticeManifest','spinManifest') { $plan[$field]='synthetic' }
+        if ($WithInventory) { $plan.duplicateProgram='synthetic' }
+    }
     function Assert-CaptureUnused { }
     function Confirm-RothRateHost($Folder,$Check,[switch]$Completed) {
         $trace.checks++
@@ -559,6 +563,8 @@ function Test-RateFlow($Failure) {
         }
     }
     function Get-Credential($UserName,$Message) {
+        Expect-Rate ($Message.Contains('FLEX duplicate review') -eq ($WithDuplicate -and !$WithInventory))
+        Expect-Rate ($Message.Contains('FLEX identity inventory') -eq $WithInventory.IsPresent)
         $trace.prompts++
         $fake=[Security.SecureString]::new()
         $fake.AppendChar('X')
@@ -567,7 +573,10 @@ function Test-RateFlow($Failure) {
     function New-RothRatePackage { return @{HOLD=$true} }
     function Publish-RothCapturePackage { }
     function Get-RothCaptureProgram { return 'synthetic' }
-    function Read-RatePackage { }
+    function Read-RatePackage($Path,$Pin,[switch]$Replay,[switch]$Notices,[switch]$Spin,[switch]$Duplicate,[switch]$Inventory) {
+        foreach ($mode in $Replay,$Notices,$Spin,$Duplicate) { Expect-Rate ($mode.IsPresent -eq $WithDuplicate.IsPresent) }
+        Expect-Rate ($Inventory.IsPresent -eq $WithInventory.IsPresent)
+    }
     function Register-RothCaptureJob($Scheduler,$Folder,$Check,$Credential) {
         $Check.registered=$true
         $Check.retireTime=0
@@ -598,5 +607,9 @@ function Test-RateFlow($Failure) {
     Expect-Rate ($trace.prompts -eq 1 -and $trace.starts -eq [int]($Failure -cne 'recovered') -and
         $trace.removed -eq [int]($Failure -cnotin 'recovered','uncertain') -and $trace.inspected -eq [int](!$Failure))
 }
-foreach ($problem in '','recovered','uncertain','failed','retire','changed') { Test-RateFlow $problem }
+foreach ($problem in '','recovered','uncertain','failed','retire','changed') {
+    Test-RateFlow $problem
+    Test-RateFlow $problem -WithDuplicate
+    Test-RateFlow $problem -WithDuplicate -WithInventory
+}
 Write-Output 'Offline rate evidence, privacy, interruption and readback checks passed.'

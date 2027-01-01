@@ -226,17 +226,23 @@ def _evidence(status, selected, digest, entry, key, witnessed):
 
 
 def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, diagnostic=False,
-         describe=False, proof=None):
+         describe=False, proof=None, duplicate=False, inventory=False):
     stage = "C548.20"
     try:
+        if inventory:
+            require(diagnostic and describe and not duplicate)
         if describe:
             require(diagnostic and proof is None)
+        if duplicate:
+            from . import spin
+            require((diagnostic and describe) or
+                    (evidence and type(proof) is spin.Duplicate and expected == spin.HELD))
         if proof is not None:
             require(not diagnostic)
-            if evidence:
+            if evidence and not duplicate:
                 from . import spin
                 require(type(expected) is spin.Review and type(proof) is spin.Proof and proof is expected.proof)
-            else:
+            elif not evidence:
                 require(expected is None)
             _unapproved()
         if diagnostic:
@@ -308,7 +314,8 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
                 require(not lexists(detached) and first[0]["rule"] == "unowned-rate" and first[0]["symbol"] == "ESLT"
                         and first[1] == dict(rule="spin-identity", symbol="FLEX", ex_date="2027-01-04",
                                             prior=proof.prior, current=proof.current))
-                return _evidence(expected.status("MATCH").decode("ascii"), selected, digest, original[0], key, first)
+                status = "R564|DUPLICATE|63|60" if duplicate else expected.status("MATCH").decode("ascii")
+                return _evidence(status, selected, digest, original[0], key, first)
             return "MATCH"
         status = _SUCCESS[len(first) - 1]
         if evidence:
@@ -329,6 +336,18 @@ def _run(shared, pins, frame, root, digest, *, evidence=False, expected=None, di
                 require(envelope.frame_digest(frame) == digest and roth_guest._shared(shared, pins) == selected)
                 if describe:
                     from . import spin
+                    if inventory:
+                        return spin.inventory(failure, _comparison)
+                    if duplicate:
+                        try:
+                            return spin.duplicate(failure, _comparison)
+                        except spin.DuplicateRefused as refusal:
+                            require(type(refusal.stage) is int and 34 <= refusal.stage <= 39)
+                            return f"C564.{refusal.stage}".encode("ascii")
+                        except rate_rule.Refused:
+                            return b"C564.32"
+                        except (ValueError, KeyError, TypeError, ArithmeticError):
+                            return b"C564.31"
                     return spin.inspect(failure, _comparison)
                 return notices.report(failure, _comparison)
             except Exception:
@@ -403,3 +422,57 @@ def spin_witness(shared, pins, frame, root, digest, *, expected):
         return result
     except Exception:
         raise ValueError(stage) from None
+
+
+def duplicate_witness(shared, pins, frame, root, digest, *, expected):
+    """A fresh comparison tied to one authenticated refusal. Never accept a MATCH here."""
+    stage = b"C564.30"
+    try:
+        from . import spin
+
+        require(type(expected) is str and expected == spin.HELD)
+        args = (shared, pins, frame, root, digest)
+        guards = aegis_amendments.screen, getattr(log, "_ordinary_audit", None)
+        stage = b"C564.31"
+        proof = _run(*args, diagnostic=True, describe=True, duplicate=True)
+        require((aegis_amendments.screen, getattr(log, "_ordinary_audit", None)) == guards)
+        if type(proof) is bytes:
+            if proof == b"R564|OTHER" or re.fullmatch(rb"C564\.3[124-9]", proof):
+                return proof
+            require(re.fullmatch(rb"C553\.2[0-9]", proof))
+            return b"C564." + proof[-2:]
+        stage = b"C564.32"
+        require(type(proof) is spin.Duplicate)
+        result = _run(*args, proof=proof, evidence=True, expected=expected, duplicate=True)
+        stage = b"C564.33"
+        require((aegis_amendments.screen, getattr(log, "_ordinary_audit", None)) == guards)
+        _unapproved()
+        if type(result) is str:
+            require(re.fullmatch(r"C548\.2[0-9](?:\.[0-9]{2}\.[0-9]{2})?", result))
+            return b"C564.4" + result[6].encode("ascii")
+        require(type(result) is bytes and 0 < len(result) <= 1024 and result.isascii())
+        return result
+    except Exception:
+        return stage
+
+
+def identity_inventory(shared, pins, frame, root, digest, *, expected):
+    """One diagnostic build only. Never replay a candidate or emit witness bytes."""
+    stage = b"C565.30"
+    try:
+        from . import spin
+
+        require(type(expected) is str and expected == spin.HELD)
+        guards = aegis_amendments.screen, getattr(log, "_ordinary_audit", None)
+        stage = b"C565.31"
+        result = _run(shared, pins, frame, root, digest, diagnostic=True, describe=True, inventory=True)
+        require((aegis_amendments.screen, getattr(log, "_ordinary_audit", None)) == guards)
+        _unapproved()
+        require(type(result) is bytes)
+        if re.fullmatch(rb"C553\.2[0-9]", result):
+            return b"C565." + result[-2:]
+        match = re.fullmatch(rb"R565\|2([1-9])\|([01]{32})", result)
+        require(match and match[2][:9].index(b"1") + 1 == int(match[1]))
+        return result
+    except Exception:
+        return stage

@@ -7,7 +7,7 @@ import test from "node:test"
 import { wire } from "./synthetic.mjs"
 import { decode, hash } from "../aegis_roth/pipe.mjs"
 import { seal } from "./vault.mjs"
-import { verifySpinWitness, verifyWitness } from "./witness.mjs"
+import { verifyDuplicateWitness, verifyInventory, verifySpinWitness, verifyWitness } from "./witness.mjs"
 
 const selected = { close: "2026-12-30", lineage: "e".repeat(64), shared_sha256: "a".repeat(64) }
 const claim = "b".repeat(32)
@@ -136,6 +136,8 @@ test("corrupted writes cannot report success or seal a damaged payload, and cann
 const rate = conflict + "ESLT:cash_dividends:2026-12-21:changed:rate"
 const one = "R548.ONE.63.60", two = "R548.TWO.63.60"
 const spin = "R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000"
+const spinHeld = "R554|HELD|FYFO11DDDDM|FYWY11DDDDM|001100000000"
+const duplicate = "R564|DUPLICATE|63|60"
 const completion = "R554|MATCH|FYMY11DDDDM|FYAY11DDDDM|001000000000"
 const zero = "0".repeat(64)
 
@@ -143,7 +145,8 @@ function witness(t, result = two, data = wire(rate), prior = selected) {
   const root = fixture(t)
   seal(root, prior, data, claim, decode)
   const receipt = fs.readFileSync(join(root, "review.json"))
-  const custody = { wire: data, receipt, receiptSha256: hash(receipt), claim, selected: prior, result }
+  const custody = { wire: data, receipt, receiptSha256: hash(receipt), claim, selected: prior,
+    result: result === duplicate ? spinHeld : result }
   const frame = decode(data, "collect")
   const day = JSON.parse(frame.files.get("day.json"))
   const record = {
@@ -184,6 +187,55 @@ test("spin evidence requires the exact independently supplied MATCH and belongs 
     refuse(response, custody)
     refuse(response, { ...custody, result: result === spin ? completion : spin }, verifySpinWitness)
   }
+})
+
+test("duplicate witness separates the original refusal, new proof and bounded guest failures", t => {
+  const { custody, response, record } = witness(t, duplicate)
+  const proof = verifyDuplicateWitness(response, custody)
+  assert.deepEqual(proof, response)
+  assert.notEqual(proof, response)
+  refuse(response, custody, verifySpinWitness)
+  refuse(response, custody)
+  for (const result of [duplicate, spin, spinHeld + "\0", spinHeld.replace("FYFO", "FYFM"), null]) {
+    refuse(response, { ...custody, result }, verifyDuplicateWitness)
+  }
+  for (const status of ["R564|OTHER", "C564.20", "C564.35", "C564.49"]) {
+    const data = Buffer.from(status)
+    assert.equal(verifyDuplicateWitness(data, custody), status)
+    refuse(data, { ...custody, result: spin }, verifyDuplicateWitness)
+    refuse(data, { ...custody, receiptSha256: zero }, verifyDuplicateWitness)
+  }
+  for (const result of ["R564|OTHER\n", "C564.19", "C564.50", "C564.20\0", "C564.2a", duplicate, spinHeld, spin]) {
+    refuse(Buffer.from(result), custody, verifyDuplicateWitness)
+  }
+  for (const result of ["R564|OTHER", "C564.20", spinHeld, spin]) {
+    refuse(json({ ...record, result }), custody, verifyDuplicateWitness)
+  }
+})
+
+test("inventory requires the exact held capture and original reason in the first nine flags", t => {
+  const { custody, response } = witness(t, duplicate)
+  const reject = status => refuse(Buffer.from(status), custody, verifyInventory)
+  for (let i = 0; i < 9; i++) {
+    const flags = "0".repeat(i) + "1" + "0".repeat(31 - i)
+    const status = "R565|" + (21 + i) + "|" + flags
+    assert.equal(verifyInventory(Buffer.from(status), custody), status)
+    reject("R565|" + (21 + (i + 1) % 9) + "|" + flags)
+  }
+  const report = "R565|27|00000010010001000000000000000000"
+  for (const status of [report, "C565.20", "C565.31", "C565.49"]) {
+    const data = Buffer.from(status)
+    assert.equal(verifyInventory(data, custody), status)
+    refuse(data, { ...custody, result: spin }, verifyInventory)
+    refuse(data, { ...custody, receiptSha256: zero }, verifyInventory)
+    refuse(data, custody, verifyDuplicateWitness)
+  }
+  for (const status of ["C565.19", "C565.50", "C565.20\n", "C564.32", "R564|OTHER",
+    "R565|21|" + "0".repeat(32), "R565|21|" + "0".repeat(9) + "1".repeat(23),
+    report.replace("27", "20"), report.replace("27", "30"), report.replace("000", "010"),
+    report.slice(0, -1), report + "0", report.slice(0, -1) + "2", report + "\0", spinHeld]) reject(status)
+  refuse(response, custody, verifyInventory)
+  refuse(report, custody, verifyInventory)
 })
 
 test("even matching guest and prior reports cannot turn an invalid or incomplete spin into evidence", t => {
@@ -248,7 +300,8 @@ function rejectCustodyChanges(t, success, verifier) {
   ]) refuse(example.response, example.custody, verifier)
 }
 
-for (const [name, result, verifier] of [["rate", two, verifyWitness], ["spin", spin, verifySpinWitness]]) {
+for (const [name, result, verifier] of [["rate", two, verifyWitness], ["spin", spin, verifySpinWitness],
+  ["duplicate", duplicate, verifyDuplicateWitness]]) {
   test(name + " witness refuses alternate encodings, extra fields, authority, mismatched pins and stale results",
     t => rejectChanges(t, result, verifier))
   test(name + " witness verifies wire, receipt bytes, claim and selected generation independently",

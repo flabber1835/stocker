@@ -7,14 +7,15 @@ import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { command, decode, encode, hash } from "../aegis_roth/pipe.mjs"
-import { heldCommand, noticeCommand, spinCommand, spinWitnessCommand } from "./review.mjs"
+import { duplicateCommand, heldCommand, inventoryCommand, noticeCommand, spinCommand, spinWitnessCommand } from "./review.mjs"
 import { wire } from "./synthetic.mjs"
 import { seal } from "./vault.mjs"
-import { checkedNotices, checkedSpin, verifySpinWitness, verifyWitness } from "./witness.mjs"
+import { checkedNotices, checkedSpin, verifyDuplicateWitness, verifyInventory, verifySpinWitness, verifyWitness } from "./witness.mjs"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
 const one = "R548.ONE.63.60", two = "R548.TWO.63.60"
 const match = "R554|MATCH|FYWY11DDDDM|FYAY11DDDDM|001000000000"
+const prior = "R554|HELD|FYFO11DDDDM|FYWY11DDDDM|001100000000"
 
 test("held wire crosses the staged Python loader and returns exact verifiable evidence", t => {
   const cwd = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "held-wire-")))
@@ -48,12 +49,12 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
   }
 
   function exchange(result, actual = result, status = 0, fields = {}) {
-    const build = result === "spin-witness" ? spinWitnessCommand :
-      result === "spin" ? spinCommand : result === "notices" ? noticeCommand : heldCommand
+    const build = { inventory: inventoryCommand, duplicate: duplicateCommand, "spin-witness": spinWitnessCommand,
+      spin: spinCommand, notices: noticeCommand }[result] ?? heldCommand
     const args = build(command, hashes, result)
     assert.ok(args.includes("--net"))
     const source = args.at(-2)
-    assert.ok(!source.includes(match))
+    assert.ok(!source.includes(match) && !source.includes(prior))
     // Replace the WSL entry point with the synthetic guest fixture.
     const tail = "\ntry:\n    main()\nexcept (Exception, KeyboardInterrupt):\n    sys.exit(1)\n"
     assert.ok(source.endsWith(tail))
@@ -98,7 +99,23 @@ test("held wire crosses the staged Python loader and returns exact verifiable ev
     assert.equal(witness(fields, 4).length, 0)
   }
   assert.equal(exchange("spin", "spin", 4, { expected: match }).length, 0)
+  // The same redacted prior code can describe two different original rows.
+  const held = { ...custody, result: prior }
+  const duplicate = exchange("duplicate", "duplicate", 0, { expected: prior })
+  assert.equal(JSON.parse(duplicate).result, "R564|DUPLICATE|63|60")
+  assert.deepEqual(verifyDuplicateWitness(duplicate, held), duplicate)
+  assert.throws(() => verifySpinWitness(duplicate, held))
+  const unrelated = exchange("duplicate", "duplicate_other", 0, { expected: prior })
+  assert.equal(verifyDuplicateWitness(unrelated, held), "R564|OTHER")
+  assert.equal(exchange("duplicate", "duplicate", 4).length, 0)
+  const inventory = exchange("inventory", "inventory", 0, { expected: prior })
+  assert.equal(verifyInventory(inventory, held), "R565|27|00000010010001000000000000000000")
+  assert.throws(() => verifyDuplicateWitness(inventory, held))
+  assert.throws(() => verifyInventory(duplicate, held))
+  assert.equal(exchange("inventory", "inventory", 4).length, 0)
   code.set("spin.py", Buffer.concat([spin, Buffer.from("\n")]))
+  assert.equal(exchange("inventory", "inventory", 3, { expected: prior }).length, 0)
+  assert.equal(exchange("duplicate", "duplicate", 3, { expected: prior }).length, 0)
   assert.equal(exchange("spin", "spin", 3).length, 0)
   assert.equal(witness({ expected: match }, 3).length, 0)
 })
