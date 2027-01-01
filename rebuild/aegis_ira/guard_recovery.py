@@ -122,6 +122,7 @@ def _restore_locked(db, account, image, data, digest, *, compound=False):
         if isinstance(event, Stage):
             _require(event.plan.account == account)
             _require(not compound or event.recovery is None)
+            _require(compound or event.plan.defensive_bill is None)
             if event.quiet is not None:
                 _require(compound is True)
                 group = journal._quiet(db, event)

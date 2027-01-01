@@ -55,6 +55,9 @@ def bound(db, binding: execution.Binding, model: dict, inventory: Inventory) -> 
     if binding.compound:
         from . import capital
 
+        policy = capital.bill_policy(binding, previous, plan)
+        if policy:
+            plan = plan.model_copy(update={"defensive_bill": policy})
         capital.verify(binding, plan)
     return plan
 

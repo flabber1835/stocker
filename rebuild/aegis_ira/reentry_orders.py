@@ -82,8 +82,9 @@ def verify(ledger: ex._Ledger, plan: guard.Plan, filled: dict, snapshot: invento
     try:
         _require(type(snapshot) is inventory.Snapshot and snapshot.account == plan.account)
         digest = guard.fingerprint(plan)
-        commands = tuple(c for side in ("sell", "buy") for c in journal._intents(plan, digest, side))
-        _require(type(filled) is dict and filled.keys() == set(commands))
+        _require(type(filled) is dict)
+        commands = journal._commands(plan, digest, filled)
+        _require(filled.keys() == set(commands))
         containers = set()
         history = _history(first, len(commands), containers)
         _require(history == _history(second, len(commands), containers))

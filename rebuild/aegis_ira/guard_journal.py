@@ -190,29 +190,58 @@ def _create(db):
     """)
 
 
-def _intents(plan, digest, side):
+def _intents(plan, digest, side, *, sales=()):
     headroom = Decimal(HEADROOM_CENTS).scaleb(-2)
+    budgets = None
+    if side == "buy" and plan.defensive_bill:
+        _require(len(sales) == len({s.asset for s in sales}) == len({s.broker for s in sales})
+                 and all(s.broker.int and s.gross > s.fee for s in sales)
+                 and {s.asset: s.quantity for s in sales} == {l.asset: l.sell for l in plan.lines if l.sell})
+        with localcontext() as ctx:
+            ctx.prec = 64
+            net = sum((s.gross - s.fee for s in sales), guard.ZERO)
+            budgets = guard.purchase_budgets(plan, net)
+            _require(budgets[guard.BILL] >= 2)
     for line in plan.lines:
         if (side == "sell" and line.sell) or (side == "buy" and line.buy):
             key = f"roth-simulation/1/{digest}/{side}/{line.asset}"
+            size = line.sell if side == "sell" else line.buy - headroom
+            if budgets is not None:
+                size = budgets[line.symbol] - headroom
+                key += f"/{plan.defensive_bill}/{net:.2f}/{size:.2f}"
             yield Intent(sha256(key.encode("ascii")).hexdigest(), plan.account, plan.opening,
-                         line.asset, line.symbol, side, line.sell if side == "sell" else line.buy - headroom)
+                         line.asset, line.symbol, side, size)
+
+
+def _commands(plan, digest, receipts, *, selling=False):
+    """Reconstruct a committed group without trusting the purchase rows."""
+    exits = tuple(_intents(plan, digest, "sell"))
+    if selling:
+        return exits
+    sales = []
+    if plan.defensive_bill:
+        for command in exits:
+            row = receipts.get(command)
+            _require(row and row[0] == "filled")
+            sales.append(guard.Sale(asset=command.asset, broker=row[1], quantity=row[2],
+                                    gross=row[3], fee=row[4], filled=row[5]))
+    return exits + tuple(_intents(plan, digest, "buy", sales=sales))
 
 
 def _read(db, account, row):
     day, digest, stage, raw = row
     plan = Plan.model_validate_json(raw)
     _require(plan.account == account and plan.opening == day and digest == fingerprint(plan))
-    sales = tuple(_intents(plan, digest, "sell"))
-    buys = tuple(_intents(plan, digest, "buy"))
+    sales = any(line.sell for line in plan.lines)
+    buys = any(line.buy for line in plan.lines)
     _require(stage in (("rotation", "buy") if sales and buys else
                        ("sell",) if sales else ("buy",) if buys else ("idle",)))
-    expected = sales if stage == "rotation" else sales + buys
     rows = db.execute("""
         SELECT request, asset, symbol, side, size, outcome, broker, quantity, gross, fee, filled
         FROM roth_sim.intents WHERE account=%s AND opening=%s
     """, (account, day)).fetchall()
     receipts = {Intent(r[0], account, day, *r[1:5]): r[5:] for r in rows}
+    expected = _commands(plan, digest, receipts, selling=stage == "rotation")
     _require(receipts.keys() == set(expected))
     return plan, expected, receipts
 
@@ -320,9 +349,11 @@ def _advance(db, plan, digest, evidence, side, recovery, now):
             """, (now, plan.account, day))
             return
         _require(day <= plan.close)
+        if plan.defensive_bill:
+            _require(day == plan.close and prior.exposure > plan.exposure)
         _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued)
     else:
-        _require(recovery is None)
+        _require(recovery is None and plan.defensive_bill is None)
     # A favorable posted snapshot by itself cannot skip a missing sale claim.
     _require(not evidence.sales and ((side == "sell") == has_sales))
     stage = "rotation" if has_sales and any(line.buy for line in plan.lines) else side
@@ -364,7 +395,10 @@ def _quiet_prior(plan, proof, prior):
         old = assets[line.asset, line.symbol]
         retained = old.start - old.sell
         _require(line.start > retained if old.buy else line.start == retained)
-    before_sales = prior.cash - sum(i.size for i in _intents(prior, proof.prior, "buy"))
+    # A defensive BIL ceiling is only an upper bound on the debit. Continuity
+    # separately proves the exact cash and inventory from completed receipts.
+    headroom = Decimal(HEADROOM_CENTS).scaleb(-2)
+    before_sales = prior.cash - sum(line.buy - headroom for line in prior.lines if line.buy)
     _require(plan.cash > before_sales if any(line.sell for line in prior.lines) else plan.cash == before_sales)
 
 
@@ -413,6 +447,7 @@ def _quiet(db, event):
 
 def claim(db, plan: Plan, evidence: Evidence, now: datetime, *, recovery: Recovery | None = None) -> tuple[Intent, ...]:
     """Commit the complete stage as UNKNOWN before returning its synthetic identities."""
+    _require(plan.defensive_bill is None)
     with _write(db, plan.account):
         return _claim(db, plan, evidence, now, recovery)
 
@@ -426,7 +461,7 @@ def _claim(db, plan, evidence, now, recovery):
         side = decision.stage
         _require(side in ("sell", "buy", "idle"))
         digest = fingerprint(plan)
-        group = tuple(_intents(plan, digest, side))
+        group = tuple(_intents(plan, digest, side, sales=evidence.sales))
         _require(bool(group) == (side != "idle"))
         try:
             _advance(db, plan, digest, evidence, side, recovery, now)

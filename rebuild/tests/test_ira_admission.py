@@ -1,12 +1,15 @@
 """A later compound claim needs a fresh read inside one verified writer operation."""
 from decimal import Decimal
+from hashlib import sha256
 from unittest.mock import Mock
+from uuid import UUID
 
+import psycopg
 import pytest
 
 from aegis_ira import dispatch, execution as ex, execution_recovery, guard, vault
 from test_ira_acquisition import US
-from test_ira_capital import following
+from test_ira_capital import following, formation
 from test_ira_checkpoint import MARKET
 from test_ira_inventory import MS
 from test_ira_reentry import exercise, forbidden, observations, pin, run, state
@@ -71,6 +74,99 @@ def test_full_capture_before_read_and_exact_two_second_admission(opening, monkey
 def _observed(evidence, when):
     holdings = tuple(item.model_copy(update=dict(observed=when)) for item in evidence.inventory)
     return evidence.model_copy(update=dict(observed=when, inventory=holdings))
+
+
+def _transfer(evidence):
+    # A positive transfer can itself make the other funding data unusable.
+    return evidence.model_copy(update=dict(pending_transfer=True, commitments=None, settled=None,
+                                           cash=evidence.cash + 1, reconciled=False))
+
+
+def test_transfer_before_formation_survives_clean_restart_and_cold_restore(disposable_databases):
+    binding, plan, clean = formation()
+    now, pending = clean.observed, _transfer(clean)
+    original = disposable_databases()
+    with psycopg.connect(original, autocommit=True) as db:
+        ex.initialize(db, binding)
+        before = ex.capture(db, binding)
+        for bad in (dict(account=UUID(int=99)), dict(plan_hash="b" * 64), dict(approved_cap=plan.capital + 1),
+                    dict(restored_lineage="b" * 64), dict(pending_transfer=1), dict(trading=True),
+                    dict(market_open=False), dict(observed=now + US),
+                    dict(observed=now - guard.EVIDENCE_AGE - US)):
+            with pytest.raises(ValueError):
+                dispatch.begin(db, binding, plan, pending.model_copy(update=bad), now)
+            assert ex.capture(db, binding) == before
+        assert dispatch.begin(db, binding, plan, pending, now) is None
+        assert state(db) == ("transfer_review", False, 0)
+        assert db.execute("SELECT count(*) FROM roth_execution.openings").fetchone() == (0,)
+        sealed = ex.capture(db, binding)
+    with psycopg.connect(original, autocommit=True) as restarted:
+        with pytest.raises(ValueError):
+            dispatch.begin(restarted, binding, plan, clean, now)
+        assert ex.capture(restarted, binding) == sealed
+    with psycopg.connect(disposable_databases(), autocommit=True) as cold:
+        ex.initialize(cold, binding)
+        ex.restore(cold, binding, sealed, sha256(sealed).hexdigest())
+        assert ex.halted(cold, binding) == "transfer_review"
+        assert ex.capture(cold, binding) == sealed
+
+
+def test_transfer_on_repeat_formation_preserves_pending_commands(exercise):
+    x = exercise(0)
+    commands = ex.lookup(x.db, x.binding, x.plan)
+    assert len(commands) == 2
+    assert dispatch.begin(x.db, x.binding, x.plan, _transfer(x.evidence), x.evidence.observed) is None
+    pin(x, MARKET)
+    for db in (x.db, x.cold):
+        assert ex.halted(db, x.binding) == "transfer_review"
+        assert ex.lookup(db, x.binding, x.plan) == commands
+        assert all(ex.status(db, x.binding, c) == "ready" for c in commands)
+    assert x.peer.calls == []
+
+
+def test_transfer_before_idle_claim_stops_without_advancing_checkpoint_history(opening):
+    x = opening
+    times = _times(x.start)
+    assert guard.evaluate(x.next, x.current, times[2]).stage == "idle"
+    pending = _transfer(x.current)
+    for bad in (_observed(pending, x.start - US), pending.model_copy(update=dict(account=UUID(int=99))),
+                pending.model_copy(update=dict(plan_hash="b" * 64)), pending.model_copy(update=dict(pending_transfer=1))):
+        with pytest.raises(ValueError):
+            _begin(x, lambda: bad, iter(times).__next__)
+        assert ex.capture(x.db, x.binding) == x.before
+    # Even without missing funding fields, a positive flag alone must be durable.
+    positive = x.current.model_copy(update=dict(pending_transfer=True))
+    assert _begin(x, lambda: positive, iter(times).__next__) is None
+    assert state(x.other()) == ("transfer_review", False, 1)
+    with pytest.raises(ValueError):
+        _begin(x, lambda: x.current, iter(times).__next__)
+    pin(x, MARKET)
+    for db in (x.db, x.cold):
+        assert ex.halted(db, x.binding) == "transfer_review"
+        assert ex.previous(db, x.binding) == x.plan
+        assert db.execute("SELECT count(*) FROM roth_execution.openings").fetchone() == (1,)
+
+
+def test_transfer_preempts_rotation_permission_and_funding_review(opening):
+    x = opening
+    stock, bill = x.next.lines
+    lines = (stock.model_copy(update=dict(sell=stock.start)), bill.model_copy(update=dict(buy=Decimal("5500"))))
+    plan = x.next.model_copy(update=dict(lines=lines, exposure=Decimal(0)))
+    evidence = x.current.model_copy(update=dict(plan_hash=guard.fingerprint(plan)))
+    assert guard.evaluate(plan, evidence, evidence.observed).stage == "sell"
+    assert dispatch.begin_next(x.db, x.binding, plan, lambda: _transfer(evidence), iter(_times(x.start)).__next__,
+                               checkpoint_source=x.source, eligible=forbidden) is None
+    assert state(x.other()) == ("transfer_review", False, 1)
+    assert ex.previous(x.db, x.binding) == x.plan
+
+
+def test_old_formation_cannot_stop_a_later_opening(opening):
+    x = opening
+    assert _begin(x, lambda: x.current, iter(_times(x.start)).__next__) == ()
+    before = ex.capture(x.db, x.binding)
+    with pytest.raises(ValueError):
+        dispatch.begin(x.db, x.binding, x.plan, _transfer(x.evidence), x.evidence.observed)
+    assert ex.capture(x.db, x.binding) == before
 
 
 def test_account_and_holding_bounds_clock_reversal_and_final_cutoff(opening):
@@ -182,7 +278,8 @@ def test_final_readback_time_cannot_extend_the_two_second_budget(opening, monkey
     assert ex.capture(x.db, x.binding) == x.before
 
 
-def test_manual_halt_wins_while_single_writer_reads(opening):
+@pytest.mark.parametrize("pending", [False, True])
+def test_manual_halt_wins_while_single_writer_reads(opening, pending):
     x = opening
     other = x.other()
     other.execute("SET lock_timeout = '1s'")
@@ -195,7 +292,7 @@ def test_manual_halt_wins_while_single_writer_reads(opening):
         with ex._writer(other, x.binding) as competing:
             assert not competing
         ex.halt(other, x.binding)
-        return x.current
+        return _transfer(x.current) if pending else x.current
 
     with pytest.raises(ValueError):
         _begin(x, interrupt, iter(_times(x.start)).__next__)

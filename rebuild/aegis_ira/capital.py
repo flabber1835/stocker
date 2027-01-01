@@ -3,7 +3,7 @@
 from decimal import Decimal, ROUND_CEILING, localcontext
 from typing import TYPE_CHECKING
 
-from .guard import Plan, ZERO, fixed
+from .guard import DefensiveBill, Plan, ZERO, defensive_shape, fixed
 from .guard_journal import _require as require
 
 if TYPE_CHECKING:
@@ -20,6 +20,13 @@ def ceiling(marked: Decimal, cash: Decimal, commitments: Decimal) -> Decimal:
         return fixed(value.quantize(Decimal("0.01"), rounding=ROUND_CEILING), 2)
 
 
+def bill_policy(binding: "Binding", previous: Plan | None, plan: Plan) -> DefensiveBill:
+    if (binding.defensive_bill and previous and previous.exposure > plan.exposure
+            and defensive_shape(plan)):
+        return binding.defensive_bill
+    return None
+
+
 def verify(binding: "Binding", plan: Plan) -> None:
     """Recheck the immutable basis. The journal separately proves the cash movements."""
     plan = Plan.model_validate(plan)
@@ -28,6 +35,9 @@ def verify(binding: "Binding", plan: Plan) -> None:
             and binding.capital > 0 and plan.commitments is not None
             and plan.commitments <= min(plan.power, plan.settled) and plan.settled <= plan.cash
             and abs(plan.cash - plan.power) <= 1)
+    if plan.defensive_bill is not None:
+        require(plan.opening > binding.first and plan.defensive_bill == binding.defensive_bill
+                and defensive_shape(plan))
     if plan.opening == binding.first:
         require(plan.capital == binding.capital == plan.cash == plan.settled == plan.power
                 and plan.commitments == 0

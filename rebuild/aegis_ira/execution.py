@@ -17,7 +17,7 @@ from stocker_batch.postgres import canonical_json
 
 from . import broker, guard_journal as journal
 from . import guard_recovery as replay
-from .guard import Digest, Evidence, Money, Plan, Record, evaluate, fingerprint, fixed
+from .guard import DefensiveBill, Digest, Evidence, Money, Plan, Record, evaluate, fingerprint, fixed
 from .guard_journal import Intent, _require
 
 
@@ -28,6 +28,7 @@ class Binding(Record):
     capital: Money
     reuse_posted: bool = False
     compound: bool = Field(default=False, exclude_if=lambda value: not value)
+    defensive_bill: DefensiveBill = None
 
 
 class _Delivery(Record):
@@ -96,6 +97,7 @@ def _gate(db, binding, *, probe=False, access="exclusive"):
 def _transaction(db, binding, *, fresh=False, fixture=False, sending=False, readonly=False, probe=False,
                  access="exclusive"):
     binding = Binding.model_validate(binding)
+    _require(binding.defensive_bill is None or binding.compound and binding.reuse_posted)
     _require(binding.account.int and int(binding.mandate, 16) and binding.capital > 0)
     test = re.fullmatch("stocker_offline_test_[a-f0-9]{32}", db.info.dbname)
     _require((test or not fixture and db.info.dbname == "aegis_roth_" + binding.account.hex)
@@ -229,7 +231,7 @@ def _bound(binding, plan):
         return
     _require((plan.account, plan.capital, plan.reuse_posted) ==
              (binding.account, binding.capital, binding.reuse_posted) and plan.opening >= binding.first
-             and plan.commitments is None)
+             and plan.commitments is None and plan.defensive_bill is None and binding.defensive_bill is None)
 
 
 def _opening(db, binding, plan):
@@ -286,11 +288,12 @@ def _previous(ledger, binding):
 
 def _predecessor(ledger, binding, plan, source):
     """Validate the full confirmed checkpoint before acquiring fresh observations."""
-    from . import reentry
+    from . import capital, reentry
     _require(binding.compound and type(source) is reentry.Source)
     _bound(binding, plan)
     previous = _previous(ledger, binding)
     _require(previous and previous.opening == plan.close)
+    _require(plan.defensive_bill == capital.bill_policy(binding, previous, plan))
     stage, _, receipts, _ = _opening(ledger, binding, previous)
     _require(stage != "rotation" and all(row[0] == "filled" for row in receipts.values()))
     return reentry._pinned(ledger, binding, previous, source, False)

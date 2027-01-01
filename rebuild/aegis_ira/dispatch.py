@@ -59,15 +59,43 @@ def _sale_hold(binding, plan, evidence, now, eligible, *, sale_cutoff=None):
     return "rotation_capacity" if now >= limit else None
 
 
+def _check_transfer(binding, plan, evidence, now):
+    """Bind a positive observation without requiring complete or unchanged funding."""
+    ex._bound(binding, plan)
+    _require(evidence.account == plan.account and evidence.plan_hash == guard.fingerprint(plan)
+             and evidence.approved_cap == plan.capital and evidence.held and not evidence.trading
+             and evidence.independent_close and int(plan.lineage, 16)
+             and evidence.restored_lineage == evidence.lineage == plan.lineage)
+    try:
+        begin = guard._window(plan, evidence, now)
+        ex._after_observation(begin, evidence, now)
+    except guard._Hold:
+        raise ValueError("Invalid transfer observation") from None
+
+
 def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, now: datetime,
           *, recovery: journal.Recovery | None = None, eligible: Permission | None = None):
     """Claim formation, a same-day replacement or a fixed-cap exercise. Never send here."""
     with ex._writer(db, binding) as owned, ex._locked(db, binding, fixture=True, sending=True) as ledger:
         _require(owned)
+        if binding.compound:
+            plan = guard.Plan.model_validate(plan)
+            evidence = guard.Evidence.model_validate(evidence)
+            _require(recovery is None)
         row = ledger.execute("SELECT stage FROM roth_execution.openings WHERE account=%s AND opening=%s",
                              (binding.account, plan.opening)).fetchone()
+        _require(row or not binding.compound or plan.opening == binding.first)
+        if binding.compound and evidence.pending_transfer:
+            _check_transfer(binding, plan, evidence, now)
+            _require(not ledger.execute("SELECT 1 FROM roth_execution.openings WHERE opening>%s LIMIT 1",
+                                        (plan.opening,)).fetchone())
+            if row:
+                _, _, _, issued = ex._opening(ledger, binding, plan)
+                ex._after_observation(issued, evidence, now)
+                ex._after_delivery(ledger, plan.opening, evidence, now)
+            ex._stop(ledger, "transfer_review")
+            return None
         if row is None:
-            _require(not binding.compound or plan.opening == binding.first)
             reason = _sale_hold(binding, plan, evidence, now, eligible)
             if reason:
                 ex._stop(ledger, reason)
@@ -82,6 +110,15 @@ def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, n
                 ex._stop(ledger, "proceeds_review")
                 return None
         return ex._claim(ledger, binding, plan, evidence, now, recovery)
+
+
+def _admission_time(started, earliest, end, cutoff):
+    # The caller's clock cannot account for work after its own final sample.
+    elapsed = monotonic_ns() - started
+    _require(elapsed >= 0)
+    final = max(end, earliest + timedelta(microseconds=(elapsed + 999) // 1000))
+    _require(final <= earliest + guard.EVIDENCE_AGE and final < cutoff)
+    return final
 
 
 def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], guard.Evidence],
@@ -107,7 +144,8 @@ def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], gua
         _require(received is not None and earliest <= received <= earliest + guard.EVIDENCE_AGE)
         _require(guard._utc(evidence.observed) and all(guard._utc(p.observed) for p in evidence.inventory))
         ex._after_observation(earliest, evidence, received)
-        permission = _permission(eligible) if sale_cutoff is not None and plan.reuse_posted else None
+        permission = (_permission(eligible) if sale_cutoff is not None and plan.reuse_posted
+                      and not evidence.pending_transfer else None)
 
         # Leave a manual stop available while the reader runs. Serialize the commit with it.
         _require(ex._gate(db, binding) is None)
@@ -115,6 +153,12 @@ def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], gua
         issued = _time(clock)
         _require(issued is not None and received <= issued <= earliest + guard.EVIDENCE_AGE and issued < cutoff)
         ex._after_delivery(ledger, plan.close, evidence, issued)
+        if evidence.pending_transfer:
+            _check_transfer(binding, plan, evidence, issued)
+            reentry._unchanged(checkpoint_source, anchor, archive, images)
+            _admission_time(started, earliest, issued, cutoff)
+            ex._stop(ledger, "transfer_review")
+            return None
         reason = _sale_hold(binding, plan, evidence, issued, permission, sale_cutoff=sale_cutoff)
         if reason:
             ex._stop(ledger, reason)
@@ -125,11 +169,7 @@ def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], gua
         end = _time(clock)
         _require(end is not None and issued <= end)
         reentry._unchanged(checkpoint_source, anchor, archive, ((ledger, provisional),))
-        # The caller's clock cannot account for work after its own final sample.
-        elapsed = monotonic_ns() - started
-        _require(elapsed >= 0)
-        final = max(end, earliest + timedelta(microseconds=(elapsed + 999) // 1000))
-        _require(final <= earliest + guard.EVIDENCE_AGE and final < cutoff)
+        final = _admission_time(started, earliest, end, cutoff)
         if sale_cutoff is not None:
             _require(final < sale_cutoff)
             if plan.reuse_posted:
@@ -153,7 +193,7 @@ def _current(ledger, binding, plan):
     _require(side in ("buy", "sell", "idle"))
     group = tuple(c for c in commands if c.request in event.requests)
     _require(tuple(c.request for c in group) == event.requests
-             and group == tuple(journal._intents(plan, guard.fingerprint(plan), side)))
+             and group == tuple(journal._intents(plan, guard.fingerprint(plan), side, sales=event.evidence.sales)))
     prefix = {}
     ready = []
     earliest = issued
@@ -217,7 +257,7 @@ def _check(event, filled, remaining, reading, now):
         # A posting can already be included in cash. It only expands the eligible portion.
         usable = plan.settled + (net if plan.reuse_posted else guard.ZERO) - spent
         capacity = min(cash, e.power, usable) - e.commitments
-        budgets = {line.symbol: line.buy for line in plan.lines if line.buy}
+        budgets = guard.purchase_budgets(plan, net)
         rest = {c.symbol: budgets[c.symbol] for c in remaining}
         slots = {key: i for i, key in enumerate(k for k in rest if k != guard.BILL)}
         guard.funded_group(rest, slots, cash=cash, power=e.power, capacity=capacity)

@@ -146,6 +146,8 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_capital::test_preserve",
     "tests.test_ira_income::test_preserve",
     "tests.test_ira_uncertain::test_preserve",
+    "tests.test_ira_defensive::test_preserve",
+    "tests.test_ira_uncertain_bill::test_preserve",
     "tests.test_ira_recheck::test_preserve",
     "tests.test_ira_admission::test_preserve",
     "tests.test_ira_capacity::test_preserve",
@@ -166,6 +168,11 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_idle_restart::test_idle_recovery_and_next_session_without_new_orders[after_claim]",
     "tests.test_ira_idle_restart::test_idle_recovery_and_next_session_without_new_orders[after_confirmation]",
     "tests.test_ira_roundtrip::test_twenty_stocks_to_bill_and_back_on_posted_funds",
+    "tests.test_ira_defensive::test_reduced_bill_split_fill_matches_paired_history_on_cold_restore",
+    "tests.test_ira_uncertain_bill::test_lost_defensive_bill_requires_the_effective_amount_and_every_sale",
+    "tests.test_ira_admission::test_transfer_before_formation_survives_clean_restart_and_cold_restore",
+    "tests.test_ira_admission::test_transfer_before_idle_claim_stops_without_advancing_checkpoint_history",
+    "tests.test_ira_defensive::test_posted_bill_requires_the_original_decision_limits",
     "tests.test_ira_roundtrip::test_last_sale_must_reach_both_balances_before_bill_purchase[cash]",
     "tests.test_ira_roundtrip::test_last_sale_must_reach_both_balances_before_bill_purchase[power]",
     "tests.test_ira_roundtrip::test_bill_sale_without_fee_evidence_stays_unknown",
@@ -190,7 +197,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 117
+    assert len(offline_ci.REQUIRED) == 122
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
