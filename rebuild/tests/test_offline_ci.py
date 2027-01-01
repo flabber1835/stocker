@@ -42,6 +42,8 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_aegis_roth_runtime::test_independent_candidate_inventory",
     "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[rule]",
     "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[spin]",
+    "tests.test_roth_spin::test_inventory_reports_independent_simultaneous_findings",
+    "tests.test_roth_spin::test_identity_inventory_reproduces_only_the_typed_refusal",
     "tests.test_roth_spin_reader::test_native_pair_requires_the_original_conflict_and_exact_inputs",
     "tests.test_roth_spin_reader::test_second_announcement_conflict_survives_the_flex_substitution",
     "tests.test_roth_spin_reader::test_post_book_check_precedes_controller_and_writes[entry]",
@@ -172,7 +174,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    assert len(offline_ci.REQUIRED) == 103
+    assert len(offline_ci.REQUIRED) == 105
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED

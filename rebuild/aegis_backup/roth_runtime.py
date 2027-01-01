@@ -20,6 +20,7 @@ JOURNAL = "rebuild/stocker_batch/aegis_journal.py"
 POLICY = "rebuild/stocker_batch/aegis_reviewed.py"
 RULE = "rebuild/aegis_capture/rate_rule.py"
 SPIN = "rebuild/aegis_capture/spin.py"
+SPIN_SOURCE = "rebuild/aegis_backup/pinned/558/spin.py.source"
 PINS = {
     JOURNAL: "6034709390862273f82c821fa96084f8e3c343e27a63ea13a9ae1f2c681cdd43",
     POLICY: "42d069ace2b874a7c0d0680bff67449735c67ccc9aa46249a66e6526ccb9f3cb",
@@ -33,7 +34,8 @@ LIMIT = 128 << 20
 
 def _sources():
     root = Path(__file__).resolve().parents[2]
-    return {name: image._read(root / name, 1 << 20, pin) for name, pin in PINS.items()}
+    return {name: image._read(root / (SPIN_SOURCE if name == SPIN else name), 1 << 20, pin)
+            for name, pin in PINS.items()}
 
 
 def _compose(base, output, code):

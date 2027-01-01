@@ -11,6 +11,8 @@ REQUIRED = frozenset({
     "tests.test_aegis_roth_runtime::test_independent_candidate_inventory",
     "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[rule]",
     "tests.test_aegis_roth_runtime::test_untrusted_kit_cannot_qualify[spin]",
+    "tests.test_roth_spin::test_inventory_reports_independent_simultaneous_findings",
+    "tests.test_roth_spin::test_identity_inventory_reproduces_only_the_typed_refusal",
     "tests.test_roth_spin_reader::test_native_pair_requires_the_original_conflict_and_exact_inputs",
     "tests.test_roth_spin_reader::test_second_announcement_conflict_survives_the_flex_substitution",
     "tests.test_roth_spin_reader::test_post_book_check_precedes_controller_and_writes[entry]",

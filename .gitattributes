@@ -21,3 +21,4 @@ scripts/windows/*.ps1 text eol=lf
 # verify it against the bundle's SHA256SUMS.txt.
 docs/sentinel-reference-implementation/sentinel_1p1_daily.csv -text
 scripts/go-archive-format-v1.json text eol=lf
+rebuild/aegis_backup/pinned/558/spin.py.source text eol=lf

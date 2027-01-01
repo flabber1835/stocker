@@ -70,6 +70,14 @@ This digest was derived separately by preserving unchanged members of
 the authenticated 5.50 tar and replacing the reviewed members and note.
 The builder itself starts with the authenticated 5.2 base.
 
+The 5.64 and later diagnostics extend the current spin module. For 5.58
+assembly, retain the original LF blob of `rebuild/aegis_capture/spin.py`
+as data at `rebuild/aegis_backup/pinned/558/spin.py.source`. Read this
+copy only for the spin member. Require its original source digest and fail
+if it is missing or changed. Never fall back to the diagnostic module.
+The archive member path, other three sources, source revision and final
+archive digest stay unchanged.
+
 ```text
 python -IB rebuild/aegis_backup/roth_runtime.py /absolute/base/kit.tar.gz /absolute/private/roth558.tar.gz
 ```

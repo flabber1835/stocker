@@ -16,6 +16,7 @@ from aegis_backup import roth_runtime as kit
 
 
 ROOT = Path(__file__).resolve().parents[2]
+SPIN_558 = ROOT / "rebuild/aegis_backup/pinned/558/spin.py.source"
 
 
 def _tar(items, *, old=False):
@@ -55,7 +56,7 @@ def candidate(tmp_path, monkeypatch):
             f"Base SHA256 {kit.image.KIT}\nJournal, reviewed policy, rate and spin rules from {kit.SOURCE}\n")
     expected = _tar(rows + [
         (kit.POLICY, 0o644, (ROOT / kit.POLICY).read_bytes()), ("rebuild/aegis_capture", 0o755, None),
-        (kit.RULE, 0o644, (ROOT / kit.RULE).read_bytes()), (kit.SPIN, 0o644, (ROOT / kit.SPIN).read_bytes()),
+        (kit.RULE, 0o644, (ROOT / kit.RULE).read_bytes()), (kit.SPIN, 0o644, SPIN_558.read_bytes()),
         ("ROTH-RECOVERY.txt", 0o644, note.encode("ascii"))])
     monkeypatch.setattr(kit, "TAR_SHA256", sha256(expected).hexdigest())
     return base, tmp_path / "candidate.tar.gz", expected
@@ -78,6 +79,18 @@ def test_independent_candidate_inventory(candidate, tmp_path):
         with pytest.raises(ValueError):
             kit.build(base, existing)
     assert base.read_bytes() == before and target.read_bytes() == raw
+
+
+def test_frozen_spin_is_required_and_authenticated(candidate, tmp_path, monkeypatch):
+    base, target, _ = candidate
+    source = tmp_path / "spin.py.source"
+    monkeypatch.setattr(kit, "SPIN_SOURCE", str(source))
+    with pytest.raises(FileNotFoundError):
+        kit.build(base, target)
+    source.write_bytes(SPIN_558.read_bytes() + b"\n")
+    with pytest.raises(ValueError):
+        kit._sources()
+    assert not target.exists()
 
 
 @pytest.mark.parametrize("fault", ["base", "journal", "policy", "rule", "spin", "release", "storage"])
