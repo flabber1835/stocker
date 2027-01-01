@@ -120,6 +120,136 @@ def test_manual_hold_tracks_late_fill_and_blocks_sibling(db):
     assert peer.calls == ["GET", "POST", "GET"]
 
 
+@pytest.mark.parametrize("unknown", [False, True], ids=["pending", "unknown"])
+def test_manual_stop_commits_during_stalled_lookup(db, disposable_database, disposable_databases, unknown):
+    def crash(_):
+        raise KeyboardInterrupt
+
+    peer = Fixture(status="accepted", failure=crash if unknown else None)
+    if unknown:
+        # Leave only the committed possible-delivery marker, with no prior stop.
+        with pytest.raises(KeyboardInterrupt):
+            step(db, peer)
+    else:
+        assert step(db, peer) == "pending"
+    assert ex.halted(db, BINDING) is None
+    later = NOW + timedelta(minutes=27)
+    peer.first.update(status="filled", filled_qty="54.99", filled_avg_price="100", filled_at=later.isoformat())
+    competing = Fixture()
+    reason = "lost_receipt" if unknown else "manual"
+
+    with psycopg.connect(disposable_database, autocommit=True) as other:
+        other.execute("SET lock_timeout = '200ms'")
+
+        def stalled(method, path, body):
+            assert method == "GET"
+            assert step(other, competing) == "busy"
+            # The missing-receipt stop must already be visible outside the writer.
+            assert other.execute("SELECT halt FROM roth_execution.gate").fetchone() == (
+                "lost_receipt" if unknown else None,)
+            try:
+                ex.halt(other, BINDING)
+            except psycopg.errors.LockNotAvailable:
+                pytest.fail("The pending lookup held the stop lock")
+            assert ex.halted(other, BINDING) == reason
+            return peer(method, path, body)
+
+        peer.adapter = broker.synthetic(BINDING.account, stalled)
+        assert step(db, peer, stamp=later, read=lambda: pytest.fail("lookup only")) == "filled"
+
+    assert step(db, peer, 1, stamp=later) == "held"
+    first, sibling = ex.lookup(db, BINDING, PLAN)
+    assert ex.status(db, BINDING, first) == "filled" and ex.status(db, BINDING, sibling) == "ready"
+    assert ex.halted(db, BINDING) == reason
+    assert peer.calls == ["GET", "POST", "GET"] and not competing.calls
+    replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("corrupt", ["delivery", "issued", "plan"])
+def test_changed_record_during_lookup_blocks_receipt(db, disposable_database, corrupt):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    first, sibling = ex.lookup(db, BINDING, PLAN)
+    later = NOW + timedelta(seconds=1)
+    peer.first.update(status="filled", filled_qty="54.99", filled_avg_price="100", filled_at=later.isoformat())
+
+    def changed(method, path, body):
+        assert method == "GET"
+        with psycopg.connect(disposable_database, autocommit=True) as other:
+            other.execute("SET lock_timeout = '1s'")
+            if corrupt == "delivery":
+                other.execute("UPDATE roth_execution.delivery SET seen_at=seen_at+interval '1 microsecond' "
+                              "WHERE request=%s", (first.request,))
+            elif corrupt == "issued":
+                other.execute("UPDATE roth_execution.intents SET issued=issued-interval '1 microsecond' "
+                              "WHERE request=%s", (first.request,))
+            else:
+                other.execute("UPDATE roth_execution.intents SET size=size+1 WHERE request=%s", (sibling.request,))
+        return peer(method, path, body)
+
+    peer.adapter = broker.synthetic(BINDING.account, changed)
+    with pytest.raises(ValueError):
+        step(db, peer, stamp=later)
+    assert ex.halted(db, BINDING) == "stage_integrity"
+    assert ex._delivery(db, first).seen.status == "accepted"
+    assert not ex._delivery(db, sibling).attempted
+    assert peer.calls == ["GET", "POST", "GET"]
+
+
+def test_send_proof_requires_same_transaction_marker_and_gate(db):
+    first, sibling = ex.lookup(db, BINDING, PLAN)
+    with ex._locked(db, BINDING, fixture=True) as ledger:
+        db.execute("UPDATE roth_execution.delivery SET attempted=true,attempted_at=%s WHERE request=%s",
+                   (NOW, first.request))
+        tx, = db.execute("SELECT pg_current_xact_id()::text").fetchone()
+        dispatch._send_proof(ledger, tx, BINDING, first, NOW)
+        other = BINDING.model_copy(update=dict(mandate="f" * 64))
+        for args in [("0", BINDING, first, NOW), (tx, other, first, NOW), (tx, BINDING, sibling, NOW),
+                     (tx, BINDING, first, NOW + timedelta(microseconds=1))]:
+            with pytest.raises(RuntimeError, match="send transaction"):
+                dispatch._send_proof(ledger, *args)
+        db.execute("INSERT INTO roth_execution.fence VALUES (%s,%s)", (BINDING.account, "a" * 64))
+        with pytest.raises(RuntimeError, match="send transaction"):
+            dispatch._send_proof(ledger, tx, BINDING, first, NOW)
+        db.execute("DELETE FROM roth_execution.fence WHERE account=%s", (BINDING.account,))
+        ex._stop(ledger, "manual")
+        with pytest.raises(RuntimeError, match="send transaction"):
+            dispatch._send_proof(ledger, tx, BINDING, first, NOW)
+
+
+@pytest.mark.parametrize(("delay_ns", "reservation", "expected"), [
+    (2_000_000_000, None, "pending"), (2_000_000_001, None, "held"),
+    (-1, None, "held"), (1_000_000_000, 1, "held"),
+])
+def test_compound_send_includes_final_proof_time(disposable_database, monkeypatch, delay_ns, reservation, expected):
+    from test_ira_capital import formation
+
+    binding, plan, evidence = formation()
+    peer = Fixture(status="accepted")
+    proof = dispatch._send_proof
+    elapsed = 0
+
+    def delayed(*args):
+        nonlocal elapsed
+        proof(*args)
+        elapsed = delay_ns
+
+    with psycopg.connect(disposable_database, autocommit=True) as conn:
+        ex.initialize(conn, binding)
+        dispatch.begin(conn, binding, plan, evidence, NOW)
+        monkeypatch.setattr(dispatch, "monotonic_ns", lambda: elapsed)
+        monkeypatch.setattr(dispatch, "_send_proof", delayed)
+        end = NOW + timedelta(seconds=reservation) if reservation else None
+        assert dispatch.step(conn, binding, plan, peer.adapter, lambda: evidence, lambda: NOW,
+                             send_before=end) == expected
+        assert elapsed == delay_ns
+        assert ex.halted(conn, binding) == ("stage_evidence" if expected == "held" else None)
+        assert peer.calls == (["GET"] if expected == "held" else ["GET", "POST"])
+        first, sibling = ex.lookup(conn, binding, plan)
+        assert ex._delivery(conn, first).attempted_at == NOW
+        assert not ex._delivery(conn, sibling).attempted
+
+
 @pytest.mark.parametrize("offset", [-1, 1])
 def test_fill_outside_dispatch_interval_never_releases_sibling(db, offset, disposable_databases):
     peer = Fixture()

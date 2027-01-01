@@ -412,6 +412,73 @@ def test_contradiction_on_first_buy_survives_cold_restore(disposable_databases, 
         assert sum(kind == "POST" for _, kind in run.events) == 1
 
 
+@pytest.mark.parametrize("loss", ["encoding", "final_clock"])
+def test_lost_writer_before_handoff_allows_only_lookup(disposable_databases, monkeypatch, loss):
+    binding = ex.Binding(account=ACCOUNT, first=FIRST, capital=CAPITAL, compound=True,
+                         mandate="f" * 64, reuse_posted=False)
+    with ExitStack() as stack:
+        def connect(dsn):
+            return stack.enter_context(psycopg.connect(dsn, autocommit=True))
+
+        def fresh():
+            conn = connect(disposable_databases())
+            ex.initialize(conn, binding)
+            return conn
+
+        source = disposable_databases()
+        writer, operator = connect(source), connect(source)
+        ex.initialize(writer, binding)
+        market, plan, run = prepare(writer, binding, "0.55")
+        peer = broker.synthetic(ACCOUNT, run.wire)
+        run.reserve()
+        first, sibling = dispatch.begin(writer, binding, plan, run.evidence(), run.now)[:2]
+        run.complete()
+        run.reserve()
+        encode = broker.payload
+        samples = 0
+
+        def lose_writer():
+            # Release the writer's locks, then commit the stop before returning.
+            writer.close()
+            ex.halt(operator, binding)
+
+        def payload(command):
+            body = encode(command)
+            if not writer.closed:  # A response decoder can also call payload.
+                assert command == first and samples == 2
+                if loss == "encoding":
+                    lose_writer()
+            return body
+
+        def clock():
+            nonlocal samples
+            samples += 1
+            if loss == "final_clock" and samples == 3:
+                lose_writer()
+            return run.now
+
+        with monkeypatch.context() as patch:
+            patch.setattr(broker, "payload", payload)
+            with pytest.raises(psycopg.Error):
+                dispatch.step(writer, binding, plan, peer, run.evidence, clock, send_before=run.window.end)
+        assert writer.closed and not run.orders and all(kind != "POST" for _, kind in run.events)
+        assert run.lookups == [broker.client_id(first)]
+
+        restarted = connect(source)
+        assert ex.halted(restarted, binding) == "manual"
+        assert ex.status(restarted, binding, first) == "unknown"
+        assert ex.status(restarted, binding, sibling) == "ready"
+        count = len(run.events)
+        run.now = guard.opening_window(CLOSE, FIRST)[1]
+        assert dispatch.step(restarted, binding, plan, peer, lambda: pytest.fail("lookup only"),
+                             lambda: run.now) == "unknown"
+        assert run.events[count:] == [(run.now, "GET")] and run.lookups == [broker.client_id(first)] * 2
+        assert ex.halted(restarted, binding) == "manual"
+        _, restored = roundtrip(restarted, fresh, binding, market, dict(objects=Objects(), pins=Pins()))
+        assert ex.status(restored, binding, first) == "unknown"
+        assert ex.status(restored, binding, sibling) == "ready"
+
+
 def test_dropped_tenth_response_reconnects_without_resubmission(disposable_databases):
     binding = ex.Binding(account=ACCOUNT, first=FIRST, capital=CAPITAL, compound=True,
                          mandate="f" * 64, reuse_posted=False)
