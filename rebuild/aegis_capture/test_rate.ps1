@@ -31,13 +31,15 @@ function Invoke-CaptureNode { throw 'Capture forbidden' }
 $equal='R540|0.10|0.1|USD|2026-12-21|EQUAL|UNKNOWN|NO'
 $changed='R540|99999999.999999999999999998|99999999.999999999999999999|XXX|2027-02-20|CHANGED|YES|YES'
 $priorCode='R540|1|0.832|XXX|2027-01-04|CHANGED|NO|NO'
-$success='R544.OK.63.60'
-foreach ($code in $success,'C544.10','C544.29') {
+$success='R546.OK.63.60'
+foreach ($code in $success,'C546.10','C546.16','C546.20','C546.29','C546.24.00','C546.26.99') {
     Expect-Rate ((Confirm-RateCode $code -Replay) -ceq $code)
     Reject-Rate { Confirm-RateCode $code }
 }
-foreach ($bad in $null,$priorCode,'C540.10','C544.09','C544.30','c544.12','R544.OK.60.63',
-                 'R544.OK.63.59',($success+[char]10),($success+' extra')) {
+foreach ($bad in $null,$priorCode,'C540.10','C544.24','R544.OK.63.60','C546.09','C546.17','C546.19',
+                 'C546.30','c546.12','R546.OK.60.63','R546.OK.63.59','C546.24.0','C546.26.100',
+                 'C546.25.00','C546.20.09','C546.24.00x',('C546.24.00'+[char]10),
+                 ('C546.24.0'+[char]0x660),($success+[char]10),($success+' extra')) {
     Reject-Rate { Confirm-RateCode $bad -Replay }
 }
 foreach ($code in $equal,$changed,'C540.01','C540.99','R540|1|2|USD|2027-01-02|CHANGED|NO|NO') {
@@ -74,8 +76,8 @@ Expect-Rate ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth540' -and
     $si.CreateNoWindow -and !$si.UseShellExecute -and $si.RedirectStandardInput -and
     $si.RedirectStandardOutput -and $si.RedirectStandardError)
 $si=Get-RateStartInfo ($now540+60000) -Replay
-Expect-Rate ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth544' -and
-    $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth544\review.mjs"' -and
+Expect-Rate ($si.WorkingDirectory -ceq 'C:\ProgramData\AegisMaxRoth546' -and
+    $si.Arguments -ceq '--no-warnings "C:\ProgramData\AegisMaxRoth546\review.mjs"' -and
     $si.EnvironmentVariables.Count -eq 3 -and $si.EnvironmentVariables['AEGIS_RATE_BEFORE'] -ceq [string]($now540+60000))
 
 $parent=(Resolve-Path -LiteralPath $TemporaryRoot).ProviderPath
@@ -221,28 +223,73 @@ try {
         $rehearsal.build='7'*40
         $rehearsal.reviewProgram=$target
         $rehearsal.reviewPrivate=$check.private
+        $rehearsal.replayProgram="$root\package544"
+        $rehearsal.replayPrivate="$root\private544"
         $rehearsal.private="$root\replay"
         $priorPath="$($check.private)\rate.code"
         [IO.File]::WriteAllText($priorPath,$priorCode)
-        Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+        Reject-Rate { Confirm-RothPriorReview $rehearsal }
         foreach ($leaf in 'worker.ps1','review.mjs') { $priorPins544[$leaf]=$pkg.files.$leaf }
         foreach ($wrong in $equal,'C540.20',$priorCode.Replace('0.832','0.8320'),$priorCode.Replace('XXX','USD'),
                  $priorCode.Replace('NO|NO','YES|NO'),$priorCode.Replace('NO|NO','NO|YES')) {
             [IO.File]::WriteAllText($priorPath,$wrong)
-            Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+            Reject-Rate { Confirm-RothPriorReview $rehearsal }
         }
         [IO.File]::WriteAllText($priorPath,$priorCode)
         $duplicate=$rehearsal.Clone()
         $duplicate.run=$check.run
-        Reject-Rate { Confirm-RothRateHost 'synthetic' $duplicate }
-        Confirm-RothRateHost 'synthetic' $rehearsal
+        Reject-Rate { Confirm-RothPriorReview $duplicate }
+        Confirm-RothPriorReview $rehearsal
         Expect-Rate ($rehearsal.review -ceq $check.pin -and $rehearsal.reviewRun -ceq $check.run)
+
+        # Recreate the earlier schema with synthetic worker bytes, in a separate root.
+        $pins544=Get-RateReplayPins
+        Expect-Rate ($pins544.Count -eq 4)
+        $old=$rehearsal.Clone()
+        $old.build='b1bac6a3dd5de87559a7c39cc4551e084a9bb3ab'
+        $old.run='5'*32
+        $old.replay='8'*64
+        $old.replayRun='9'*32
+        $oldBytes=New-RothRatePackage $old
+        $oldRecord=[Text.Encoding]::ASCII.GetString($oldBytes['release.json'])|ConvertFrom-Json
+        $oldRecord.PSObject.Properties.Remove('replay')
+        $oldRecord.PSObject.Properties.Remove('replayRun')
+        $oldBytes['release.json']=[Text.Encoding]::ASCII.GetBytes(($oldRecord|ConvertTo-Json -Depth 4 -Compress))
+        $oldPin=Get-RothFundingDigest $oldBytes['release.json']
+        $null=New-Item -ItemType Directory -Path $rehearsal.replayProgram,$rehearsal.replayPrivate
+        foreach ($leaf in $oldBytes.Keys) {
+            [IO.File]::WriteAllBytes("$root\package544\$leaf",$oldBytes[$leaf])
+        }
+        $replayPath="$root\private544\rate.code"
+        Write-TimingOnce "$root\private544\rate.claim" $old.run
+        Write-TimingOnce $replayPath 'C544.24'
+        Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+        function Get-RateReplayPins { return $pins544 }
+        foreach ($leaf in 'worker.ps1','review.mjs','rate_rule.py','replay.py') {
+            Expect-Rate ($pins544[$leaf] -cmatch '\A[a-f0-9]{64}\z')
+            $pins544[$leaf]=$oldRecord.files.$leaf
+        }
+        Reject-Rate { Read-RatePackage $rehearsal.replayProgram $oldPin -Replay }
+        foreach ($wrong in 'R544.OK.63.60','C544.25','C546.24','C544.24.00',('C544.24'+[char]10)) {
+            [IO.File]::WriteAllText($replayPath,$wrong)
+            Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
+        }
+        [IO.File]::WriteAllText($replayPath,'C544.24')
+        foreach ($field in 'review','reviewRun','selection','receipt','ops','run') {
+            $badCheck=$rehearsal.Clone()
+            $badCheck[$field]=if ($field -eq 'run') { $old.run } else { '0'*$rehearsal[$field].Length }
+            Reject-Rate { Confirm-RothPriorReview $badCheck -PriorReplay }
+        }
+        Confirm-RothRateHost 'synthetic' $rehearsal
+        Expect-Rate ($rehearsal.replay -ceq $oldPin -and $rehearsal.replayRun -ceq $old.run)
         $next=New-RothRatePackage $rehearsal
         $job=$ctx.Clone()
-        $job.root="$root\package544"
+        $job.root="$root\package546"
         $job.digest=$rehearsal.pin
         $job.reviewProgram=$target
         $job.reviewPrivate=$check.private
+        $job.replayProgram=$rehearsal.replayProgram
+        $job.replayPrivate=$rehearsal.replayPrivate
         $null=New-Item -ItemType Directory -Path $job.root
         foreach ($leaf in $next.Keys) { [IO.File]::WriteAllBytes("$($job.root)\$leaf",$next[$leaf]) }
         $job.package=Read-RatePackage $job.root $job.digest -Replay
@@ -255,7 +302,9 @@ try {
             Reject-Rate { Confirm-RateInputs $job }
             [IO.File]::WriteAllBytes($path,$next[$leaf])
         }
-        foreach ($path in "$target\release.json","$target\review.mjs","$($check.private)\rate.claim",$priorPath) {
+        foreach ($path in "$target\release.json","$target\review.mjs","$($check.private)\rate.claim",$priorPath,
+            "$root\package544\release.json","$root\package544\worker.ps1","$root\package544\review.mjs",
+            "$root\package544\rate_rule.py","$root\package544\replay.py","$root\private544\rate.claim",$replayPath) {
             $fault.acl=$path
             Reject-Rate { Confirm-RateInputs $job }
             Reject-Rate { Confirm-RothRateHost 'synthetic' $rehearsal }
@@ -270,25 +319,31 @@ try {
             Expect-Rate ($Replay -and $Latest -eq $rehearsal.latest)
             $fault.calls++
             if ($fault.mode -ceq 'prior') { [IO.File]::WriteAllText($priorPath,$equal) }
+            if ($fault.mode -ceq 'replaced544') { [IO.File]::WriteAllText($replayPath,'C544.25') }
+            if ($fault.mode -ceq 'subcode') { return 'C546.24.12' }
             if ($fault.mode -ceq 'wrong') { return $priorCode }
             return $success
         }
         $fault.calls=0
-        foreach ($faultMode in 'prior','wrong','replay') {
+        foreach ($faultMode in 'prior','wrong','replaced544','subcode','replay') {
             $fault.mode=$faultMode
             $job.private="$root\$faultMode"
             $null=New-Item -ItemType Directory -Path $job.private
-            if ($faultMode -ceq 'replay') {
+            if ($faultMode -in 'replay','subcode') {
                 Invoke-RateReview $job
-                Expect-Rate ((Read-RateResult $rehearsal) -ceq $success)
+                $resultCheck=$rehearsal.Clone()
+                $resultCheck.private=$job.private
+                $expected=if ($faultMode -ceq 'replay') { $success } else { 'C546.24.12' }
+                Expect-Rate ((Read-RateResult $resultCheck) -ceq $expected)
             } else {
                 Reject-Rate { Invoke-RateReview $job }
                 Expect-Rate (!(Test-Path -LiteralPath "$($job.private)\rate.code"))
                 [IO.File]::WriteAllText($priorPath,$priorCode)
+                [IO.File]::WriteAllText($replayPath,'C544.24')
             }
             Reject-Rate { Invoke-RateReview $job }
         }
-        Expect-Rate ($fault.calls -eq 3 -and (Read-RateResult $check) -ceq $priorCode)
+        Expect-Rate ($fault.calls -eq 5 -and (Read-RateResult $check) -ceq $priorCode)
         Confirm-RothRateHost 'synthetic' $rehearsal
     }
     [IO.File]::WriteAllText("$root\valid\rate.claim",$legacy.run)

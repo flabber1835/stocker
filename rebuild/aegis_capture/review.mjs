@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url"
 import { verify } from "./vault.mjs"
 
 const file = fileURLToPath(import.meta.url)
-const rehearsal = file === "C:\\ProgramData\\AegisMaxRoth544\\review.mjs"
+const rehearsal = file === "C:\\ProgramData\\AegisMaxRoth546\\review.mjs"
 const installed = rehearsal || file === "C:\\ProgramData\\AegisMaxRoth540\\review.mjs"
 const base = new URL(installed ? "../AegisMaxRoth55/" : "../aegis_roth/", import.meta.url)
 const local = "C:\\Users\\AegisSvc\\AppData\\Local"
@@ -27,6 +27,9 @@ function raw(dir, name, limit) {
 }
 
 const helpers = ["difference.py", "rate.py", "rate_rule.py", "replay.py", "advance.py"]
+// Keep the Python guest and Node host on one closed, ASCII-only protocol.
+const replayCode = "(?:R546[.]OK[.]63[.]60|C546[.]2(?:[0-9]|[46][.][0-9]{2}))"
+const replayResult = new RegExp("^" + replayCode + "$")
 
 function sources(pkg, hash) {
   const code = new Map()
@@ -93,9 +96,9 @@ def run(root, action, pipe, output):
     check({p.name for p in frame.iterdir()} == DAY and not pipe.read(1))
     ${pins ? `try:
         terms = rehearse(shared, header["pins"], frame, root, header["digest"])
-        check(terms == "R544.OK.63.60" or re.fullmatch(r"C544[.]2[0-9]", terms))
+        check(type(terms) is str and re.fullmatch(r"${replayCode}", terms))
     except Exception:
-        terms = "C544.20"` : `try:
+        terms = "C546.20"` : `try:
         terms = review(shared, header["pins"], frame, root, header["digest"])
     except Exception as failure:
         # No exception text or locals leave the offline guest.
@@ -196,21 +199,21 @@ export async function compare({ root, folder, directory, output, pkg, clock, tra
     if (replay) {
       check(Buffer.isBuffer(response) && response.length <= 16)
       const code = response.toString("latin1")
-      check(code === "R544.OK.63.60" || /^C544\.2[0-9]$/.test(code))
+      check(replayResult.test(code))
       return code
     }
     return terms(response)
-  } catch { return (replay ? "C544." : "C540.") + stage }
+  } catch { return (replay ? "C546." : "C540.") + stage }
 }
 
 if (import.meta.main) {
-  let code = rehearsal ? "C544.10" : "C540.10"
+  let code = rehearsal ? "C546.10" : "C540.10"
   if (installed && process.argv.length === 2) {
     try {
       const { budget, execute } = await import(new URL("pipe.mjs", base))
       budget(1050000)
       code = await compare({ root: join(local, "AegisMaxRoth55"), folder: fileURLToPath(base),
-        directory: join(local, "AegisMaxRoth533"), output: join(local, rehearsal ? "AegisMaxRoth544" : "AegisMaxRoth540"),
+        directory: join(local, "AegisMaxRoth533"), output: join(local, rehearsal ? "AegisMaxRoth546" : "AegisMaxRoth540"),
         replay: rehearsal,
         pkg: JSON.parse(raw(fileURLToPath(new URL(".", import.meta.url)), "release.json", 32768)),
         transfer: execute, clock: Date.now, before: process.env.AEGIS_RATE_BEFORE })

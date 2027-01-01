@@ -258,20 +258,25 @@ function replayFixture(t) {
 test("replay uses only authenticated modules and the sealed offline transfer", async t => {
   const { options, packet, path } = replayFixture(t)
   const before = hash(readFileSync(path("review.bin")))
+  const helpers = options.pkg.files
+  options.pkg.files = { ...helpers, "rate_worker.ps1": "a".repeat(64) }
+  options.pkg.prior = "C544.24"
   let calls = 0
   const result = await compare({ ...options, transfer(args, input) {
     calls++
     assert.deepEqual(input, packet)
-    assert.deepEqual(args, offline(command, options.pkg.files))
+    assert.deepEqual(args, offline(command, helpers))
     assert.ok(args.includes("--net"))
     assert.ok(args.at(-2).includes("sys.addaudithook(portable._offline)"))
     assert.ok(args.at(-2).includes("sha256(path.read_bytes()).hexdigest() == digest"))
     assert.ok(args.at(-2).includes("terms = rehearse("))
     assert.ok(!args.at(-2).includes("terms = review("))
-    for (const pin of Object.values(options.pkg.files)) assert.ok(args.at(-2).includes(pin))
-    return Buffer.from("R544.OK.63.60")
+    assert.ok(args.at(-2).includes('terms = "C546.20"'))
+    assert.ok(!args.at(-2).includes("C544.24"))
+    for (const pin of Object.values(helpers)) assert.ok(args.at(-2).includes(pin))
+    return Buffer.from("R546.OK.63.60")
   } })
-  assert.equal(result, "R544.OK.63.60")
+  assert.equal(result, "R546.OK.63.60")
   assert.equal(calls, 1)
   assert.equal(hash(readFileSync(path("review.bin"))), before)
   assert.deepEqual(readdirSync(options.output), ["rate.claim"])
@@ -284,7 +289,7 @@ test("a substituted module, invalid pin or changed capture cannot attest a repla
   for (const name of Object.keys(good)) {
     options.pkg.files = { ...good, [name]: "0".repeat(64) }
     const result = await compare({ ...options, transfer() { calls++ } })
-    assert.equal(result, "C544.13")
+    assert.equal(result, "C546.13")
   }
   assert.equal(calls, 0)
   assert.throws(() => offline(command, { ...good, "advance.py": "invalid" }))
@@ -292,19 +297,29 @@ test("a substituted module, invalid pin or changed capture cannot attest a repla
   options.pkg.files = good
   assert.equal(await compare({ ...options, transfer() {
     writeFileSync(path("review.bin"), "changed")
-    return Buffer.from("R544.OK.63.60")
-  } }), "C544.15")
+    return Buffer.from("R546.OK.63.60")
+  } }), "C546.15")
 })
 
-test("a 5.40 verdict or unbounded output can never be a 63-book rehearsal", async t => {
+test("only the two reconstruction stages round-trip fixed two-digit diagnostic substeps", async t => {
+  const { options } = replayFixture(t)
+  for (const code of ["C546.20", "C546.24", "C546.26", "C546.29",
+    "C546.24.00", "C546.24.37", "C546.24.99", "C546.26.00", "C546.26.81", "C546.26.99"]) {
+    assert.equal(await compare({ ...options, transfer: () => Buffer.from(code) }), code)
+  }
+})
+
+test("reject mixed releases, host stages, invalid diagnostics and private suffixes", async t => {
   const { options } = replayFixture(t)
   const verdict = value => compare({ ...options, transfer: () => Buffer.from(value) })
-  assert.equal(await verdict("C544.20"), "C544.20")
-  assert.equal(await verdict("C544.29"), "C544.29")
-  for (const row of [finding, "C540.21", "C544.30", "C544.21\n", "R544.OK.62.60", "R544.OK.63.61",
-    "R544.OK.63.60\n", "R544.OK.63.60 ", "R544.OK.63.60|private"]) {
-    assert.equal(await verdict(row), "C544.16")
+  for (const row of [finding, "C540.21", "C544.24", "C544.26.01", "R544.OK.63.60",
+    "C546.10", "C546.16", "C546.30", "C546.21\n", "R546.OK.62.60", "R546.OK.63.61",
+    "C546.20.00", "C546.25.10", "C546.27.01", "C546.24.1", "C546.26.100", "C546.24.\u06610",
+    "C546.24.03\r\n", "C546.26.04\0", "C546.24.03|key", Buffer.from("\xc3546.24", "latin1"),
+    "R546.OK.63.60\n", "R546.OK.63.60 ", "R546.OK.63.60|" + provider.secret]) {
+    assert.equal(await verdict(row), "C546.16")
   }
+  assert.equal(await compare({ ...options, transfer() { throw Error(provider.secret) } }), "C546.14")
 })
 
 test("require the approved conflict and exact predecessor before starting", async t => {
@@ -355,7 +370,7 @@ test("comparison preserves scale, rejects unbounded terms, and never compares pr
   for (const value of [changed.replace("CHANGED", "EQUAL"), finding.replace("EQUAL", "CHANGED"),
     finding.replace("0.50", "0"), finding.replace("0.50", "1e2"), finding.replace("USD", "EUR"),
     finding.replace("2027-01-05", "2027-02-29"), finding.replace("NO", "maybe"), finding + "\n",
-    "C540.25", "C540.22\n", finding + "|" + provider.secret, "x".repeat(161)]) {
+    "C540.25", "C540.22\n", "C546.24.00", "R546.OK.63.60", finding + "|" + provider.secret, "x".repeat(161)]) {
     assert.equal(await call(value), "C540.16")
   }
 })

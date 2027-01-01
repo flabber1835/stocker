@@ -200,9 +200,15 @@ def test_comparison_stops_on_any_other_change_or_uncertain_identity(fault):
         if fault == "second_change":
             obs.actions.groups[CASH][-1]["rate"] = Decimal(".25")
     proof = Mock(return_value=True)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as blocked:
         rate_rule.rate_screen(state, obs, previous, terms, unheld=proof)
     proof.assert_not_called()
+    codes = {"domestic": "14", "record": "15", "peer_ex": "17", "peer_payable": "17",
+             "prior_figi": "26", "dormant_figi": "26", "current_figi": "27", "current_class": "27",
+             "right_ticker": "28", "right_code": "28"}
+    if fault in codes:
+        from aegis_capture import replay
+        assert replay._substep(blocked.value) == codes[fault]
 
 
 def test_prior_right_is_never_cleared_by_absence_on_a_later_date():
