@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 
 from stocker_batch.postgres import canonical_json
 
-from . import execution as ex, guard_journal as journal, guard_recovery as replay
+from . import capital, execution as ex, guard_journal as journal, guard_recovery as replay
 from .guard import Digest, Record, opening_window
 from .guard_journal import _require
 
@@ -76,6 +76,7 @@ def _deliveries(db, binding, image, halted):
             if binding.compound:
                 _require(last[0] == plan.close and last[1] != "rotation"
                          and all(r[0] == "filled" for r in stages[last[0]][3].values()))
+                _require(plan.defensive_bill == capital.bill_policy(binding, stages[last[0]][0], plan))
             required.add(last)
         elif binding.compound:
             _require(last[1] == "buy" and event.evidence.sales)

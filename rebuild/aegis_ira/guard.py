@@ -37,6 +37,7 @@ Money = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2, allow_in
 Shares = Annotated[Decimal, Field(ge=0, max_digits=19, decimal_places=9, allow_inf_nan=False),
                    AfterValidator(lambda value: fixed(value, 9))]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+DefensiveBill = Annotated[Literal["posted-v1"] | None, Field(exclude_if=lambda value: value is None)]
 OffsetNs = Annotated[int, Field(ge=-999, le=0, exclude_if=lambda n: n == 0)]
 
 
@@ -87,6 +88,7 @@ class Plan(Record):
     reuse_posted: bool
     # Historical fixed-cap archives have no pinned commitments field.
     commitments: Money | None = Field(default=None, exclude_if=lambda value: value is None)
+    defensive_bill: DefensiveBill = None
     lines: Annotated[tuple[Line, ...], Field(min_length=1, max_length=41)]
 
     @field_validator("lines")
@@ -249,7 +251,41 @@ def funded_group(buys, slots, *, cash, power, capacity):
     return purchases
 
 
+def defensive_shape(plan):
+    """Only a pure reduction into one BIL purchase. Continuity proves the prior target."""
+    return (plan.exposure in (ZERO, Decimal("0.55")) and plan.reuse_posted
+            and plan.commitments is not None and any(line.sell for line in plan.lines)
+            and [line.symbol for line in plan.lines if line.buy] == [BILL]
+            and all(not line.sell if line.symbol == BILL else line.start > 0 for line in plan.lines))
+
+
+def _decision_limits(plan, buys, marked):
+    """Check the original full budget at the sealed close, even after lower fills."""
+    exits = sum((line.sell * line.raw_close for line in plan.lines), ZERO)
+    value = sum(marked.values()) + exits + plan.cash - plan.commitments
+    check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
+    estimate = min(plan.power, plan.settled) - plan.commitments
+    _require(buys[BILL] <= estimate + exits.quantize(Decimal("0.01"), rounding=ROUND_FLOOR), "funding")
+
+
+def purchase_budgets(plan, net):
+    """Gross ceilings from immutable inputs. Posting and permission are checked separately."""
+    buys = {line.symbol: line.buy for line in plan.lines if line.buy}
+    if plan.defensive_bill is not None:
+        if not defensive_shape(plan) or net is None or net <= 0:
+            raise ValueError("Incomplete defensive sale")
+        with localcontext() as ctx:
+            ctx.prec = 64
+            capacity = min(plan.cash, plan.power, plan.settled) + net - plan.commitments
+            buys[BILL] = fixed(min(buys[BILL], capacity), 2)
+    return buys
+
+
 def check_sales(plan, e, buys, marked, net, sold):
+    if plan.defensive_bill is not None:
+        _require(defensive_shape(plan), "direction")
+        _decision_limits(plan, buys, marked)
+        return
     # Include only unsold exits at the sealed close. Filled exits are already in
     # cash at their actual net amount. This ceiling can veto sales, never fund a buy.
     exits = sum((line.sell * line.raw_close for line in plan.lines if line.asset not in sold), ZERO)
@@ -268,13 +304,19 @@ def _group(plan, e, marked, net, selling):
     _require(e.cash == plan.cash + net and e.power == plan.power + net and e.settled == plan.settled
              and e.settled + net <= e.cash, "posting")
     buys = {line.symbol: line.buy for line in plan.lines if line.buy}
+    if plan.defensive_bill is not None:
+        _require(defensive_shape(plan), "direction")
     if not buys:
         return "sell" if selling else "idle"
     if selling:
         check_sales(plan, e, buys, marked, net, ())
         return "sell"
-    value = sum(marked.values()) + e.cash - e.commitments
-    check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
+    if plan.defensive_bill is not None:
+        _decision_limits(plan, buys, marked)
+        buys = purchase_budgets(plan, net)
+    else:
+        value = sum(marked.values()) + e.cash - e.commitments
+        check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
     available = e.settled + (net if plan.reuse_posted else ZERO)
     capacity = max(ZERO, min(e.cash, e.power, available) - e.commitments)
     slots = {key: i for i, key in enumerate(k for k in buys if k != BILL)}

@@ -1,5 +1,12 @@
 # 5.42 · Compare an invested restore with one missing buy response
 
+The [5.71 disarmed extension](aegis-roth-defensive-recovery.md) also
+covers a single missing BIL response following the complete confirmed
+stock-sale stage of a versioned defensive rotation. For this case only
+the sale prefix replaces the earlier purchase requirement. Preserve
+any pre-existing BIL shares in the hypothetical inventory. Both the
+original and restored journal remain stopped and the order stays UNKNOWN.
+
 A restored journal is permanently fenced. Test the special case in which
 the other orders have filled and the final purchase has a durable
 possible-send marker but no response. Its time is a lower bound. A

@@ -27,8 +27,18 @@ def _missing(ledger, binding, plan):
     command, = remaining
     stage, commands, receipts, issued = ex._opening(ledger, binding, plan)
     _require(stage == command.side == "buy" and tuple(prefix) + (command,) == commands
-             and any(c.side == "buy" for c in prefix) and event.evidence.commitments == plan.commitments == 0
+             and event.evidence.commitments == plan.commitments == 0
              and receipts[command] == ("unknown", None, None, None, None, None))
+    if plan.defensive_bill is None:
+        _require(any(c.side == "buy" for c in prefix))
+    else:
+        # Both pinned captures already require the exact rotation confirmation.
+        # The only exception to a prior filled purchase is the entire stock-sale
+        # prefix followed by its single, independently rederived BIL request.
+        _require(binding.defensive_bill == plan.defensive_bill == "posted-v1"
+                 and command.symbol == guard.BILL and event.requests == (command.request,)
+                 and prefix and all(c.symbol != guard.BILL for c in prefix)
+                 and tuple(prefix) == tuple(journal._intents(plan, guard.fingerprint(plan), "sell")))
     delivery = ex._delivery(ledger, command)
     begin, cutoff = guard.opening_window(plan.close, plan.opening)
     _require(delivery.attempted and not delivery.cancel and not delivery.retired
