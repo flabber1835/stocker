@@ -8,16 +8,6 @@ from aegis_ira import broker, guard, guard_journal
 from stocker_batch.planning import closing_calendar
 
 
-# The order codec verifies identity, decimal amounts, lifecycle and duplicate keys.
-# Admit only the ordinary retail equity fields, including nullable legacy fields.
-_EMPTY = {"broker_reason", "event_outcome", "group_id", "group_role", "hwm", "ratio_qty", "source", "subtag"}
-_FIELDS = _EMPTY | {
-    "account_id", "asset_class", "asset_id", "canceled_at", "client_order_id", "created_at", "currency",
-    "expired_at", "expires_at", "extended_hours", "failed_at", "filled_at", "filled_avg_price", "filled_qty",
-    "id", "legs", "limit_price", "notional", "order_class", "order_id", "order_type", "origin",
-    "position_intent", "qty", "replaced_at", "replaced_by", "replaces", "side", "status", "stop_price",
-    "submitted_at", "symbol", "time_in_force", "trail_percent", "trail_price", "type", "updated_at",
-}
 _OPEN = ("accepted", "pending_new", "new", "partially_filled", "pending_cancel")
 _SKEW = timedelta(seconds=2)
 
@@ -163,10 +153,6 @@ def _decode(command: guard_journal.Intent, status: int, content_type: str, body:
             ctx.prec = 64
             seen = broker.decode(command, body, require_fee=True)
             row = json.loads(body.decode("utf-8"))
-            intent = "buy_to_open" if command.side == "buy" else "sell_to_close"
-            _check(row.keys() <= _FIELDS and all(row.get(key) is None for key in _EMPTY)
-                   and row.get("position_intent", intent) == intent and row.get("origin") in (None, "client")
-                   and seen.broker not in (command.account, command.asset))
             if prior is not None:
                 seen = _continue(command, prior, seen, marked_at, observed_at)
             if observed_at is not None:

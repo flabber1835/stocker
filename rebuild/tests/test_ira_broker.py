@@ -52,6 +52,45 @@ def test_explicit_order_currency_must_be_usd(currency):
         broker.decode(LEG, canonical_json(dict(WIRE, currency=currency)))
 
 
+@pytest.mark.parametrize("change", [
+    {"origin": "broker"}, {"origin": "external"}, {"position_intent": "buy_to_close"},
+    {"position_intent": None}, {"unknown": None}, {"broker_reason": "liquidation"},
+    {"source": "another"}, {"group_id": "other"}, {"id": str(LEG.asset)}, {"id": str(LEG.account)},
+    {"updated_at": "invalid"}, {"expires_at": None}, {"expires_at": "2026-12-31T14:35:00"},
+])
+def test_unsupported_metadata_cannot_supply_a_receipt(change):
+    with pytest.raises(broker.Malformed):
+        broker.decode(LEG, canonical_json(WIRE | change))
+
+
+@pytest.mark.parametrize("field", ["updated_at", "expires_at"])
+def test_exact_order_bounds_apply_to_supplied_and_reported_execution_times(field):
+    at = "2026-12-31T14:35:00.000000002Z"
+    before = "2026-12-31T14:35:00.000000001Z"
+    row = dict(WIRE, position_intent="buy_to_open", origin="client", source=None, filled_at=at,
+               created_at=at, submitted_at=before)
+    seen = broker.decode(LEG, canonical_json(row | {field: at}))
+    assert seen.instant == (NOW.replace(microsecond=1), -998)
+    for reported, supplement in ((at, None), (None, {seen.broker: seen.instant})):
+        fill = dict(row, filled_at=reported, created_at=None)
+        with pytest.raises(broker.Malformed):
+            broker.decode(LEG, canonical_json(fill | {field: before}), timestamps=supplement)
+    for name in ("created_at", "submitted_at"):
+        ack = dict(WIRE, origin=None, status="accepted", filled_at=None, filled_qty="0", filled_avg_price=None)
+        with pytest.raises(broker.Malformed):
+            broker.decode(LEG, canonical_json(ack | {name: at, field: before}))
+
+
+def test_expiry_is_separate_from_the_later_expiration_report():
+    at = NOW.isoformat()
+    later = NOW.replace(microsecond=1).isoformat()
+    row = dict(WIRE, status="expired", filled_at=None, filled_qty="0", filled_avg_price=None,
+               created_at=at, updated_at=later, expired_at=later, expires_at=at)
+    assert broker.decode(LEG, canonical_json(row)).terminal
+    with pytest.raises(broker.Malformed):
+        broker.decode(LEG, canonical_json(dict(row, updated_at=at)))
+
+
 @pytest.mark.parametrize("status,field", [
     ("canceled", "canceled_at"), ("expired", "expired_at"), ("rejected", "failed_at"),
 ])

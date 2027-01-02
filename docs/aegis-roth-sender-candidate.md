@@ -98,6 +98,32 @@ the age of the supplied account and inventory timestamps. A future host
 must measure continuously from the first account request. The exercise
 assumes one intact store, with no out-of-band writes or parallel copies.
 
+## Shared order checks in offline exercises
+
+Use the Roth order codec as the single owner of the ordinary equity
+response fields, permitted origin, position intent, and facts that can
+be verified from one response. A correction to the simulated history must
+pass the same checks as the original reply. Apply them to POST replies,
+lookups, paired history, lost-order comparisons and explicit receipt
+records. Do not import the review sender into an installed package.
+Validate the broker order ID against the bound asset and account when
+interpreting any observation, even an unfilled acknowledgment from an
+archive. Restoring a normalized observation skips raw HTTP decoding.
+
+When supplied, expiry must cover creation, submission and any known
+execution. An update must cover those events and any supplied terminal
+time. Compare exact UTC instants through nanoseconds, including a fill
+time supplied as separate evidence. Creation and submission can appear
+in either order. A cancellation, expiration report or update can arrive
+after scheduled expiry. Reject malformed or contradictory metadata
+without assuming absence or allowing another purchase. Preserve existing
+rules on omitted fields, nullable legacy values and partial fills.
+
+The review sender still checks receipt times, earlier observations and
+the session calendar. The paired ledger keeps its own fees and partial
+fills. Sharing row validation does not add a second submitter, merge the
+two ledgers, persist additional chronology or give either LIVE access.
+
 ## Qualification
 
 Test the prepared sender against an in-memory exchange, including a

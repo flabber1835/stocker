@@ -25,6 +25,17 @@ _OPEN = {"new", "pending_new", "accepted", "pending_cancel"}
 _CANCEL = {"canceled", "expired"}
 _TERMINAL = _CANCEL | {"filled", "rejected"}
 
+# The order codec verifies identity, decimal amounts, lifecycle and duplicate keys.
+# Admit only the ordinary retail equity fields, including nullable legacy fields.
+_EMPTY = {"broker_reason", "event_outcome", "group_id", "group_role", "hwm", "ratio_qty", "source", "subtag"}
+_FIELDS = _EMPTY | {
+    "account_id", "asset_class", "asset_id", "canceled_at", "client_order_id", "created_at", "currency",
+    "expired_at", "expires_at", "extended_hours", "failed_at", "filled_at", "filled_avg_price", "filled_qty",
+    "id", "legs", "limit_price", "notional", "order_class", "order_id", "order_type", "origin",
+    "position_intent", "qty", "replaced_at", "replaced_by", "replaces", "side", "status", "stop_price",
+    "submitted_at", "symbol", "time_in_force", "trail_percent", "trail_price", "type", "updated_at",
+}
+
 
 class Malformed(ValueError):
     """Bounded fingerprint of a rejected response, never a copy of untrusted bytes."""
@@ -144,7 +155,7 @@ class Observation(Record):
     def receipt(self, intent):
         """Only complete, cumulative order evidence may update the economic ledger."""
         self._check_time()  # Copies updated after wire validation must still respect the evidence shape.
-        _require(self.broker.int)
+        _require(self.broker.int and self.broker not in (intent.account, intent.asset))
         if self.daily is not None:
             _require(self.status == "filled" and self.filled and self.quantity and self.fee is not None)
         if not self.quantity:
@@ -171,12 +182,35 @@ class Observation(Record):
                        quantity=self.quantity, gross=gross, filled=self.filled, fee=self.fee)
 
 
+def _lifecycle(row, result):
+    """Order facts within one reply, including any independent execution timestamp."""
+    events = result.order_times()
+    if result.instant is not None:
+        _require(all(t <= result.instant for t in events))
+        events += (result.instant,)
+    if "expires_at" in row:
+        expiry = fill_time(row["expires_at"])
+        _require(all(t <= expiry for t in events))
+    for field, status in (("canceled_at", "canceled"), ("expired_at", "expired"), ("failed_at", "rejected")):
+        if row.get(field) is not None:
+            _require(result.status == status)
+            end = fill_time(row[field])
+            _require(all(t <= end for t in events))
+            events += (end,)
+    if row.get("updated_at") is not None:
+        updated = fill_time(row["updated_at"])
+        _require(all(t <= updated for t in events))
+
+
 def decode(intent, raw: bytes, *, fees=None, timestamps=None, require_fee=False) -> Observation:
     """Decode order JSON only. Fee and last-fill supplements are indexed by broker order UUID."""
     try:
         _require(type(raw) is bytes and 0 < len(raw) <= 65536)
         row = json.loads(raw.decode("utf8"), object_pairs_hook=unique_keys, parse_constant=_invalid)
-        _require(type(row) is dict and row["asset_class"] == "us_equity"
+        position = "buy_to_open" if intent.side == "buy" else "sell_to_close"
+        _require(type(row) is dict and row.keys() <= _FIELDS and all(row.get(k) is None for k in _EMPTY)
+                 and row.get("position_intent", position) == position and row.get("origin") in (None, "client")
+                 and row["asset_class"] == "us_equity"
                  and row.get("currency", "USD") == "USD" and row.get("replaced_at") is None
                  and row["asset_id"] == str(intent.asset) and row["order_class"] in ("", "simple")
                  and row.get("order_type", "market") == "market" and row["extended_hours"] is False
@@ -208,14 +242,7 @@ def decode(intent, raw: bytes, *, fees=None, timestamps=None, require_fee=False)
                              created_at=None if row.get("created_at") is None else fill_time(row["created_at"]),
                              submitted_at=None if row.get("submitted_at") is None else fill_time(row["submitted_at"]),
                              fee=fee if quantity else None)
-        if result.instant is not None:
-            _require(all(t <= result.instant for t in result.order_times()))
-        for field, status in (("canceled_at", "canceled"), ("expired_at", "expired"), ("failed_at", "rejected")):
-            if row.get(field) is not None:
-                _require(result.status == status)
-                end = fill_time(row[field])
-                _require(all(t <= end for t in result.order_times())
-                         and (result.instant is None or result.instant <= end))
+        _lifecycle(row, result)
         result.receipt(intent)
         return result
     except Exception:
