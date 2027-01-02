@@ -11,6 +11,7 @@ from aegis_ira import guard
 from aegis_ira.guard import Line
 from aegis_ira.guard_exercise import sample
 from aegis_ira.pacing import Pacer, Window, read_cost, rotation_cutoff, schedule
+from aegis_timing import EMPIRICAL
 
 
 CLOSE = date(2026, 12, 31)
@@ -163,6 +164,46 @@ def test_rotation_veto_counts_both_confirmations_and_only_drops_completed_work()
     assert rotation_cutoff(plan, remaining_sales=1) == END - (60 + 6 * 7) * SECOND
     # A positive amount of opening time alone cannot justify the first sale.
     assert rotation_cutoff(plan, remaining_sales=1) < END - SECOND
+
+
+@pytest.mark.parametrize("sales,buys,claim_ms", [
+    (1, 1, 111917), (3, 1, 207235), (7, 4, 296811), (1, 20, 375978),
+    (20, 1, 428960), (20, 20, 683198), (20, 21, 713236),
+])
+def test_paired_claim_leaves_room_at_every_sale_and_final_confirmation(sales, buys, claim_ms):
+    plan = _plan(True)
+    plan = plan.model_copy(update=dict(lines=plan.lines[:buys] + plan.lines[-sales:]))
+    limit = rotation_cutoff(plan, paired=True)
+    assert limit == END - timedelta(milliseconds=claim_ms)
+    read = timedelta(milliseconds=1500)
+    pacer = Pacer(CLOSE, OPENING)
+    # Replay one microsecond inside the claim limit. The real pacing ledger
+    # carries over into the next stage, even across the two publication delays.
+    now = pacer.reserve(limit - US - read, 17, read) + read
+    assert now == limit - US
+    last_fill = BEGIN
+    delays = iter(EMPIRICAL * 3)
+    for stage, count in enumerate((sales, buys)):
+        if stage:
+            now = pacer.reserve(now, 17, read) + read
+        now += 7 * SECOND
+        for remaining in range(count, 0, -1):
+            now = max(now, last_fill + timedelta(milliseconds=10409) - read)
+            delay = timedelta(seconds=next(delays))
+            send = pacer.reserve(now + SECOND / 2, 23, read + delay + 4 * SECOND) + read
+            if stage == 0:
+                stop = rotation_cutoff(plan, remaining_sales=remaining, paired=True)
+                assert send < stop
+                # An independently restarted seven-second forecast still fits.
+                floor = Pacer(CLOSE, OPENING, restart_at=stop - US)
+                finish = stop - US
+                for calls in [23] * remaining + [17, 17] + [23] * buys + [17]:
+                    finish = floor.reserve(finish, calls, 7 * SECOND) + 7 * SECOND
+                assert finish < END
+            last_fill = send + delay
+            now = last_fill + 4 * SECOND
+        now = pacer.reserve(now, 17, read) + read
+    assert now < END
 
 
 @pytest.mark.parametrize("remaining,seconds", [(None, 483), (20, 476), (19, 469), (11, 377), (1, 289)])

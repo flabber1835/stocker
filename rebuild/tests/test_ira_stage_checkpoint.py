@@ -232,6 +232,130 @@ def test_lost_source_still_allows_observation_of_an_accepted_order(paired):
     assert r.calls == ["GET", "POST", "GET", "GET"]
 
 
+@pytest.mark.parametrize(("read_ms", "checkpoint_ns", "wall_ms", "encode_ns", "outcome"), [
+    pytest.param(0, 650_000_000, 0, 0, "ready", id="stalled-wall"),
+    pytest.param(1400, 650_000_000, 650, 0, "ready", id="advancing-wall"),
+    pytest.param(1400, -1, 0, 0, "ready", id="monotonic-reversal"),
+    pytest.param(0, 350_000_000, 0, 300_000_000, "unknown", id="split-across-commit"),
+    pytest.param(1400, 400_000_000, 400, 0, "pending", id="wall-catches-up"),
+    pytest.param(1400, 400_000_000, 0, 0, "pending", id="journal-keeps-wall-time"),
+    pytest.param(0, 600_000_000, 0, 0, "pending", id="exact-age-limit"),
+    pytest.param(0, 600_000_001, 0, 0, "ready", id="past-age-limit"),
+    pytest.param(0, 0, 0, 600_000_001, "unknown", id="past-age-at-encoding"),
+])
+def test_paired_budget_spans_checkpoint_and_encoding(sibling, monkeypatch, read_ms, checkpoint_ns, wall_ms,
+                                                    encode_ns, outcome):
+    r = sibling
+    fetch, get, encode = r.fetch, r.source.objects.get, order_wire._request
+    elapsed = 0
+    steps = []
+
+    def delayed(digest):
+        nonlocal elapsed
+        # Charge only the first archive check after the paired read.
+        r.source.objects.get = get
+        elapsed += checkpoint_ns
+        r.now += timedelta(milliseconds=wall_ms)
+        steps.append("checkpoint")
+        return get(digest)
+
+    def read():
+        nonlocal elapsed
+        pair, evidence = fetch()
+        # Separate the two-second freshness constraint from the reservation.
+        window = replace(pair.window, end=pair.window.start + timedelta(seconds=3))
+        # The simulated read advances either UTC alone or both clocks by 1.4 s.
+        elapsed += read_ms * 1_000_000
+        r.source.objects.get = delayed
+        return replace(pair, window=window), evidence
+
+    def request(intent, method):
+        nonlocal elapsed
+        raw = encode(intent, method)
+        if method == "POST":
+            elapsed += encode_ns
+            steps.append("encoding")
+        return raw
+
+    r.fetch = read
+    monkeypatch.setattr(order_wire, "_request", request)
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: elapsed)
+    before = len(r.calls)
+    result = r.step(r.cutoff)
+    assert steps == (["checkpoint"] if outcome == "ready" else ["checkpoint", "encoding"])
+    if outcome == "pending":
+        assert result == "pending" and r.calls[before:] == ["GET", "POST"]
+        assert ex.halted(r.db, r.binding) is None
+        assert ex._delivery(r.db, r.command).attempted_at == r.now
+    else:
+        assert result == "held" and r.calls[before:] == ["GET"]
+        assert ex.halted(r.db, r.binding) == "stage_evidence"
+        assert ex.status(r.db, r.binding, r.command) == outcome
+        if outcome == "unknown":
+            assert dispatch.lookup_pending(r.db, r.binding, r.peer, lambda: r.now) == "unknown"
+            assert r.calls[before:] == ["GET", "GET"]
+
+
+@pytest.mark.parametrize("when", ["marker", "encoding"])
+def test_earlier_caller_deadline_is_exclusive_while_pair_still_fresh(sibling, monkeypatch, when):
+    r = sibling
+    elapsed = [0]
+    fetch, get, encode = r.fetch, r.source.objects.get, order_wire._request
+
+    def delayed(digest):
+        if when == "marker":
+            elapsed[0] = 350_000_000
+        return get(digest)
+
+    def read():
+        result = fetch()
+        r.source.objects.get = delayed
+        return result
+
+    def request(intent, method):
+        raw = encode(intent, method)
+        if method == "POST" and when == "encoding":
+            elapsed[0] = 350_000_000
+        return raw
+
+    r.fetch = read
+    monkeypatch.setattr(order_wire, "_request", request)
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: elapsed[0])
+    before = len(r.calls)
+    assert r.step(r.now + timedelta(milliseconds=350)) == "held"
+    assert elapsed == [350_000_000] and r.calls[before:] == ["GET"]
+    assert ex.halted(r.db, r.binding) == "stage_evidence"
+    assert ex.status(r.db, r.binding, r.command) == ("ready" if when == "marker" else "unknown")
+
+
+def test_later_utc_sample_tightens_the_budget_after_commit(sibling, monkeypatch):
+    r = sibling
+    start = r.pair().window.start
+    later = r.now + timedelta(milliseconds=450)
+    ticks = iter((start, r.now))
+    encode = order_wire._request
+    elapsed = 0
+
+    def request(intent, method):
+        nonlocal elapsed
+        raw = encode(intent, method)
+        if method == "POST":
+            elapsed += 200_000_000
+        return raw
+
+    # UTC advanced to 1.85 s at the marker. Then it stalled during encoding.
+    # Neither the first monotonic reading nor the 1.4 s receipt alone catches this.
+    monkeypatch.setattr(order_wire, "_request", request)
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: elapsed)
+    before = len(r.calls)
+    result = dispatch.step(r.db, r.binding, r.plan, r.peer, r.reader, lambda: next(ticks, later),
+                           stage_source=r.source)
+    assert elapsed == 200_000_000 and result == "held"
+    assert r.calls[before:] == ["GET"] and ex.halted(r.db, r.binding) == "stage_evidence"
+    assert ex.status(r.db, r.binding, r.command) == "unknown"
+    assert ex._delivery(r.db, r.command).attempted_at == later
+
+
 def test_final_storage_read_stays_inside_the_freshness_budget(sibling, monkeypatch):
     r = sibling
     elapsed = [0]
