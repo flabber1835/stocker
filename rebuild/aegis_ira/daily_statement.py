@@ -53,7 +53,7 @@ class Statement(guard.Record):
 
 
 def verify(statement: Statement, plan: guard.Plan, charges, *, earliest: datetime,
-           observed: datetime, used: set[str]) -> None:
+           observed: datetime, used: set[str], paired=False) -> None:
     """Consume posting identities only after every accrued type matches exactly."""
     try:
         statement = Statement.model_validate(statement)
@@ -75,6 +75,10 @@ def verify(statement: Statement, plan: guard.Plan, charges, *, earliest: datetim
                 pending[code] = amount.copy_negate()
         keys = set()
         for debit in statement.debits:
+            if paired:
+                from . import inventory
+
+                inventory._activity_key(debit.key)
             # Alpaca's REG and the original simulator's SEC settle one accrual.
             charge = "SEC" if debit.subtype == "REG" else debit.subtype
             if (debit.key in used or debit.key in keys or not start <= debit.created <= observed

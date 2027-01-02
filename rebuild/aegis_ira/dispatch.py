@@ -294,6 +294,40 @@ def _time(clock):
         return None
 
 
+class _PairedClock:
+    """Keep raw timestamps for the journal and a conservative age for vetoes."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.samples = []
+        self.last = None
+
+    def _tick(self):
+        tick = monotonic_ns()
+        if self.last is not None and tick < self.last:
+            raise guard._Hold("stale")
+        self.last = tick
+        return tick
+
+    def __call__(self):
+        tick = self._tick()
+        wall = self.clock()
+        if not guard._utc(wall) or (self.samples and wall < self.samples[-1][0]):
+            raise guard._Hold("stale")
+        self.samples.append((wall, tick))
+        return wall
+
+    def bound(self):
+        # At most five samples. Use the latest implied time, so overlapping
+        # advances of the two clocks never consume the same interval twice.
+        try:
+            tick = self._tick()
+            return max(wall + timedelta(microseconds=(tick - anchor + 999) // 1000)
+                       for wall, anchor in self.samples)
+        except (guard._Hold, OverflowError):
+            return None
+
+
 def _send_proof(ledger, transaction, binding, command, attempted):
     # A callback can outlive the connection and its gate lock. Never reconnect to finish a send.
     rows = ledger.execute("""
@@ -329,7 +363,8 @@ class _Handoff:
         self.sent = None
 
     def __call__(self):
-        started = monotonic_ns() if self.compound else None
+        paired = type(self.clock) is _PairedClock
+        started = monotonic_ns() if self.compound and not paired else None
         now = _time(self.clock)
         try:
             self.proof()
@@ -339,8 +374,8 @@ class _Handoff:
         elapsed = monotonic_ns() - started if started is not None else 0
         if now is None or not self.stamp <= now < self.end or elapsed < 0:
             raise guard._Hold("stale")
-        final = now + timedelta(microseconds=(elapsed + 999) // 1000)
-        if final >= self.end or final > self.deadline:
+        final = self.clock.bound() if paired else now + timedelta(microseconds=(elapsed + 999) // 1000)
+        if final is None or final >= self.end or final > self.deadline:
             raise guard._Hold("stale")
         if self.rotation_end is not None and final >= self.rotation_end:
             raise guard._Hold("rotation_capacity")
@@ -546,6 +581,10 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                     ex._stop(ledger, "recovery_capacity")
                     return "held"
             if binding.paired_daily is not None:
+                if (command.side == "sell" and _rotation(plan)
+                        and event.issued >= pacing.rotation_cutoff(plan, paired=True)):
+                    ex._stop(ledger, "rotation_capacity")
+                    return "held"
                 verify_stage = checkpoint.stage_guard(ledger, binding, event, remaining, stage_source, read)
             try:
                 existing = peer._read(command, "GET")
@@ -559,10 +598,12 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                 return ex._incident(ledger, ex._delivery(ledger, command), "unexpected_order", incoming=existing)
         needs_permission = command is not None and plan.reuse_posted and _rotation(plan)
         received = None
+        receipt_clock = clock
         try:
             if binding.paired_daily is None:
                 reading = guard.Evidence.model_validate(read())
             else:
+                clock = _PairedClock(clock)
                 reading, received, end = daily_pair.acquire(ledger, binding, plan, prefix, read, earliest, clock)
                 if send_before is not None:
                     _require(guard._utc(send_before))
@@ -602,8 +643,8 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
             # rolls back on expiry. The stop and earlier fills must survive.
             with db.transaction() as savepoint:
                 ex._confirm(ledger, plan, stage, *result, ())
-                final = _time(clock)
-                if (final is not None and attempted <= final <= end
+                final = clock.bound() if _time(clock) is not None else None
+                if (final is not None and attempted <= final < end
                         and final - reading.observed <= guard.EVIDENCE_AGE):
                     return "confirmed"
                 from psycopg import Rollback
@@ -623,6 +664,14 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
             verify_stage(ledger)
         if binding.compound and ex._gate(db, binding) is not None:
             return "held"
+        if received is not None:
+            bound = clock.bound()
+            if bound is None or bound >= send_before or bound > reading.observed + guard.EVIDENCE_AGE:
+                ex._stop(ledger, "stage_evidence")
+                return "held"
+            if rotation_end is not None and bound >= rotation_end:
+                ex._stop(ledger, "rotation_capacity")
+                return "held"
         marker, = ledger.execute("""
             UPDATE roth_execution.delivery AS d SET attempted=true,attempted_at=%s
             WHERE request=%s AND NOT attempted AND NOT retired
@@ -661,7 +710,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
         handoff = _Handoff(plan, reading, attempted, stamp, clock, send_before, rotation_end,
                            proof=proof, compound=binding.compound, command=command)
         try:
-            observation = _observe(command, peer, clock, handoff=handoff)
+            observation = _observe(command, peer, receipt_clock, handoff=handoff)
         except guard._Hold as exc:
             ex._stop(ledger, "rotation_capacity" if exc.args == ("rotation_capacity",) else "stage_evidence")
             return "held"

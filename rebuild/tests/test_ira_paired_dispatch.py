@@ -298,8 +298,11 @@ def test_paired_rotation_reserves_both_order_sweeps_before_selling(paired, at_cl
     # At two pages plus four polls, seven paired deliveries cost 161 calls
     # versus 147 without the sweeps. Include the replacement BIL stage.
     remaining = None if at_claim else 20
-    limit = r.cutoff - timedelta(seconds=310 if at_claim else 303)
+    # The PAPER trace and later sale floors must also fit. The former
+    # seven-second veto alone left only 303 seconds at the first sale.
+    limit = r.cutoff - timedelta(milliseconds=428960 if at_claim else 419960)
     assert pacing.rotation_cutoff(r.plan, remaining_sales=remaining, paired=True) == limit
+    assert limit < r.cutoff - timedelta(seconds=310 if at_claim else 303)
     assert limit < pacing.rotation_cutoff(r.plan, remaining_sales=remaining)
     before = len(r.calls)
     if at_claim:
@@ -315,3 +318,51 @@ def test_paired_rotation_reserves_both_order_sweeps_before_selling(paired, at_cl
         assert ex.status(r.db, r.binding, r.command) == "ready"
     assert ex.halted(r.db, r.binding) == "rotation_capacity"
     assert set(r.positions) == rotation.STOCKS and r.calls.count("POST") == 20
+
+
+@pytest.mark.parametrize("when", ["304s", "marker", "handoff", "enough"])
+def test_bil_sale_must_leave_time_for_the_whole_return(paired, monkeypatch, when):
+    r = paired
+    r.load(0, ("0", "1"))
+    r.stage("buy", 1)
+    r.load(1, ("0", "1"))
+    sell, = r.claim()
+    r.command = sell
+    limit = r.cutoff - timedelta(milliseconds=366978)
+    assert pacing.rotation_cutoff(r.plan, remaining_sales=1, paired=True) == limit
+    if when == "enough":
+        r.now = limit - rotation.READ - timedelta(seconds=1)
+        r.post(sell, r.fill(sell), None)
+        r.now = r.pacer.reserve(r.now, READ_COST, rotation.READ) + rotation.READ
+        assert r.step(r.cutoff) == "confirmed"
+        r.now += timedelta(seconds=7)
+        r.stage("buy", 20)
+        assert r.now < r.cutoff and r.calls.count("POST") == 22
+        assert set(r.positions) == rotation.STOCKS and ex.halted(r.db, r.binding) is None
+        return
+
+    # At 304 s the original veto admitted the sale, then stopped before buy 18.
+    r.now = r.cutoff - timedelta(seconds=304) if when == "304s" else limit - timedelta(microseconds=1)
+    ticks = [0]
+    get = r.source.objects.get
+    fetch = r.fetch
+    reads = []
+
+    def delayed(digest):
+        reads.append(digest)
+        if len(reads) == (1 if when == "marker" else 2):
+            ticks[0] += 1  # One nanosecond rounds up to the exclusive deadline.
+        return get(digest)
+
+    def observe():
+        result = fetch()
+        r.source.objects.get = delayed
+        return result
+
+    r.fetch = observe
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: ticks[0])
+    before = len(r.calls)
+    assert r.step(r.cutoff) == "held" and r.calls[before:] == ["GET"]
+    assert ex.halted(r.db, r.binding) == "rotation_capacity"
+    assert ex.status(r.db, r.binding, sell) == ("unknown" if when == "handoff" else "ready")
+    assert set(r.positions) == {"BIL"} and ticks[0] == int(when != "304s")

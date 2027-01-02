@@ -118,6 +118,42 @@ def test_claim_before_quiet_minute_cannot_explain_an_early_order(paired):
         assert _run(cold, r.binding, source, pair) == ("held", 0)
 
 
+@pytest.mark.parametrize("restored", [False, True])
+def test_old_rotation_claim_at_new_deadline_cannot_explain_a_sale(paired, monkeypatch, restored):
+    r = paired
+    r.load(0, ("0", "1"))
+    r.stage("buy", 1)
+    r.load(1, ("0", "1"))
+    claim = pacing.rotation_cutoff(r.plan, paired=True)
+    limit = pacing.rotation_cutoff(r.plan, remaining_sales=1, paired=True)
+    assert claim < limit < r.cutoff - timedelta(seconds=303)
+    r.now = claim - 1500 * MS
+
+    def legacy(plan, *, remaining_sales=None, paired=False):
+        assert paired and plan == r.plan
+        return r.cutoff - timedelta(seconds=310 if remaining_sales is None else 303)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pacing, "rotation_cutoff", legacy)
+        r.command, = r.claim()
+        assert r.now == claim
+        if restored:
+            pair = _sample(r, (r.command,))
+            assert ex._delivery(r.db, r.command).attempted_at < limit
+    if restored:
+        with _cold(r, r.source) as cold:
+            assert _run(cold, r.binding, r.source, pair) == ("held", 0)
+            with monkeypatch.context() as patch:
+                patch.setattr(pacing, "rotation_cutoff", legacy)
+                assert _run(cold, r.binding, r.source, pair) == ("held", 1)
+    else:
+        r.now += 1500 * MS
+        before = r.calls.copy()
+        assert r.step(r.cutoff) == "held" and r.calls == before
+        assert ex.halted(r.db, r.binding) == "rotation_capacity"
+        assert ex.status(r.db, r.binding, r.command) == "ready"
+
+
 def test_prior_fill_leaves_no_time_for_next_defensive_sale(paired):
     r = paired
     r.load(0)

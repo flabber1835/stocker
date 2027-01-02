@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ import pytest
 
 from aegis_ira import broker, execution as ex, inventory, vault
 from stocker_batch.planning import closing_calendar
+from stocker_batch.postgres import canonical_json
 from test_ira_paired_dispatch import READ_COST, midday_transfers, paired
 from test_ira_reentry import forbidden, run, state
 from test_ira_reentry_reads import _body
@@ -26,8 +28,92 @@ def _pin(r):
                               pair=r.pair(start=r.cutoff))
 
 
+def _check_capture_reads(x, original, monkeypatch):
+    """Exercise both rotations and their posted charges without building another three-day ledger."""
+    counts = {x.binding.first: 20, x.plan.close: 21, x.plan.opening: 21}
+    execute = ex._Ledger.execute
+    openings, joins = [], []
+
+    def read(ledger, sql, args=None):
+        query = " ".join(sql.lower().split())
+        if "from roth_execution.openings where account=" in query:
+            openings.append(args)
+        if "from roth_execution.delivery where request=" in query:
+            pytest.fail("Capture fetched a single delivery")
+        cursor = execute(ledger, sql, args)
+        if "join roth_execution.delivery d using(request)" not in query:
+            return cursor
+        assert query.endswith("limit %s")
+        joins.append(args)
+        # Return the newest fill first so the fee replay has to reconstruct the command order.
+        rows = sorted(cursor.fetchall(), key=lambda row: row[7], reverse=True)
+        if fault and args[1] == x.plan.close:
+            _damage_deliveries(rows, fault)
+        return SimpleNamespace(fetchall=lambda: rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ex._Ledger, "execute", read)
+        fault = None
+        for db in (x.db, x.db, x.cold):
+            openings.clear()
+            joins.clear()
+            assert ex.capture(db, x.binding) == original
+            assert openings == [(x.binding.account, day) for day in counts]
+            assert joins == [(x.binding.account, day, count + 1) for day, count in counts.items()]
+        for fault in ("drop", "duplicate", "substitute", "client", "broker", "accrual", "timing"):
+            with pytest.raises(ValueError):
+                ex.capture(x.db, x.binding)
+
+
+def _damage_deliveries(rows, fault):
+    if fault == "drop":
+        rows.pop()
+    elif fault == "duplicate":
+        rows.append(rows[0])
+    else:
+        row = list(rows[0])
+        if fault == "substitute":
+            row[0] = "f" * 64
+        elif fault == "client":
+            row[1] = rows[1][1]
+        elif fault == "broker":
+            row[5] = rows[1][5]
+        elif fault == "accrual":
+            seen = json.loads(row[6])
+            seen["daily"]["cat"] = "0.02"
+            row[6] = json.dumps(seen)
+        else:
+            assert fault == "timing"
+            row[7] = row[8] + timedelta(microseconds=1)
+        rows[0] = tuple(row)
+
+
+def _check_reused_debit(x, history):
+    # Two valid CAT amounts on different days must still have distinct identities.
+    earlier, later = [event["statement"] for event in history if event.get("statement")]
+    prior = next(row for row in earlier["debits"] if row["subtype"] == "CAT")
+    current = next(row for row in later["debits"] if row["subtype"] == "CAT")
+    assert prior["net"] == current["net"] and prior["key"] != current["key"]
+    current["key"] = prior["key"]
+    _check_false_statement(x, later, idle=False)
+
+
+def _check_false_statement(x, later, *, idle):
+    assert x.db.execute("""
+        UPDATE roth_execution.history SET event=jsonb_set(event,'{statement}',%s)
+        WHERE event->'plan'->>'opening'=%s AND event->'statement'->>'effective'=%s
+    """, (Jsonb(later), x.plan.opening.isoformat(), x.plan.close.isoformat())).rowcount == 1
+    assert x.db.execute("""
+        UPDATE roth_execution.openings SET statement_hash=%s WHERE opening=%s
+    """, (sha256(canonical_json(later)).hexdigest(), x.plan.opening)).rowcount == 1
+    # The day's own pin still matches. Cross-day settlement must fail.
+    assert (ex.lookup(x.db, x.binding, x.plan) == ()) == idle
+    with pytest.raises(ValueError, match="Unverified simulated fee statement"):
+        ex.capture(x.db, x.binding)
+
+
 @pytest.mark.parametrize("code,alternate", [("REG", "SEC"), ("SEC", "REG")])
-def test_regulatory_posting_survives_reentry_with_its_original_label(paired, code, alternate):
+def test_regulatory_posting_survives_reentry_with_its_original_label(paired, code, alternate, monkeypatch):
     r = paired
     r.load(0)
     r.stage("buy", 20)
@@ -48,6 +134,7 @@ def test_regulatory_posting_survives_reentry_with_its_original_label(paired, cod
         history = json.loads(original)["history"]["history"]
         postings = [d for e in history if e.get("statement") for d in e["statement"]["debits"]]
         assert [d for d in postings if d["key"] == debit.key] == [debit.model_dump(mode="json")]
+        _check_capture_reads(x, original, monkeypatch)
         assert run(x, restored=True) == "matched_held" and run(x) == "matched"
         for both in (False, True):
             bad = deepcopy(x.pair)
@@ -57,6 +144,8 @@ def test_regulatory_posting_survives_reentry_with_its_original_label(paired, cod
                 row["activity_sub_type"] = alternate
             assert run(x, restored=True, read=lambda: bad) == "held"
         assert ex.capture(x.cold, x.binding) == ex.capture(x.db, x.binding) == original
+        _check_reused_debit(x, history)
+        assert ex.capture(x.cold, x.binding) == original
     assert r.calls == calls
 
 
@@ -175,6 +264,43 @@ def _two_pages(pair, count):
 
     return replace(pair, first=split(pair.first), second=split(pair.second),
                    window=replace(pair.window, pages=2, calls=READ_COST + 2))
+
+
+def test_rotation_fees_cannot_carry_into_an_idle_opening(paired):
+    r = paired
+    targets = ("1", "0", "0", "0")
+    r.load(0, targets)
+    r.stage("buy", 20)
+    r.load(1, targets)
+    r.stage("sell", 20)
+    r.stage("buy", 1)
+    calls = r.calls.copy()
+    assert calls.count("POST") == 41
+    for index in (2, 3):
+        r.load(index, targets)
+        assert r.statement.complete and r.statement.effective == r.plan.close
+        if index == 2:
+            cat, sec = r.statement.debits
+            assert (cat.net, sec.net) == (D("-.01"), D("-2.58"))
+        else:
+            assert not r.statement.debits
+        r.now = r.earliest
+        assert r.stage("idle", 0) == ()
+        assert r.positions == {"BIL": D("1249.964")} and r.cash == r.power == 1
+    with _pin(r) as x:
+        original = ex.capture(x.db, x.binding)
+        assert run(x, restored=True) == "matched_held" and run(x) == "matched"
+        assert state(x.db) == state(x.cold) == (None, False, 5)
+        assert ex.capture(x.cold, x.binding) == ex.capture(x.db, x.binding) == original
+        # Even with fresh identifiers, the original rotation fees cannot post a second time.
+        false = r.statement.model_dump(mode="json")
+        close = closing_calendar(r.plan.close).session_close(r.plan.close).to_pydatetime()
+        for debit in (cat, sec):
+            false["debits"].append(dict(debit.model_dump(mode="json"), key=f"{r.plan.close}::{debit.subtype}",
+                                        created=close.isoformat().replace("+00:00", "Z")))
+        _check_false_statement(x, false, idle=True)
+        assert ex.capture(x.cold, x.binding) == original
+    assert r.calls == calls
 
 
 def test_older_posting_and_midday_transfers_across_idle_days(paired):
