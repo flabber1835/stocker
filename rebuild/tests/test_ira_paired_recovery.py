@@ -1,6 +1,7 @@
 """Compare fresh synthetic account reads with active and fenced daily-fee ledgers."""
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 from types import SimpleNamespace
@@ -9,9 +10,9 @@ import psycopg
 from psycopg.types.json import Jsonb
 import pytest
 
-from aegis_ira import broker, checkpoint, execution as ex, reentry, vault
+from aegis_ira import broker, checkpoint, execution as ex, inventory, reentry, vault
 from stocker_batch.planning import closing_calendar
-from test_ira_paired_dispatch import NUMBER, READ_COST, paired
+from test_ira_paired_dispatch import NUMBER, READ_COST, midday_transfers, paired
 from test_ira_reentry import forbidden, run, state
 from test_ira_reentry_reads import _body
 from test_ira_roundtrip import PRICE, READ
@@ -50,6 +51,11 @@ def test_paired_recovery_uses_the_first_statement_on_both_ledgers(paired):
         original = ex.capture(x.db, x.binding)
         assert state(x.cold) == state(x.db) == (None, False, 2)
         assert run(x, restored=True) == "matched_held"
+        for count in (100, 199, 200):
+            pages = _two_pages(x.pair, count)
+            assert run(x, restored=True, read=lambda: pages) == ("matched_held" if count < 200 else "held")
+            unreserved = replace(pages, window=x.pair.window)
+            assert run(x, restored=True, read=lambda: unreserved) == "held"
         # Each damaged pair agrees internally. Comparison must use independent journal facts.
         for fault in ("omitted", "rekeyed", "clock", "duplicate", "lost_sale", "changed_split", "accrual"):
             bad = deepcopy(x.pair)
@@ -115,6 +121,71 @@ def test_paired_recovery_cannot_certify_or_clear_a_stop(paired, fault):
         stop = {"manual": "manual", "transfer": "transfer_review"}.get(fault, "reentry")
         assert state(x.db) == (stop, False, 0)
     assert r.calls.count("POST") == 1
+
+
+def _two_pages(pair, count):
+    """Subdivide a prior buy at one price and time, keeping every cumulative poll exact."""
+    def split(batch):
+        reply, = (r for r in batch.replies if r.kind == "activities")
+        rows = deepcopy(reply.body.rows)
+        assert len(rows) == 83
+        early = rows[0]
+        assert early["type"] == "partial_fill" and early["side"] == "buy"
+        extra, unit = count - len(rows), D(".000001")
+        total = D(early["cum_qty"]) + D(early["leaves_qty"])
+        prefix = [dict(early, id=f"split::{i}", qty=str(unit), cum_qty=str(i * unit),
+                       leaves_qty=str(total - i * unit)) for i in range(1, extra + 1)]
+        early["qty"] = str(D(early["qty"]) - extra * unit)
+        rows = prefix + rows
+        mid = reply.sent + (reply.received - reply.sent) / 2
+        first = replace(reply, received=mid, body=inventory.Page(None, rows[:100]))
+        second = replace(reply, sent=mid, body=inventory.Page(rows[99]["id"], rows[100:]))
+        rest = tuple(r for r in batch.replies if r.kind != "activities")
+        return replace(batch, replies=(*rest, first, second))
+
+    return replace(pair, first=split(pair.first), second=split(pair.second),
+                   window=replace(pair.window, pages=2, calls=READ_COST + 2))
+
+
+def test_older_posting_and_midday_transfers_across_idle_days(paired):
+    r = paired
+    targets = ("0", "0", "0")
+    r.load(0, targets)
+    r.stage("buy", 1)
+    r.load(1, targets)
+    debit, = r.statement.debits
+    # The first day's fee posts at 09:31 on the second day, inside both comparisons.
+    later = debit.model_copy(update={"created": r.start - timedelta(minutes=1)})
+    r.statement = r.statement.model_copy(update={"debits": (later,)})
+    r.now = r.earliest
+    r.stage("idle", 0)
+    r.load(2, targets)
+    assert not r.statement.debits
+    r.now = r.earliest
+    r.stage("idle", 0)
+    assert r.cash == r.power == D(".99")
+    calls = r.calls.copy()
+    with _pin(r) as x:
+        original = ex.capture(x.db, x.binding)
+        assert run(x, restored=True) == "matched_held" and run(x) == "matched"
+        for fault in ("lost", "changed-day", "transfer"):
+            p = deepcopy(x.pair)
+            for batch in p.first, p.second:
+                rows = _body(batch, "activities").rows
+                fee, = rows
+                assert fee["id"] == debit.key
+                if fault == "lost":
+                    rows.clear()
+                if fault == "changed-day":
+                    fee["date"] = str(r.plan.close)
+            if fault == "transfer":
+                midday_transfers(p, r.plan.close)
+                assert len(_body(p.first, "activities").rows) == 3
+            assert run(x, restored=True, read=lambda: p) == "held"
+        assert ex.capture(x.cold, x.binding) == ex.capture(x.db, x.binding) == original
+        assert run(x, read=lambda: p) == "held" and ex.halted(r.db, r.binding) == "transfer_review"
+        assert r.stores["pins"].latest() == x.source.expected
+    assert r.calls == calls and calls.count("POST") == 1
 
 
 @pytest.mark.parametrize("pin_at", ["partial", "filled"])

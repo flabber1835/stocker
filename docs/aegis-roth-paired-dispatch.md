@@ -37,8 +37,9 @@ selection, a transfer clearance, the IRA subtype or a right to trade.
    Reject unknown orders, transfers, missing fields, reserved shares,
    open orders and any extraneous holdings. Never substitute fresh market
    valuations for the decision prices.
-3. Read activities from one second before the prior close to include a
-   debit created exactly at that close. Require every previous-session
+3. On formation, read activities and all orders from one second before
+   the prior close. On later dates start one second before the prior
+   regular open, as detailed below. Require every previous-session
    posting to match the first claim's independently checked daily statement
    including subtype, ID, date, creation time and amount. Never consume
    them again. Reject unsupported activity including dividends on this
@@ -92,3 +93,41 @@ rounding, later posting, missing and conflicting records, moving display
 values, outside transfers, stale reads, restart, recovery and rejection of
 a bare callback. Test with disposable PostgreSQL and require the new
 cases in offline CI.
+
+## Overlap consecutive account reads
+
+A morning comparison followed by a query starting at the closing bell
+missed a simulated midday withdrawal and equal deposit. Both pending
+amounts and the net cash change were zero. For the paired daily simulation
+use the exchange calendar and the binding's first session to set the
+exclusive lower bound above. Enforce it for both unfiltered
+[activity histories](https://docs.alpaca.markets/us/reference/getaccountactivities-2)
+and both [all-status order histories](https://docs.alpaca.markets/us/reference/getallorders-1)
+on each delivery, final confirmation, late comparison and fenced restore.
+Activity inclusion follows creation time. Orders use submission time.
+An independent report of a transfer still stops admission earlier.
+
+For every later session verify the confirmed immediate predecessor, its
+complete fills and its statement against the journal. Match the last
+stage and ordered receipt events up to the current first claim. Verify
+that each attempt followed its own claim and earlier outcomes, and that
+the current claim used evidence no older than the final prior observation.
+A restored read must reach the same result without sending any orders.
+Include debits from that older statement only when created inside the overlap. Require
+the current statement to identify the predecessor plan. Reconcile the two
+days' order identities, executions and posted fees once. Only the current
+day's prefix changes today's starting cash, fee accrual and positions.
+Prior holdings may have exited. Keep their orders in the proof without
+requiring those securities to be eligible for new purchases. Do not allow
+a symbol or identity conflict, an unexpected row, a shortened query or a
+missing receipt. The existing two-page budget, two-second deadline and
+rules for incomplete evidence remain in force. No extra broker calls
+or silent truncation are permitted.
+
+This protects against events returned in the overlapping ranges. It
+cannot prove an unreported pending transfer, backdated changes outside
+the ranges, original per-fill activity IDs beyond the current pair,
+completeness of a provider's response or coverage before
+the original confirmation. Keep settlement and transfer evidence separate.
+The tests use synthetic accounts only. No LIVE permission, installed
+reader, account setting or archive format changes.
