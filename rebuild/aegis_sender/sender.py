@@ -8,7 +8,7 @@ from time import monotonic_ns
 from typing import Literal
 from uuid import UUID
 
-from aegis_ira import broker, guard, guard_journal
+from aegis_ira import broker, guard, guard_journal, pacing
 from stocker_batch.postgres import canonical_json
 
 from . import ledger, response
@@ -118,6 +118,8 @@ def submit(db, plan: guard.Plan, evidence: guard.Evidence, channel: Channel, *,
         exchange = _channel(channel, cmd.account)
         expiry = min(e.observed, *(q.observed for q in e.inventory)) + guard.EVIDENCE_AGE
         end = min(cutoff, guard.opening_window(plan.close, plan.opening)[1])
+        if decision.stage == "buy":
+            end = min(end, pacing.formation_window(plan).start_before)
         marked = timer.read()
         timer.check(expiry, end)
     except Exception:

@@ -1,5 +1,7 @@
 # 5.88 · Elapsed evidence time and paired rotation capacity
 
+For the first cash-funded basket see [formation timing](aegis-roth-formation-window.md).
+
 This design applies only to the disarmed simulator and the matching offline
 recovery comparison. It gives no permission to connect a sender, change a
 schedule, reuse sale proceeds or trade. The existing [opening capacity

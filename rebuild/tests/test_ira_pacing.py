@@ -10,7 +10,7 @@ import pytest
 from aegis_ira import guard
 from aegis_ira.guard import Line
 from aegis_ira.guard_exercise import sample
-from aegis_ira.pacing import Pacer, Window, read_cost, rotation_cutoff, schedule
+from aegis_ira.pacing import Pacer, Window, formation_window, read_cost, rotation_cutoff, schedule
 from aegis_timing import EMPIRICAL
 
 
@@ -240,6 +240,50 @@ def test_rotation_veto_rejects_nonrotation(remaining):
                       plan.model_copy(update=dict(lines=idle))):
         with pytest.raises(ValueError, match="Expected a rotation"):
             rotation_cutoff(candidate, remaining_sales=remaining)
+
+
+@pytest.mark.parametrize("buys,start_ms", [(1, 144500), (2, 174538), (20, 469329), (21, 481758)])
+def test_cash_basket_carries_every_later_veto_into_the_start(buys, start_ms):
+    plan = _plan(False)
+    limits = formation_window(plan.model_copy(update={"lines": plan.lines[-buys:]}))
+    assert limits.start_before == END - timedelta(milliseconds=start_ms)
+    read = 1.5 * SECOND
+    pacer = Pacer(CLOSE, OPENING, restart_at=limits.start_before - US)
+    now = pacer.reserve(limits.start_before - US, 17, read) + read
+    assert now == limits.claim_before - US
+    now += 7 * SECOND
+    earliest = now
+    for index in range(buys):
+        fill = timedelta(seconds=EMPIRICAL[index % len(EMPIRICAL)])
+        send = pacer.reserve(max(now, earliest) + SECOND / 2, 23, read + fill + 4 * SECOND) + read
+        remaining = buys - index
+        assert send < limits.handoff_before(remaining)
+        # Restart the independent seven-second request test at this exact handoff.
+        retry = Pacer(CLOSE, OPENING, restart_at=send)
+        finish = send
+        for calls in [23] * remaining + [17]:
+            finish = retry.reserve(finish, calls, 7 * SECOND) + 7 * SECOND
+        assert finish < END
+        earliest = send + fill + timedelta(milliseconds=10409) - read
+        now = send + fill + 4 * SECOND
+    assert finish == END - US
+    assert pacer.reserve(now, 17, read) + read < END
+    assert limits.handoff_before(1) == END - 74 * SECOND
+
+
+@pytest.mark.parametrize("remaining", [None, False, True, 0, -1, 22, 1.0])
+def test_formation_requires_the_exact_unfinished_suffix(remaining):
+    with pytest.raises(ValueError, match="formation suffix"):
+        formation_window(_plan(False)).handoff_before(remaining)
+
+
+def test_formation_cannot_reclassify_an_invested_account_or_a_rotation():
+    plan = _plan(False)
+    for change in ({"start": D(1)}, {"buy": D(0)}):
+        with pytest.raises(ValueError, match="initial purchases"):
+            formation_window(plan.model_copy(update={"lines": (plan.lines[0].model_copy(update=change),)}))
+    with pytest.raises(ValueError, match="initial purchases"):
+        formation_window(_plan(True))
 
 
 def test_rotation_veto_rejects_bad_universe_or_invalid_calendar():

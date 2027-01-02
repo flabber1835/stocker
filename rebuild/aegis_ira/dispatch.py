@@ -83,6 +83,12 @@ def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, n
             ex._stop(ledger, "transfer_review")
             return None
         if row is None:
+            if binding.paired_daily is not None and plan.opening == binding.first:
+                ex._bound(binding, plan)
+                _require(guard.evaluate(plan, evidence, now).stage == "buy")
+                if now >= pacing.formation_window(plan).claim_before:
+                    ex._stop(ledger, "formation_capacity")
+                    return None
             reason = _sale_hold(binding, plan, evidence, now, eligible)
             if reason:
                 ex._stop(ledger, reason)
@@ -342,17 +348,29 @@ def _send_proof(ledger, transaction, binding, command, attempted):
         raise guard._Hold("stopped")
 
 
+@dataclass(frozen=True)
+class _Capacity:
+    before: datetime
+    reason: str
+
+    def expired(self, ledger, stamp):
+        if stamp < self.before:
+            return False
+        ex._stop(ledger, self.reason)
+        return True
+
+
 class _Handoff:
     """Check the simulated send after encoding and keep the actual attempt time."""
 
-    def __init__(self, plan, reading, attempted, stamp, clock, send_before, rotation_end, *, proof, compound, command):
+    def __init__(self, plan, reading, attempted, stamp, clock, send_before, limit, *, proof, compound, command):
         self.command = command
         _, end = guard.opening_window(plan.close, plan.opening)
         oldest = min((reading.observed, *(q.observed for q in reading.inventory)))
         # Any required permission postdates this inventory and cannot extend its life.
         self.deadline = oldest + guard.EVIDENCE_AGE
         self.end = end if send_before is None else min(end, send_before)
-        self.rotation_end = rotation_end
+        self.limit = limit
         self.attempted = attempted
         self.stamp = stamp
         self.clock = clock
@@ -375,8 +393,8 @@ class _Handoff:
         final = self.clock.bound() if paired else now + timedelta(microseconds=(elapsed + 999) // 1000)
         if final is None or final >= self.end or final > self.deadline:
             raise guard._Hold("stale")
-        if self.rotation_end is not None and final >= self.rotation_end:
-            raise guard._Hold("rotation_capacity")
+        if self.limit is not None and final >= self.limit.before:
+            raise guard._Hold(self.limit.reason)
         self.sent = now
 
     def record(self, ledger, command):
@@ -540,6 +558,7 @@ def _pending(ledger, binding, command, delivery, state, *, rows=None):
 
 def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_source):
     verify_stage = None
+    limit = None
     with ex._locked(db, binding, fixture=True, probe=True) as ledger:
         state = _current(ledger, binding, plan)
         event, prefix, remaining, earliest = state
@@ -579,7 +598,13 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                     ex._stop(ledger, "recovery_capacity")
                     return "held"
             if binding.paired_daily is not None:
-                if (command.side == "sell" and _rotation(plan)
+                if plan.opening == binding.first:
+                    window = pacing.formation_window(plan)
+                    if event.issued >= window.claim_before:
+                        ex._stop(ledger, "formation_capacity")
+                        return "held"
+                    limit = _Capacity(window.handoff_before(len(remaining)), "formation_capacity")
+                elif (command.side == "sell" and _rotation(plan)
                         and event.issued >= pacing.rotation_cutoff(plan, paired=True)):
                     ex._stop(ledger, "rotation_capacity")
                     return "held"
@@ -652,15 +677,13 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                 raise Rollback(savepoint)
             ex._stop(ledger, "stage_evidence")
             return "held"
-        # Only an untouched sale consumes this budget. Pending orders above must
-        # still be reconciled, even after the placement window or a durable stop.
-        rotation_end = None
+        # Capacity only restricts untouched commands. Pending orders above
+        # still require reconciliation after a deadline or a durable stop.
         if command.side == "sell" and _rotation(plan):
-            rotation_end = pacing.rotation_cutoff(plan, remaining_sales=len(remaining),
-                                                  paired=binding.paired_daily is not None)
-            if attempted >= rotation_end:
-                ex._stop(ledger, "rotation_capacity")
-                return "held"
+            limit = _Capacity(pacing.rotation_cutoff(plan, remaining_sales=len(remaining),
+                                                     paired=binding.paired_daily is not None), "rotation_capacity")
+        if limit is not None and limit.expired(ledger, attempted):
+            return "held"
         if verify_stage is not None:
             verify_stage(ledger)
         if binding.compound and ex._gate(db, binding) is not None:
@@ -670,8 +693,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
             if bound is None or bound >= send_before or bound > reading.observed + guard.EVIDENCE_AGE:
                 ex._stop(ledger, "stage_evidence")
                 return "held"
-            if rotation_end is not None and bound >= rotation_end:
-                ex._stop(ledger, "rotation_capacity")
+            if limit is not None and limit.expired(ledger, bound):
                 return "held"
         marker, = ledger.execute("""
             UPDATE roth_execution.delivery AS d SET attempted=true,attempted_at=%s
@@ -699,8 +721,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                 or (send_before is not None and stamp >= send_before)):
             ex._stop(ledger, "stage_evidence")
             return "held"
-        if rotation_end is not None and stamp >= rotation_end:
-            ex._stop(ledger, "rotation_capacity")
+        if limit is not None and limit.expired(ledger, stamp):
             return "held"
 
         def proof():
@@ -708,12 +729,12 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                 verify_stage(ledger, marker=marker)
             _send_proof(ledger, transaction, binding, command, attempted)
 
-        handoff = _Handoff(plan, reading, attempted, stamp, clock, send_before, rotation_end,
+        handoff = _Handoff(plan, reading, attempted, stamp, clock, send_before, limit,
                            proof=proof, compound=binding.compound, command=command)
         try:
             observation = _observe(command, peer, receipt_clock, handoff=handoff)
         except guard._Hold as exc:
-            ex._stop(ledger, "rotation_capacity" if exc.args == ("rotation_capacity",) else "stage_evidence")
+            ex._stop(ledger, limit.reason if limit is not None and exc.args == (limit.reason,) else "stage_evidence")
             return "held"
         finally:
             handoff.record(ledger, command)

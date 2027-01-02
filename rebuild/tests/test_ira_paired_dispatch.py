@@ -2,14 +2,14 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal as D
 
 import psycopg
 import pytest
 
 from aegis_ira import acquisition as acq, broker, checkpoint, daily_fees, daily_pair, dispatch, execution as ex
-from aegis_ira import guard, inventory, pacing, reentry, reentry_reads as reads
+from aegis_ira import guard, inventory, order_wire, pacing, reentry, reentry_reads as reads
 from stocker_batch.planning import closing_calendar
 import test_ira_daily_fees as daily
 from test_ira_inventory import MS, NUMBER, read as template
@@ -159,6 +159,114 @@ def paired(disposable_database, disposable_databases, monkeypatch):
     with psycopg.connect(disposable_database, autocommit=True) as db:
         yield Paired(db, disposable_databases, order_protocol=daily_fees.PROTOCOL,
                      stock_return="proportional-v1", paired_daily="net-accrual-v1")
+
+
+@pytest.mark.parametrize("minutes", [3, 8])
+def test_from_cash_with_19_stocks_and_bill_needs_time_before_claim(paired, monkeypatch, minutes):
+    from test_ira_defensive import Defensive
+
+    # One cooling slot. Use the original 19-name model without the full-investment override.
+    r = paired
+    monkeypatch.setattr(rotation.mandate, "NAMES", rotation.NAMES[:-1])
+    data, _ = rotation.mandate.model(date(2026, 12, 31), r.binding.first, 100, "a", "b")
+    r.prior_orders, r.prior_posts, r.offset, r.partials = [], [], 0, {}
+    Defensive.prepare(r, data, None)
+    r.qty = r.sold = D(0)
+    r.charges = {"CAT": D(0), "SEC": D(0)}
+    r.peer = order_wire.SimulatedOrders(r.binding.account, r.exchange, daily=True)
+    r.now += timedelta(minutes=minutes)
+    r.pacer = pacing.Pacer(r.plan.close, r.plan.opening, restart_at=r.now)
+    assert len(r.plan.lines) == 20 and r.plan.lines[-1].symbol == "BIL"
+    group = r.claim()
+    if minutes == 8:
+        assert group is None and not r.calls and not r.orders and not r.positions
+        assert ex.halted(r.db, r.binding) == "formation_capacity"
+        for table in ("openings", "history", "intents", "delivery"):
+            assert r.db.execute(f"SELECT count(*) FROM roth_execution.{table}").fetchone() == (0,)
+        return
+    assert len(group) == 20
+    r.now += timedelta(seconds=7)
+    for cmd in group:
+        r.now = max(r.now, r.earliest - rotation.READ) + 500 * MS
+        r.post(cmd, r.fill(cmd), None)
+    r.now = r.pacer.reserve(r.now, READ_COST, rotation.READ) + rotation.READ
+    assert r.step(r.cutoff) == "confirmed"
+    assert len(r.orders) == r.calls.count("POST") == 20 and len(r.positions) == 20 and "BIL" in r.positions
+    assert r.cash == r.power and r.cash + sum(r.positions.values()) * 100 + sum(r.charges.values()) == r.binding.capital
+    with r.publish() as cold:
+        assert ex.capture(cold, r.binding) == ex.capture(r.db, r.binding)
+        assert all(ex.status(cold, r.binding, cmd) == "filled" for cmd in group)
+
+
+@pytest.mark.parametrize("case", ["just_inside", "equal", "transfer", "trading", "stale"])
+def test_formation_deadline_preserves_claim_evidence_and_transfer_priority(paired, case):
+    r = paired
+    r.load(0)
+    now = pacing.formation_window(r.plan).claim_before
+    r.now = now - (timedelta(microseconds=1) if case == "just_inside" else timedelta())
+    evidence = r.evidence()
+    if case in ("trading", "stale"):
+        change = {"trading": True} if case == "trading" else {"observed": now - timedelta(seconds=3)}
+        with pytest.raises(ValueError):
+            dispatch.begin(r.db, r.binding, r.plan, evidence.model_copy(update=change), now)
+        assert ex.halted(r.db, r.binding) is None
+        return
+    if case == "transfer":
+        evidence = evidence.model_copy(update={"pending_transfer": True})
+    group = dispatch.begin(r.db, r.binding, r.plan, evidence, r.now)
+    if case == "just_inside":
+        assert len(group) == 20 and ex.halted(r.db, r.binding) is None
+    else:
+        assert group is None
+        assert ex.halted(r.db, r.binding) == ("transfer_review" if case == "transfer" else "formation_capacity")
+
+
+@pytest.mark.parametrize("when", ["inside", "boundary", "proof", "commit", "encoding"])
+def test_first_buy_preserves_time_for_the_whole_basket(paired, monkeypatch, when):
+    r = paired
+    r.load(0)
+    group = r.claim()
+    r.command = group[0]
+    end = pacing.formation_window(r.plan).handoff_before(len(group))
+    r.now = end if when == "boundary" else end - timedelta(microseconds=1)
+    elapsed = 0
+    fetch, get, encode = r.fetch, r.source.objects.get, order_wire._request
+
+    def archive(digest):
+        nonlocal elapsed
+        r.source.objects.get = get
+        if when == "proof":
+            elapsed = 1
+        if when == "commit":
+            r.now = end
+        return get(digest)
+
+    def read():
+        result = fetch()
+        r.source.objects.get = archive
+        return result
+
+    def delayed(command, method):
+        nonlocal elapsed
+        raw = encode(command, method)
+        if method == "POST" and when == "encoding":
+            elapsed = 1
+        return raw
+
+    r.fetch = read
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: elapsed)
+    monkeypatch.setattr(order_wire, "_request", delayed)
+    result = r.step(r.cutoff)
+    if when == "inside":
+        assert result == "pending" and r.calls == ["GET", "POST"]
+        return
+    assert result == "held" and r.calls == ["GET"]
+    assert ex.halted(r.db, r.binding) == "formation_capacity"
+    attempted = when in ("commit", "encoding")
+    assert ex.status(r.db, r.binding, r.command) == ("unknown" if attempted else "ready")
+    if attempted:
+        assert dispatch.lookup_pending(r.db, r.binding, r.peer, lambda: r.cutoff) == "unknown"
+        assert r.calls == ["GET", "GET"] and ex.halted(r.db, r.binding) == "formation_capacity"
 
 
 def test_paired_schedule_includes_both_sweeps(paired):
