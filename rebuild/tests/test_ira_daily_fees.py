@@ -46,7 +46,7 @@ class Day(Defensive):
             self.statement = statement(self.plan, self.charges, self.now + timedelta(hours=15))
         day = mandate.FIRST + timedelta(days=index)
         close = day - timedelta(days=1) if index else date(2026, 12, 31)
-        data, _ = mandate.model(close, day, 100, "ace"[index], "bdf"[index])
+        data, _ = mandate.model(close, day, 100, "ace1"[index], "bdf2"[index])
         data["portfolio"]["book"]["cash"] = "1000"
         data.update(nav="21000", target=targets[index])
         if targets[index] == "0":

@@ -10,20 +10,22 @@ const installed = fileURLToPath(import.meta.url) === join(support, "corona", "pr
 const library = installed ? "../" : "../aegis_roth/"
 const { check, command, encode, execute, hash } = await import(library + "pipe.mjs")
 const { json, load, pins, readObjects, write } = await import(library + "store.mjs")
+const { readerCommand, readerInput } = await import(installed ? "../watch568/pipe.mjs" : "../aegis_roth/pipe.mjs")
 const maximum = 64 * 1024
 const read = name => readFileSync(new URL(name, import.meta.url))
 
 export function launch() {
   const args = command("restore")
   check(args.at(-3) === "-c" && args.at(-1) === "restore" && args.includes("--net") &&
-    args.includes("--no-new-privs") && args.includes("--reuid=1002") && args.includes("--bounding-set=-all"))
+    args.includes("--no-new-privs") && args.includes("--reuid=1002") && args.includes("--regid=1003") &&
+    args.includes("--clear-groups") && args.includes("--bounding-set=-all"))
   const entry = read(installed ? "entry.py" : "../aegis_ira/entry.py")
   args.splice(-2, 2, entry.toString("utf8").replaceAll("\r\n", "\n"), "project")
-  return args
+  return readerCommand(args)
 }
 
-function replay(input) {
-  return execute(launch(), input, maximum, 1_000_000)
+export function replay(input, send = execute) {
+  return send(launch(), readerInput(input), maximum, 1_000_000)
 }
 
 function snapshot(folder, seed, boot, clock) {

@@ -109,6 +109,8 @@ jobs:
           .\aegis_ira\test_guards.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_ira\test_epoch.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_corona\test_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_corona\test_repair.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_corona\test_projector_gate.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_reader\test_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_ops\test_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_ops\test_alerts.ps1

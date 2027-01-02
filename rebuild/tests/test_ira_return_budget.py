@@ -158,3 +158,111 @@ def test_retained_close_marks_and_exposure_floor():
         guard.purchase_budgets(partial, D("5499.99"))
     retained = change(p, lines=(change(a, start=D(10)), b, bill))
     assert sum(guard.purchase_budgets(retained, D("10020")).values()) == D("8999.97")
+
+
+def fixed_return(case="posted", *, quantity=D(55), price=D(100)):
+    p, e, now = plan_for(case)
+    a, b, bill = p.lines
+    p = change(p, stock_return="fixed-sale-v1", exposure=D(".55"),
+               lines=(change(a, buy=D("3000")), change(b, buy=D("2499.99")),
+                      change(bill, raw_close=D(100), sell=quantity)))
+    if case == "posted":
+        sale = change(e.sales[0], quantity=quantity, gross=quantity * price, fee=D(".11"))
+        net = sale.gross - sale.fee
+        holding = change(e.inventory[-1], position=bill.start - quantity)
+        e = change(e, inventory=(*e.inventory[:-1], holding), sales=(sale,), cash=net, power=net)
+    return p, e, now
+
+
+@pytest.mark.parametrize("price,budget,strict", [
+    ("95", "5224.88", "hold"), ("100", "5499.88", "hold"), ("101", "5499.99", "buy"),
+])
+def test_fixed_sale_preserves_quantity_and_reduces_only_stock_budgets(price, budget, strict):
+    p, e, now = fixed_return(price=D(price))
+    digest = guard.fingerprint(p)
+    sale, = journal._intents(p, digest, "sell")
+    assert sale.symbol == "BIL" and sale.size == e.sales[0].quantity == 55
+    assert decision(p, e, now).stage == "buy"
+    prior = change(p, stock_return="proportional-v1")
+    assert guard.fingerprint(prior) != digest and decision(prior, e, now).stage == strict
+    orders = tuple(journal._intents(p, digest, "buy", sales=e.sales))
+    assert [o.symbol for o in orders] == ["AAA", "BBB"]
+    assert sum(o.size + 1 for o in orders) == D(budget)
+    assert all(1 <= o.size <= line.buy - 1 for o, line in zip(orders, p.lines[:2], strict=True))
+
+
+def test_fixed_sale_preserves_original_limits_before_and_after_posting():
+    quantum = D(".000000001")
+    for case in ("sale", "posted"):
+        p, e, now = fixed_return(case, price=D(101))
+        assert decision(p, e, now).stage == ("sell" if case == "sale" else "buy")
+        a, b, bill = p.lines
+        # The decision includes a penny of reserve, even with a profitable actual sale.
+        tight = change(p, lines=(a, change(b, buy=D(2500)), bill))
+        assert decision(tight, e, now).reason == "funding"
+        for invalid in (change(p, lines=(change(a, start=quantum), b, bill)),
+                        change(p, lines=(a, b, change(bill, sell=bill.start))),
+                        change(p, lines=(a, b, change(bill, buy=D(2)))),
+                        change(p, reuse_posted=False)):
+            assert decision(invalid, e, now).reason == "direction"
+        # Selling one quantum less leaves more than the original $4,500 sleeve.
+        excess = change(p, lines=(a, b, change(bill, sell=bill.sell - quantum)))
+        if e.sales:
+            e = change(e, sales=(change(e.sales[0], quantity=bill.sell - quantum),),
+                       inventory=(*e.inventory[:-1], change(e.inventory[-1], position=D(45) + quantum)))
+        assert decision(excess, e, now).reason == "capital"
+        with pytest.raises(ValueError, match="Retained BIL"):
+            guard.purchase_budgets(excess, D(5554))
+
+
+def test_fixed_sale_stock_limit_binds_even_when_cash_is_sufficient():
+    p, e, now = fixed_return(quantity=D(60), price=D("93.34"))
+    # $5,600.29 net plus $4,000 retained. Floor 55% of the revised NAV to cents.
+    assert e.cash == D("5600.29") and decision(p, e, now).stage == "buy"
+    assert sum(guard.purchase_budgets(p, e.cash).values()) == D("5280.15")
+    assert decision(p, change(e, pending_transfer=True), now).reason == "funds"
+    for field in ("cash", "power"):
+        assert decision(p, change(e, **{field: e.cash - D(".01")}), now).reason == "posting"
+    sale, = e.sales
+    assert decision(p, change(e, sales=(change(sale, fee=D(".10")),)), now).reason == "posting"
+    assert decision(p, change(e, sales=(change(sale, quantity=D(59)),)), now).reason == "sales"
+    bad = change(e.inventory[-1], position=D("40.000000001"))
+    assert decision(p, change(e, inventory=(*e.inventory[:-1], bad)), now).reason == "inventory"
+    poor, proof, _ = fixed_return(price=D(".07"))
+    assert decision(poor, proof, now).reason == "funding"
+
+
+def test_fixed_sale_requires_the_bound_policy_and_prior_zero_for_a_partial_return():
+    p, _, _ = fixed_return("sale")
+    binding = execution.Binding(account=p.account, mandate="f"*64, first=p.close, capital=p.capital,
+                                compound=True, reuse_posted=True, order_protocol=daily_fees.PROTOCOL,
+                                stock_return="fixed-sale-v1")
+    capital.verify(binding, p)
+    previous = change(p, opening=p.close, close=p.close - timedelta(days=1), exposure=D(0),
+                      lines=(change(p.lines[-1], sell=D(0)),), stock_return=None)
+    assert capital.return_policy(binding, previous, p) == "fixed-sale-v1"
+    for prior in (None, change(previous, exposure=D(".55")), change(previous, exposure=D(1))):
+        assert capital.return_policy(binding, prior, p) is None
+    with pytest.raises(ValueError):
+        capital.verify(change(binding, stock_return="proportional-v1"), p)
+    full, _, _ = plan_for()
+    for net in (D("9500"), D("10200")):
+        fixed = change(full, stock_return="fixed-sale-v1")
+        assert guard.purchase_budgets(fixed, net) == guard.purchase_budgets(full, net)
+
+
+def test_same_target_replacement_checks_retained_bill_before_selling():
+    prior, e, now = fixed_return("sale")
+    a, b, bill = prior.lines
+    for shares, expected in [(D(55), "sell"), (D(52), "hold")]:
+        # A subsequent stock replacement gets no exception for BIL drift.
+        lines = (change(a, raw_close=D(100), start=shares, sell=shares, buy=D(0)),
+                 change(b, buy=shares * 100 - 1), change(bill, start=D(45), sell=D(0)))
+        plan = change(prior, stock_return=None, lines=lines, capital=shares * 100 + 4500)
+        inventory = tuple(change(q, position=l.start) for q, l in zip(e.inventory, lines, strict=True))
+        proof = change(e, inventory=inventory, approved_cap=plan.capital)
+        checked = decision(plan, proof, now)
+        assert checked.stage == expected
+        if expected == "hold":
+            assert checked.reason == "capital"
+        assert decision(change(plan, stock_return="fixed-sale-v1"), proof, now).reason == "direction"
