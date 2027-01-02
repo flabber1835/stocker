@@ -43,6 +43,7 @@ class Cooling(Fixed):
         return Defensive.prepare(self, data, previous)
 
     def friday(self):
+        self.remember()
         # Day.load has four dates. Extend it by one actual session, keeping
         # the shadow purchase independent of the simulated Roth principal.
         data, _ = rotation.mandate.model(date(2027, 1, 7), date(2027, 1, 8), 100, "3", "4")
