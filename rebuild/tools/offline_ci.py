@@ -187,6 +187,7 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_capital",
     "tests.test_ira_income",
     "tests.test_ira_uncertain",
+    "tests.test_ira_cold_orders",
     "tests.test_ira_recheck",
     "tests.test_ira_admission",
     "tests.test_ira_capacity",

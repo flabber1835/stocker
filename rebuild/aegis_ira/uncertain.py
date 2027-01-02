@@ -1,10 +1,10 @@
-"""Compare one missing final buy response on two disposable, stopped journals only."""
-from datetime import datetime
+"""Held comparisons for missing responses on disposable, fenced account journals."""
+from datetime import datetime, timedelta
 import json
 from typing import Callable, Literal
 
 from . import broker, dispatch, execution as ex, guard, guard_journal as journal, guard_recovery
-from . import inventory, recheck, reentry, reentry_orders, reentry_reads
+from . import daily_fees, daily_pair, inventory, pacing, recheck, reentry, reentry_orders, reentry_reads
 from .guard_journal import _require
 
 
@@ -112,3 +112,116 @@ def compare_restore(active, restored, binding: ex.Binding, plan: guard.Plan, sou
         return "candidate_held"
     except Exception:
         return "held"
+
+
+def _cold_stage(ledger, binding):
+    """Read a possible order sequence without a caller-supplied plan or any original writer."""
+    row, = ledger.execute("""
+        SELECT body::text FROM roth_execution.openings ORDER BY opening DESC LIMIT 1
+    """).fetchone()
+    plan = guard.Plan.model_validate_json(row)
+    event, prefix, remaining, last = dispatch._current(ledger, binding, plan)
+    _require(remaining and not ledger.execute("""
+        SELECT 1 FROM roth_execution.incidents UNION ALL
+        SELECT 1 FROM roth_execution.confirmed WHERE opening=%s AND stage<>'rotation' LIMIT 1
+    """, (plan.opening,)).fetchone())
+    start, _ = guard.opening_window(plan.close, plan.opening)
+    last = max(last, start + timedelta(minutes=1))
+    attempted = False
+    for command in remaining:
+        delivery = ex._delivery(ledger, command)
+        result, issued = ledger.original(command)
+        _require(issued == event.issued and result == ("unknown", None, None, None, None, None)
+                 and delivery.seen is delivery.seen_at is None and not delivery.cancel and not delivery.retired)
+        if delivery.attempted:
+            _require(command == remaining[0] and last <= delivery.attempted_at)
+            attempted = True
+            last = delivery.attempted_at
+    _require(ledger.halt_at_entry is None or attempted and ledger.halt_at_entry in ("manual", "lost_receipt"))
+    return event, prefix, remaining, last, attempted
+
+
+def _candidate(command, raw, issued, lower, cutoff, observed, shares, sales, previous):
+    """Use the earliest possible send as a bound only. Never create a delivery record."""
+    seen = broker.decode(command, raw, require_fee=True)
+    _require(json.loads(raw)["account_id"] == str(command.account)
+             and seen.status == "filled" and seen.created_at and seen.submitted_at
+             and seen.within(lower, observed) and all(t < (cutoff, 0) for t in seen.order_times()))
+    ex._order_time(seen, command.opening, issued, lower, observed)
+    shares += seen.quantity
+    if command.side == "sell":
+        sales += seen.quantity * seen.price
+    charges = daily_fees.assess(shares, sales)
+    hypothetical = seen.model_copy(update={"daily": charges, "fee": charges.total - previous})
+    result = guard_recovery._match(command, issued, hypothetical.receipt(command), daily=True)
+    order = inventory.FilledOrder(
+        order=seen.broker, client=broker.client_id(command), asset=command.asset, symbol=command.symbol,
+        side=command.side, quantity=seen.quantity, price=seen.price, gross=result[3],
+        sent=lower, filled=seen.filled, offset_ns=seen.offset_ns, order_times=seen.order_times(),
+    )
+    return order, result, shares, sales, charges.total
+
+
+def _cold_compare(ledger, binding, stage, pair, snapshot, since, cutoff):
+    event, prefix, remaining, lower, attempted = stage
+    plan = event.plan
+    known, debits = daily_pair._overlap(ledger, binding, plan, prefix, since)
+    count = len(pair.first_orders.rows)
+    _require(0 < count - len(known) <= len(remaining))
+    _require(not attempted or count == len(known) + 1)
+    history = daily_pair._history(pair, count)
+    orders = list(daily_pair._orders(ledger, known, history, snapshot))
+    # Only the current opening contributes to today's cumulative fee basis.
+    shares = sales = previous = guard.ZERO
+    for command, order in zip(known, orders, strict=True):
+        if command in prefix:
+            shares += order.quantity
+            if command.side == "sell":
+                sales += order.quantity * order.price
+            previous += prefix[command][4]
+    filled = prefix.copy()
+    for index, command in enumerate(remaining[:len(history)]):
+        if command.side == "sell" and dispatch._rotation(plan):
+            _require(lower < pacing.rotation_cutoff(plan, remaining_sales=len(remaining) - index, paired=True))
+        raw = history.pop(broker.client_id(command))
+        order, result, shares, sales, previous = _candidate(
+            command, raw, event.issued, lower, cutoff, snapshot.observed, shares, sales, previous)
+        _require(not ledger.execute("SELECT 1 FROM roth_execution.delivery WHERE broker=%s",
+                                    (order.order,)).fetchone())
+        filled[command] = result
+        orders.append(order)
+        lower = order.filled
+    _require(not history)
+    daily_pair._balances(plan, filled, event.issued, snapshot)
+    daily_pair._components(snapshot, tuple(orders), debits)
+    return len(filled) - len(prefix)
+
+
+def compare_cold_stage(restored, binding: ex.Binding, source: reentry.Source,
+                       read: Callable[[], reentry_reads.Pair], clock: Callable[[], datetime]
+                       ) -> tuple[Literal["held"], int]:
+    """Count possible additional complete fills in order. No outcome is a resolution or release."""
+    try:
+        _require(type(source) is reentry.Source and binding.compound
+                 and binding.order_protocol == daily_fees.PROTOCOL and binding.paired_daily == "net-accrual-v1")
+        with ex._locked(restored, binding, fixture=True, readonly=True, probe=True) as ledger:
+            images = ((ledger, recheck.snapshot(ledger)),)
+            stage = _cold_stage(ledger, binding)
+            plan = stage[0].plan
+            anchor, archive = reentry._pinned(ledger, binding, plan, source, True)
+            _, cutoff = guard.opening_window(plan.close, plan.opening)
+            earliest = dispatch._time(clock)
+            _require(earliest is not None and earliest >= cutoff)
+            reentry._unchanged(source, anchor, archive, images)
+            pair = read()
+            now = dispatch._time(clock)
+            snapshot, since = daily_pair._snapshot(binding, plan, pair, number=source.number, bill=source.bill,
+                                                   earliest=earliest, now=now, late=True)
+            count = _cold_compare(ledger, binding, stage, pair, snapshot, since, cutoff)
+            final = dispatch._time(clock)
+            reentry_reads.finish(pair, plan, snapshot.observed, now, final)
+            _require(final - earliest <= guard.EVIDENCE_AGE)
+            reentry._unchanged(source, anchor, archive, images)
+        return "held", count
+    except Exception:
+        return "held", 0
