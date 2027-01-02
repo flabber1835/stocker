@@ -195,7 +195,7 @@ def _cold_compare(ledger, binding, stage, pair, snapshot, since, cutoff):
         lower = order.filled
     _require(not history)
     daily_pair._balances(plan, filled, event.issued, snapshot)
-    daily_pair._components(snapshot, tuple(orders), debits)
+    daily_pair._components(ledger, snapshot, tuple(orders), debits)
     return len(filled) - len(prefix)
 
 

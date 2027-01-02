@@ -147,7 +147,7 @@ def _overlap(ledger, binding, plan, filled, since):
     return receipts | filled, debits
 
 
-def _components(snapshot, orders, debits):
+def _components(ledger, snapshot, orders, debits):
     fills = []
     for item in snapshot.activities:
         if type(item) is inventory.Fill:
@@ -159,6 +159,13 @@ def _components(snapshot, orders, debits):
                  and item.created == debit.created <= snapshot.observed
                  and item.subtype == debit.subtype and item.net == debit.net)
     _require(not debits)
+    if fills:
+        # A fee remains identified after its posting falls outside the current sweep.
+        _require(not ledger.execute("""
+            SELECT 1 FROM roth_execution.history h
+            CROSS JOIN LATERAL jsonb_array_elements(h.event->'statement'->'debits') AS d(debit)
+            WHERE h.account=%s AND h.event ? 'statement' AND d.debit->>'key' = ANY(%s) LIMIT 1
+        """, (snapshot.account, [row.key for row in fills])).fetchone())
     inventory.verify_fills(snapshot.model_copy(update={"activities": tuple(fills)}), orders)
 
 
@@ -174,10 +181,15 @@ def _snapshot(binding, plan, pair, *, number, bill, earliest, now, late):
 
 def _balances(plan, filled, earliest, snapshot):
     cash, balances, _, complete = journal._inventory(plan, filled, earliest)
-    _require(complete and cash == snapshot.cash and plan.power + cash - plan.cash == snapshot.power
+    _require(complete)
+    _compare_balances(plan, snapshot, cash, balances, sum((row[4] for row in filled.values()), guard.ZERO))
+
+
+def _compare_balances(plan, snapshot, cash, balances, accrued):
+    _require(cash == snapshot.cash and plan.power + cash - plan.cash == snapshot.power
              and balances == {(p.asset, p.symbol): p.quantity for p in snapshot.positions}
              and snapshot.pending_reg_taf_fees == snapshot.intraday_adjustments == 0
-             and snapshot.accrued_fees == sum((row[4] for row in filled.values()), guard.ZERO))
+             and snapshot.accrued_fees == accrued)
 
 
 def _history(pair, count):
@@ -198,7 +210,7 @@ def verify(ledger, binding, plan, filled, pair, *, number, bill, earliest, now, 
     _balances(plan, filled, earliest, snapshot)
     expected, debits = _overlap(ledger, binding, plan, filled, since)
     orders = _orders(ledger, expected, _history(pair, len(expected)), snapshot)
-    _components(snapshot, orders, debits)
+    _components(ledger, snapshot, orders, debits)
     return snapshot
 
 
