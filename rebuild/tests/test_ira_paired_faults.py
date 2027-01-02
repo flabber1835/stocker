@@ -46,6 +46,7 @@ def _veto(r, change, reason="stage_evidence"):
     "no-fee", "wrong-fee", "double-debit", "early-posting", "missing-taf", "adjustment",
     "wrong-account", "power", "transfer-unknown", "reserved", "quantity", "open-order",
     "missing-order", "changed-order", "missing-fill", "component-price", "outside-activity",
+    "early-update", "past-expiry", "foreign-origin",
 ])
 def test_even_matching_raw_pairs_cannot_override_the_journal(sibling, fault):
     def damage(pair):
@@ -90,6 +91,12 @@ def test_even_matching_raw_pairs_cannot_override_the_journal(sibling, fault):
                 sweep.rows.clear()
             elif fault == "changed-order":
                 order["notional"] = str(Decimal(order["notional"]) + Decimal(".01"))
+            elif fault == "early-update":
+                order["updated_at"] = (sibling.last_fill - timedelta(microseconds=1)).isoformat()
+            elif fault == "past-expiry":
+                order["expires_at"] = (sibling.last_fill - timedelta(seconds=1)).isoformat()
+            elif fault == "foreign-origin":
+                order["origin"] = "broker"
             elif fault == "missing-fill":
                 fills.pop(0)
             else:

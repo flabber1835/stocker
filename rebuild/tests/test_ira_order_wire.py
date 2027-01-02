@@ -263,6 +263,7 @@ def test_http_defense_uses_only_confirmed_proceeds(disposable_database, disposab
 @pytest.mark.parametrize("fault", [
     "truncated", "extra", "duplicate_length", "encoding", "chunked", "content_type", "folded",
     "bare_lf", "no_size", "too_large", "too_many_headers", "duplicate_status", "wrong_amount", "other_account",
+    "early_update", "past_expiry", "external",
 ])
 def test_malformed_success_prevents_next_order(db, fault):
     raw = SUCCESS.http
@@ -280,6 +281,9 @@ def test_malformed_success_prevents_next_order(db, fault):
         "duplicate_status": response(canonical_json(WIRE)[:-1] + b',"status":"filled"}'),
         "wrong_amount": response(canonical_json(dict(WIRE, notional="5498.99"))),
         "other_account": response(canonical_json(dict(WIRE, account_id=str(UUID(int=7))))),
+        "early_update": response(canonical_json(dict(WIRE, updated_at=(NOW - timedelta(microseconds=1)).isoformat()))),
+        "past_expiry": response(canonical_json(dict(WIRE, expires_at=(NOW - timedelta(seconds=1)).isoformat()))),
+        "external": response(canonical_json(dict(WIRE, origin="external"))),
     }[fault]
     s = Script(ABSENT, wire.Reply(broken, FREE))
     assert s.step(db) == "conflict" and ex.halted(db, BINDING) == "invalid_order"

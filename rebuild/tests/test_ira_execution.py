@@ -115,6 +115,18 @@ def test_held_disposable_only_and_binding(db, monkeypatch):
     assert not adapter.transport.calls
 
 
+@pytest.mark.parametrize("field", ["asset", "account"])
+def test_recovery_rejects_broker_order_id_equal_to_another_identity(db, disposable_databases, field):
+    first, _ = ex.run(db, BINDING, PLAN, EVIDENCE, NOW, Fixture(status="accepted").adapter)
+
+    def change(raw):
+        row, = [d for d in raw["delivery"] if d["seen"] is not None]
+        assert row["seen"]["status"] == "accepted"
+        row["seen"]["broker"] = str(getattr(first, field))
+
+    replay(db, disposable_databases, change)
+
+
 def test_formation_confirm_replay_and_once_only(db, disposable_databases):
     fixture = Fixture()
     assert ex.previous(db, BINDING) is None
