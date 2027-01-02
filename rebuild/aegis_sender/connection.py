@@ -1,5 +1,5 @@
 """Disarmed Alpaca order transport. No network factory, credential source or live writer."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from http.client import HTTPSConnection
 import ssl
@@ -47,9 +47,8 @@ def _packet(method, path, body):
     return bytes(encoder.data)
 
 
-def _reply(stream, start):
+def _frame(stream, start, data):
     # Request connection close. Require the entire response and EOF under one budget.
-    data = bytearray()
     last = start
     while len(data) <= _LIMIT:
         tick = monotonic_ns()
@@ -61,12 +60,16 @@ def _reply(stream, start):
         last = tick
         if not chunk:
             sender._check(last <= monotonic_ns() < start + _TIMEOUT * 1_000_000_000)
-            return 200, "application/json", order_wire._body(bytes(data))
+            return bytes(data)
         data.extend(chunk)
     raise ValueError("Oversized response")
 
 
-def _once(client, expected, packet, account, approved):
+def _reply(stream, start):
+    return 200, "application/json", order_wire._body(_frame(stream, start, bytearray()))
+
+
+def _once(client, expected, packet, account, approved, *, framed=False):
     stream = client.sock
     sender._check(stream is not None and stream.selected_alpn_protocol() in (None, "http/1.1"))
     stream.settimeout(_TIMEOUT)
@@ -75,26 +78,43 @@ def _once(client, expected, packet, account, approved):
     def exchange(method, path, body):
         # Never reconnect. Consume this connection even on a malformed call or a short write.
         sender._check(available.acquire(blocking=False))
+        received = bytearray()
         try:
             sender._check(sender._verified(exchange, account, approved, expected[0])
                           and client.sock is stream and type(method) is str and type(path) is str
                           and (body is None or type(body) is bytes) and (method, path, body) == expected)
             start = monotonic_ns()
             stream.sendall(packet)
-            result = _reply(stream, start)
+            result = _frame(stream, start, received) if framed else _reply(stream, start)
             client.close()
             return result
         except Exception:
+            if received:
+                # Preserve a possible pre-existing order even if EOF or close failed.
+                raise broker.Malformed(bytes(received)) from None
             raise ValueError("Unconfirmed order exchange") from None
 
     return exchange
 
 
 @contextmanager
+def _opened():
+    client = _Client()
+    try:
+        client.connect()
+        yield client
+    finally:
+        try:
+            client.close()
+        except Exception:
+            # A successful exchange closed inside _once. Preserve the original refusal or uncertainty.
+            pass
+
+
+@contextmanager
 def prepared(plan: guard.Plan, stage: str, *, cutoff: datetime, account: UUID, approved: str, method: str):
     """Prepare one exact exercise request before the existing durable sender is invoked."""
-    client = None
-    try:
+    with ExitStack() as stack:
         try:
             sender._check(type(account) is UUID and account.int and type(approved) is str
                           and type(method) is str and method in ("GET", "POST"))
@@ -105,17 +125,8 @@ def prepared(plan: guard.Plan, stage: str, *, cutoff: datetime, account: UUID, a
             else:
                 expected = method, "/v2/orders:by_client_order_id?client_order_id=" + broker.client_id(cmd), None
             packet = _packet(*expected)
-            client = _Client()
-            client.connect()
+            client = stack.enter_context(_opened())
             channel = sender.Channel(account, _once(client, expected, packet, account, pin), bound=(pin, method))
         except Exception:
             raise ValueError("Order channel unavailable") from None
         yield channel
-    finally:
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                # The success path already closed the connection inside exchange.
-                # Cleanup must preserve a refusal or an unresolved outcome.
-                pass

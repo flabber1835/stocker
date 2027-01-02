@@ -138,6 +138,9 @@ class SimulatedOrders:
             before_post()  # Keep the proof outside transport exception handling.
         try:
             reply = exchange(request)
+        except broker.Malformed:
+            # Preserve contradictory portfolio evidence as a durable incident.
+            raise
         except Exception:
             raise ValueError("Unconfirmed simulated exchange") from None
         if type(reply) is Absent:
