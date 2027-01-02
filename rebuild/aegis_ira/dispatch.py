@@ -60,20 +60,6 @@ def _sale_hold(binding, plan, evidence, now, eligible, *, sale_cutoff=None):
     return "rotation_capacity" if now >= limit else None
 
 
-def _check_transfer(binding, plan, evidence, now):
-    """Bind a positive observation without requiring complete or unchanged funding."""
-    ex._bound(binding, plan)
-    _require(evidence.account == plan.account and evidence.plan_hash == guard.fingerprint(plan)
-             and evidence.approved_cap == plan.capital and evidence.held and not evidence.trading
-             and evidence.independent_close and int(plan.lineage, 16)
-             and evidence.restored_lineage == evidence.lineage == plan.lineage)
-    try:
-        begin = guard._window(plan, evidence, now)
-        ex._after_observation(begin, evidence, now)
-    except guard._Hold:
-        raise ValueError("Invalid transfer observation") from None
-
-
 def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, now: datetime,
           *, recovery: journal.Recovery | None = None, eligible: Permission | None = None):
     """Claim formation, a same-day replacement or a fixed-cap exercise. Never send here."""
@@ -87,7 +73,7 @@ def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, n
                              (binding.account, plan.opening)).fetchone()
         _require(row or not binding.compound or plan.opening == binding.first)
         if binding.compound and evidence.pending_transfer:
-            _check_transfer(binding, plan, evidence, now)
+            daily_pair.check_transfer(binding, plan, evidence, now)
             _require(not ledger.execute("SELECT 1 FROM roth_execution.openings WHERE opening>%s LIMIT 1",
                                         (plan.opening,)).fetchone())
             if row:
@@ -157,7 +143,7 @@ def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], gua
         _require(issued is not None and received <= issued <= earliest + guard.EVIDENCE_AGE and issued < cutoff)
         ex._after_delivery(ledger, plan.close, evidence, issued)
         if evidence.pending_transfer:
-            _check_transfer(binding, plan, evidence, issued)
+            daily_pair.check_transfer(binding, plan, evidence, issued)
             reentry._unchanged(checkpoint_source, anchor, archive, images)
             _admission_time(started, earliest, issued, cutoff)
             ex._stop(ledger, "transfer_review")
@@ -508,6 +494,9 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
                 send_before = min(send_before, end) if send_before is not None else end
         except daily_pair.TransferReview:
             ex._stop(ledger, "transfer_review")
+            return "held"
+        except daily_pair.TransferUnknown:
+            ex._stop(ledger, "transfer_unknown")
             return "held"
         except Exception:
             ex._stop(ledger, "stage_evidence")

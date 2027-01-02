@@ -258,8 +258,8 @@ def _opening(db, binding, plan):
     original, commands, receipts = journal._read(db, binding.account, row[:4])
     _require(original == plan)
     if binding.order_protocol == daily_fees.PROTOCOL:
-        daily_fees.check_pin(db, binding, plan, row[2], commands, receipts, row[4])
-        daily_fees.review(db, plan, commands, receipts)
+        times = daily_fees.check_pin(db, binding, plan, row[2], commands, receipts, row[4])
+        daily_fees.review(db, plan, commands, receipts, times=times)
     return row[2], commands, receipts, row[4]
 
 

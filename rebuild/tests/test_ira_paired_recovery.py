@@ -86,7 +86,7 @@ def test_paired_recovery_uses_the_first_statement_on_both_ledgers(paired):
     assert r.calls == calls
 
 
-@pytest.mark.parametrize("fault", ["manual", "accrual", "order", "expired", "incomplete", "transfer"])
+@pytest.mark.parametrize("fault", ["manual", "accrual", "order", "expired", "incomplete", "transfer", "omitted"])
 def test_paired_recovery_cannot_certify_or_clear_a_stop(paired, fault):
     r = paired
     r.load(0, ("1" if fault == "incomplete" else "0",))
@@ -102,6 +102,10 @@ def test_paired_recovery_cannot_certify_or_clear_a_stop(paired, fault):
         if fault == "transfer":
             for batch in x.pair.first, x.pair.second:
                 _body(batch, "account")["pending_transfer_out"] = "0.01"
+        if fault == "omitted":
+            for batch in x.pair.first, x.pair.second:
+                account = _body(batch, "account")
+                del account["pending_transfer_in"], account["pending_transfer_out"]
         if fault == "order":
             for sweep in x.pair.first_orders, x.pair.second_orders:
                 sweep.rows.clear()
@@ -112,7 +116,7 @@ def test_paired_recovery_cannot_certify_or_clear_a_stop(paired, fault):
         assert run(x, restored=True, read=read, end=end) == expected
         assert run(x, read=read, end=end) == expected
         assert ex.capture(x.cold, x.binding) == before
-        stop = {"manual": "manual", "transfer": "transfer_review"}.get(fault, "reentry")
+        stop = {"manual": "manual", "transfer": "transfer_review", "omitted": "transfer_unknown"}.get(fault, "reentry")
         assert state(x.db) == (stop, False, 0)
     assert r.calls.count("POST") == 1
 

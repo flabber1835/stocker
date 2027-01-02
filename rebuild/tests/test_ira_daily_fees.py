@@ -1,6 +1,6 @@
 """Simulated retail accruals and independent next-opening debit evidence."""
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
 from decimal import Decimal as D, ROUND_UP
 import json
 from uuid import UUID
@@ -197,6 +197,42 @@ def responses(first, *rows):
 
 def charged(row):
     return replace(SUCCESS, fee=None, accrual=row)
+
+
+@pytest.mark.parametrize("fault", ["sibling", "opening", "offset", "requests", "evidence"])
+def test_inconsistent_formation_cannot_be_looked_up_exported_or_delivered(first, fault):
+    db, binding, plan, _, leg, sibling, row = first
+    calls, step = responses(first, charged(row))
+    assert ex.lookup(db, binding, plan) == (leg, sibling) and ex.capture(db, binding)
+    if fault == "sibling":
+        change = db.execute("""
+            UPDATE roth_execution.intents SET issued=issued-interval '1 microsecond' WHERE request=%s
+        """, (sibling.request,))
+    elif fault == "opening":
+        change = db.execute("UPDATE roth_execution.openings SET issued=issued+interval '1 microsecond'")
+    elif fault == "offset":
+        same_instant = NOW.astimezone(timezone(timedelta(hours=1))).isoformat()
+        change = db.execute("""
+            UPDATE roth_execution.history SET event=jsonb_set(event, '{issued}', to_jsonb(%s::text))
+        """, (same_instant,))
+    elif fault == "requests":
+        change = db.execute("""
+            UPDATE roth_execution.history SET event=jsonb_set(event, '{requests}',
+                jsonb_build_array(event->'requests'->1, event->'requests'->0))
+        """)
+    else:
+        change = db.execute("""
+            UPDATE roth_execution.history SET event=jsonb_set(event, '{evidence,pending_transfer}', 'true')
+        """)
+    assert change.rowcount == 1
+    with pytest.raises(ValueError):
+        ex.lookup(db, binding, plan)
+    with pytest.raises(ValueError):
+        ex.capture(db, binding)
+    with pytest.raises(ValueError):
+        step()
+    assert calls == [] and ex.halted(db, binding) == "stage_integrity"
+    assert all(ex.status(db, binding, c) == "ready" for c in (leg, sibling))
 
 
 @pytest.mark.parametrize("change", ["account", "order", "day", "quantity", "increment", "type", "legacy", "both"])

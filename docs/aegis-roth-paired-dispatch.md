@@ -53,6 +53,31 @@ selection, a transfer clearance, the IRA subtype or a right to trade.
    specific debit convention. Stop on missing, early or double posting.
    A positive transfer requires review even if commitments are unknown.
 
+### Transfer stops and the offline comparison
+
+Keep the original transfer fields exactly as observed. If both reads
+agree that either direction is unknown or the plan for external transfers
+is unavailable, stop with `transfer_unknown`. A reported transfer,
+a planned transfer or transfer activity takes priority and requires
+`transfer_review`. Also check a positive independent signal against
+the account, approved capital, plan, market lineage and observation window
+under the current binding before classifying it as a transfer. Preserve the first stop, including
+after a restart. Any conflicting or unreliable pair still blocks delivery.
+Keep the fenced restore read-only. The one-use owner comparison cannot
+clear either stop.
+
+Compare the strict rule in the offline lab against a hypothetical agreement
+to suspend before every external transfer. Start the latter only with
+fresh account-specific confirmation of settled funds and no pending items.
+Require continuing exclusive operation, no planned transfer, an unbroken
+checkpoint history and reconciliation of balances, holdings, orders, fees
+and activities. Use the same evidence for both comparisons, including
+cases where an invisible transfer leaves all observations unchanged.
+An omitted field stays unknown. The alternative accepts that residual
+risk in the experiment only. Do not add an override to the dispatcher,
+change settlement or proceeds requirements, or use a previous rehearsal
+as a current confirmation.
+
 ## Bound intermediate reports
 
 A final average may hide an incompatible earlier partial. Preserve each

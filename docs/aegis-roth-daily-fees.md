@@ -49,6 +49,19 @@ legacy direct reconciliation, uncertain-order inference, late comparison
 without the matching daily evidence and quiet catch-up closed on this
 binding. An idle day can still be claimed during the normal window.
 
+### Claim integrity before a handoff or export
+
+For each simulated daily opening, match the recorded plan, time, ordered
+requests and decision against the saved stage. An unfinished rotation
+has only the sale decision. A completed rotation retains both claims.
+Each intent must have the exact issue time of its own claim, including
+an untouched sibling or an order with an unknown outcome. Idle days
+have no requests. Check the time in the existing delivery read so this
+adds no per-order query. Reject disagreement on lookup and capture
+before it reaches a backup. Dispatch must preserve its first stop and
+leave the delivery record available for inspection. No repair in place,
+new order identity or change to stored bytes follows.
+
 ## Following opening
 
 Require a complete simulated statement for the exact previous account
