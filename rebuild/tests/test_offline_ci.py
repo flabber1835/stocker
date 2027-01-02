@@ -167,6 +167,10 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_entry_limits::test_preserve",
     "tests.test_ira_settled_entry::test_preserve",
     "tests.test_ira_order_wire::test_preserve",
+    "tests.test_ira_sender::test_preserve",
+    "tests.test_ira_sender_ledger::test_preserve",
+    "tests.test_ira_sender_response::test_preserve",
+    "tests.test_ira_suspension_study::test_preserve",
     "tests.test_ira_offline_package::test_preserve",
     "tests.test_roth_rate_rollover::test_preserve",
     "tests.test_ira_lots::test_preserve",
@@ -248,7 +252,8 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
     report = tmp_path / "coverage.json"
     backup = Path(__file__).resolve().parents[1] / "aegis_backup"
     files = {f"aegis_backup/{p.name}": dict(executed_lines=[1]) for p in backup.glob("*.py")}
-    for directory in ("aegis_roth", "aegis_corona", "aegis_ira", "aegis_ops", "aegis_funding", "aegis_timing", "aegis_capture"):
+    for directory in ("aegis_roth", "aegis_corona", "aegis_ira", "aegis_ops", "aegis_funding", "aegis_timing",
+                      "aegis_capture", "aegis_sender"):
         for file in (backup.parent / directory).glob("*.py"):
             files[f"{directory}/{file.name}"] = dict(executed_lines=[1])
     files["tools/aegis_preserve_epoch.py"] = dict(executed_lines=[1])
@@ -269,6 +274,8 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
                    "stocker_batch/aegis_reviewed.py", "aegis_backup/roth_runtime.py",
                    "aegis_ops/ops_entry.py", "aegis_ira/evidence.py", "aegis_ira/broker.py", "aegis_ira/execution.py",
                    "aegis_ira/order_wire.py",
+                   "aegis_sender/ledger.py", "aegis_sender/response.py", "aegis_sender/sender.py",
+                   "aegis_ira/suspension_study.py",
                    "aegis_ira/daily_fees.py", "aegis_ira/daily_pair.py", "aegis_ira/daily_statement.py",
                    "aegis_ira/execution_recovery.py", "aegis_ira/vault.py", "aegis_ira/transition.py",
                    "aegis_ira/qualification.py",
