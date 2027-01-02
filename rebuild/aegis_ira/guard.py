@@ -11,7 +11,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 
 from stocker_batch import rc1_fractional_funding as funding, rc1_posted
 from stocker_batch.paper_orders import valid_paper_symbol
-from stocker_batch.planning import closing_calendar
+from stocker_batch.planning import V5_SLOTS, closing_calendar
 from stocker_batch.postgres import canonical_json
 from stocker_batch.v3_allocation import BILL
 
@@ -39,6 +39,7 @@ Shares = Annotated[Decimal, Field(ge=0, max_digits=19, decimal_places=9, allow_i
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 DefensiveBill = Annotated[Literal["posted-v1"] | None, Field(exclude_if=lambda value: value is None)]
 StockReturn = Annotated[Literal["proportional-v1", "fixed-sale-v1"] | None, Field(exclude_if=lambda value: value is None)]
+EntryMode = Literal["settled-full-v1", "settled-cap-v1"]
 OffsetNs = Annotated[int, Field(ge=-999, le=0, exclude_if=lambda n: n == 0)]
 
 
@@ -75,6 +76,13 @@ class Line(Asset):
     buy: Money  # Gross, including headroom. No sell and repurchase of one asset.
 
 
+class EntryProof(Record):
+    mode: EntryMode
+    slot: Annotated[int, Field(ge=0, lt=V5_SLOTS)]
+    receipt: Digest
+    ceiling: Money
+
+
 class Plan(Record):
     account: UUID
     close: date
@@ -91,6 +99,7 @@ class Plan(Record):
     commitments: Money | None = Field(default=None, exclude_if=lambda value: value is None)
     defensive_bill: DefensiveBill = None
     stock_return: StockReturn = None
+    entry: EntryProof | None = Field(default=None, exclude_if=lambda value: value is None)
     lines: Annotated[tuple[Line, ...], Field(min_length=1, max_length=41)]
 
     @property
@@ -189,6 +198,8 @@ def _window(plan, evidence, now):
 
 
 def _preflight(plan, e):
+    if plan.entry is not None:
+        verify_entry(plan)
     _require(plan.stock_return is None or return_shape(plan), "direction")
     _require(plan.account.int and e.account == plan.account and e.plan_hash == fingerprint(plan)
              and plan.capital == e.approved_cap > 0, "mandate")
@@ -241,11 +252,11 @@ def check_exposure(buys, marked, ceiling, exposure):
     _check_limits(buys, marked, ceiling, exposure, ceiling)
 
 
-def _check_limits(buys, marked, ceiling, exposure, bill_basis):
+def _check_limits(buys, marked, ceiling, exposure, bill_basis, *, retained_entry=False):
     sleeve = buys.get(BILL, ZERO) + marked[False]
     core = sum(buys.values()) - buys.get(BILL, ZERO) + marked[True]
     _require(core + sleeve <= ceiling and core <= ceiling * exposure
-             and sleeve <= bill_basis * (1 - exposure), "capital")
+             and (retained_entry or sleeve <= bill_basis * (1 - exposure)), "capital")
     _require(all(amount >= Decimal(funding.MINIMUM_CENTS).scaleb(-2) for amount in buys.values()), "minimum")
 
 
@@ -260,6 +271,47 @@ def funded_group(buys, slots, *, cash, power, capacity):
                      and p.notional + headroom == p.budget == buys[p.security_id]
                      and not p.obligation_if_filled for p in purchases), "funding")
     return purchases
+
+
+def entry_shape(plan: Plan) -> bool:
+    """One vacant stock slot. Nothing else may be purchased, resized or sold."""
+    lines = plan.lines
+    return (plan.exposure == Decimal("0.55") and not plan.proceeds_policy
+            and len({q.asset for q in lines}) == len({q.symbol for q in lines}) == len(lines) <= V5_SLOTS + 1
+            and any(q.symbol == BILL and q.start for q in lines)
+            and sum(bool(q.buy) for q in lines) == 1
+            and all(not q.sell and bool(q.start) != bool(q.buy) for q in lines))
+
+
+def entry_budget(plan: Plan) -> Decimal:
+    """Recompute the sole gross budget from the original admission and exact marks."""
+    plan = Plan.model_validate(plan)
+    proof = plan.entry
+    if not (proof and int(proof.receipt, 16) and entry_shape(plan) and plan.commitments == 0
+            and plan.cash == plan.settled == plan.power):
+        raise ValueError("Invalid settled admission")
+    with localcontext() as ctx:
+        ctx.prec = 64
+        stocks = sum((q.start * q.raw_close for q in plan.lines if q.symbol != BILL), ZERO)
+        bill = next(q.start * q.raw_close for q in plan.lines if q.symbol == BILL)
+        nav = stocks + bill + plan.cash
+        core = nav * plan.exposure
+        expected = min(core / V5_SLOTS, core - stocks).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+        if proof.ceiling != expected:
+            raise ValueError("Inconsistent original admission ceiling")
+        limit = min(plan.capital, nav)
+        room = min(proof.ceiling, plan.cash, limit * plan.exposure - stocks, limit - bill - stocks)
+        gross = room.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+        if (gross < Decimal(funding.MINIMUM_CENTS).scaleb(-2)
+                or proof.mode == "settled-full-v1" and gross != proof.ceiling):
+            raise ValueError("Insufficient settled admission capacity")
+        return gross
+
+
+def verify_entry(plan: Plan) -> None:
+    budget = entry_budget(plan)
+    if next(q.buy for q in plan.lines if q.buy) != budget:
+        raise ValueError("Settled admission budget mismatch")
 
 
 def defensive_shape(plan):
@@ -392,7 +444,8 @@ def _group(plan, e, marked, net, selling):
     if plan.defensive_bill is None:
         value = sum(marked.values()) + e.cash - e.commitments
         limit = min(plan.capital, value)
-        _check_limits(buys, marked, limit, plan.exposure, _bill_basis(plan, limit))
+        _check_limits(buys, marked, limit, plan.exposure, _bill_basis(plan, limit),
+                      retained_entry=plan.entry is not None)
     available = e.settled + (net if plan.reuse_posted else ZERO)
     capacity = max(ZERO, min(e.cash, e.power, available) - e.commitments)
     slots = {key: i for i, key in enumerate(k for k in buys if k != BILL)}

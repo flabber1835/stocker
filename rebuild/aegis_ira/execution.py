@@ -17,7 +17,8 @@ from stocker_batch.postgres import canonical_json
 
 from . import broker, daily_fees, guard_journal as journal
 from . import guard_recovery as replay
-from .guard import DefensiveBill, Digest, Evidence, Money, Plan, Record, StockReturn, evaluate, fingerprint, fixed
+from .guard import (DefensiveBill, Digest, EntryMode, Evidence, Money, Plan, Record, StockReturn,
+                    evaluate, fingerprint, fixed)
 from .guard_journal import Intent, _require
 
 
@@ -31,6 +32,7 @@ class Binding(Record):
     compound: bool = Field(default=False, exclude_if=lambda value: not value)
     defensive_bill: DefensiveBill = None
     stock_return: StockReturn = None
+    settled_entry: EntryMode | None = Field(default=None, exclude_if=lambda v: v is None)
     paired_daily: Literal["net-accrual-v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
@@ -106,6 +108,8 @@ def _transaction(db, binding, *, fresh=False, fixture=False, sending=False, read
     test = re.fullmatch("stocker_offline_test_[a-f0-9]{32}", db.info.dbname)
     _require(binding.order_protocol != daily_fees.PROTOCOL or test and binding.compound)
     _require(binding.paired_daily is None or binding.order_protocol == daily_fees.PROTOCOL)
+    _require(binding.settled_entry is None or
+             binding.paired_daily == "net-accrual-v1" and binding.stock_return == "fixed-sale-v1")
     _require((test or not fixture and db.info.dbname == "aegis_roth_" + binding.account.hex)
              and db.autocommit and db.info.transaction_status == TransactionStatus.IDLE)
     with db.transaction(), localcontext() as ctx:
@@ -240,7 +244,8 @@ def _bound(binding, plan):
     _require((plan.account, plan.capital, plan.reuse_posted) ==
              (binding.account, binding.capital, binding.reuse_posted) and plan.opening >= binding.first
              and plan.commitments is None and plan.proceeds_policy is None
-             and binding.defensive_bill is None and binding.stock_return is None)
+             and binding.defensive_bill is None and binding.stock_return is None
+             and binding.settled_entry is None and plan.entry is None)
 
 
 def _opening(db, binding, plan):
@@ -310,8 +315,7 @@ def _predecessor(ledger, binding, plan, source):
     _bound(binding, plan)
     previous = _previous(ledger, binding)
     _require(previous and previous.opening == plan.close)
-    _require(plan.defensive_bill == capital.bill_policy(binding, previous, plan))
-    _require(plan.stock_return == capital.return_policy(binding, previous, plan))
+    capital.verify_policies(binding, previous, plan)
     stage, _, receipts, _ = _opening(ledger, binding, previous)
     _require(stage != "rotation" and all(row[0] == "filled" for row in receipts.values()))
     return reentry._pinned(ledger, binding, previous, source, False)

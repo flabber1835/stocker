@@ -86,6 +86,13 @@ def check_pin(ledger, binding, plan, stage, commands, receipts, issued):
     _require(len(rows) == (2 if rotation else 1))
     if rotation:
         _rotation(ledger, plan, commands, receipts, issued, rows)
+    elif plan.entry is not None:
+        from .guard_journal import Stage
+
+        admission = Stage.model_validate_json(rows[0][2])
+        _require(stage == "buy" and admission.plan == plan and admission.issued == issued
+                 and admission.requests == tuple(c.request for c in commands)
+                 and guard.evaluate(plan, admission.evidence, issued).stage == "buy")
     pin, raw, _, _ = rows[0]
     if plan.opening == binding.first:
         _require(pin is raw is None)

@@ -161,6 +161,8 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_return_evidence::test_preserve",
     "tests.test_ira_stock_return::test_preserve",
     "tests.test_ira_fixed_sale::test_preserve",
+    "tests.test_ira_entry_limits::test_preserve",
+    "tests.test_ira_settled_entry::test_preserve",
     "tests.test_ira_order_wire::test_preserve",
     "tests.test_ira_offline_package::test_preserve",
     "tests.test_roth_rate_rollover::test_preserve",

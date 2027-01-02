@@ -335,6 +335,7 @@ function Invoke-RothFundingInstall($Build520,$PinnedSid,$Proof54,$MarketProof,[s
                 $credential520.Password.Length -gt 0)
             $stage520='Session interval'
             Wait-RothFundingSlot $folder520 $check520
+            $stage520='interval host verification'
             Confirm-RothFundingHost $folder520 $check520
             $stage520='local confirmation'
             $sealed520=Show-RothFundingForm $check520 $folder520

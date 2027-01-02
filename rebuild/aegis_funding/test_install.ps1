@@ -32,7 +32,7 @@ function Start-Sleep { throw 'Unexpected poll' }
 
 $sample520=@{sid='S-1-5-21-11-22-33-1102';build='1'*40;run='2'*32;boot=$clock520-800000;ops='3'*64
     pin='4'*64;confirmed=$clock520-15000;started=$clock520-13000;lineage='5'*64;shared_sha256='6'*64
-    close='2026-12-31';next='2027-01-04';sessionTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock520-32000).LocalDateTime
+    close='2026-12-31';next='2027-01-04';sessionTime=[datetimeoffset]::FromUnixTimeMilliseconds($clock520-1000).LocalDateTime
     observer=@{};service='simulated';publication='a'*64
     proof568=[pscustomobject]@{watch='7'*64;ops='3'*64;shared_sha256='6'*64;lineage='5'*64
         checkpoint_sha256='8'*64;publication_sha256='9'*64}}
@@ -122,6 +122,39 @@ function Test-FundingSlotEdges {
     Reject-Funding { Test-FundingFormSlot $null $sample520 60 }
 }
 Test-FundingSlotEdges
+
+function Test-SessionTurnover {
+    # The upcoming time has rolled forward, but the previous successful run is still visible.
+    $job520=New-SyntheticSession 295000
+    $job520.LastRunTime=$job520.NextRunTime.AddSeconds(-600)
+    function Get-RothOpsJob { return $job520 }
+    Expect-Funding (!(Test-FundingFormSlot $null $sample520 1))
+    Expect-Funding (!(Test-RothFundingInterval $job520 $clock520 225000))
+    $job520.LastRunTime=$job520.NextRunTime.AddMilliseconds(-300001)
+    Expect-Funding (!(Test-FundingFormSlot $null $sample520 2))
+    $job520.LastRunTime=$job520.NextRunTime.AddMilliseconds(-294999)
+    Expect-Funding (!(Test-FundingFormSlot $null $sample520 3))
+    $job520.LastRunTime=$job520.NextRunTime.AddSeconds(-600)
+    $steps=@{count=0}
+    function Start-Sleep {
+        $steps.count++
+        if ($steps.count -eq 1) {
+            $job520.State=4
+            $job520.LastRunTime=$job520.NextRunTime.AddSeconds(-300)
+        } elseif ($steps.count -eq 2) {
+            $job520.State=3
+        } else { throw 'Unexpected additional wait' }
+    }
+    Wait-RothFundingSlot $null $sample520
+    Expect-Funding ($steps.count -eq 2)
+    Expect-Funding (Test-FundingFormSlot $null $sample520 5)
+    $job520 | Add-Member ScriptMethod GetInstances {
+        $this.LastRunTime=$this.LastRunTime.AddSeconds(1)
+        return @{Count=0}
+    } -Force
+    Expect-Funding (!(Test-FundingFormSlot $null $sample520 6))
+}
+Test-SessionTurnover
 
 function Test-FundingTask($Fault) {
     function Assert-FundingCustody {

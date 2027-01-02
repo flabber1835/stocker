@@ -60,6 +60,23 @@ an unexpected task or after six minutes. Start the original five-minute
 expiry only on explicit confirmation. Recheck continuity and both writer
 schedules before any durable write and immediately before dispatch.
 
+## 5.79 · Verify the completed five-minute interval
+
+Windows can advance the next scheduled time while the previous success
+is still visible. The next time alone cannot prove a quiet interval.
+For the existing five-minute Session schedule, require a successful idle
+task with no instances and a last run between the next scheduled time
+minus five minutes and the observation time, inclusive. Recheck the
+timing and idle state before accepting the sample. If an old success,
+running job or changing sample is seen while waiting, keep waiting within
+the original timeout. Require the same proof to enable the form and to
+launch. Never extend the original confirmation or dispatch deadlines.
+
+Retain full host verification after the wait. Distinguish the wait and
+subsequent host verification in the fixed failure stages without logging
+private data. A failed check stops the attempt. No additional task,
+account request, permission, schedule change or automatic retry is added.
+
 ## Guest boundary
 
 Use the same prefixed 5.68 reader and authenticated source bundle as the

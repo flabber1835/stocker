@@ -361,9 +361,11 @@ def _advance(db, plan, digest, evidence, side, recovery, now):
         if plan.stock_return:
             _require(day == plan.close and prior.exposure in (guard.ZERO, Decimal("0.55"))
                      and prior.exposure < plan.exposure)
+        if plan.entry:
+            _require(day == plan.close and prior.exposure == plan.exposure and recovery is None)
         _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued)
     else:
-        _require(recovery is None and plan.proceeds_policy is None)
+        _require(recovery is None and plan.proceeds_policy is None and plan.entry is None)
     # A favorable posted snapshot by itself cannot skip a missing sale claim.
     _require(not evidence.sales and ((side == "sell") == has_sales))
     stage = "rotation" if has_sales and any(line.buy for line in plan.lines) else side
@@ -457,7 +459,7 @@ def _quiet(db, event):
 
 def claim(db, plan: Plan, evidence: Evidence, now: datetime, *, recovery: Recovery | None = None) -> tuple[Intent, ...]:
     """Commit the complete stage as UNKNOWN before returning its synthetic identities."""
-    _require(plan.proceeds_policy is None)
+    _require(plan.proceeds_policy is None and plan.entry is None)
     with _write(db, plan.account):
         return _claim(db, plan, evidence, now, recovery)
 
