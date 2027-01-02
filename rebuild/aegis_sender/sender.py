@@ -1,5 +1,6 @@
 """Disarmed one-instruction sender. No network transport or deployment entry point."""
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import localcontext
@@ -16,9 +17,10 @@ from . import ledger, response
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Channel:
-    """A pre-bound synchronous exchange. Tests provide the only implementation."""
+    """A synchronous exchange, optionally restricted to one approval and method."""
     account: UUID
     exchange: Callable[[str, str, bytes | None], tuple[int, str, bytes]]
+    bound: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -85,9 +87,19 @@ class _Time:
         _check(final <= expiry and final < cutoff)
 
 
-def _channel(channel, account):
+_current = ContextVar("order_exchange", default=None)
+
+
+def _verified(exchange, account, approved, method):
+    current = _current.get()
+    return current is not None and current[0] is exchange and current[1:] == (account, approved, method)
+
+
+def _channel(channel, account, approved, method):
     _check(type(channel) is Channel and type(channel.account) is UUID
            and channel.account == account and callable(channel.exchange))
+    if channel.bound is not None:
+        _check(type(channel.bound) is tuple and channel.bound == (approved, method))
     return channel.exchange
 
 
@@ -119,7 +131,7 @@ def submit(db, plan: guard.Plan, evidence: guard.Evidence, channel: Channel, *,
             _check(not any(line.start for line in plan.lines))
         cmd, body, approved = _instruction(plan, decision.stage, cutoff)
         client = broker.client_id(cmd)
-        exchange = _channel(channel, cmd.account)
+        exchange = _channel(channel, cmd.account, approved, "POST")
         expiry = min(e.observed, *(q.observed for q in e.inventory)) + guard.EVIDENCE_AGE
         end = min(cutoff, guard.opening_window(plan.close, plan.opening)[1])
         if decision.stage == "buy":
@@ -135,7 +147,11 @@ def submit(db, plan: guard.Plan, evidence: guard.Evidence, channel: Channel, *,
             timer.read()
             verify()
             timer.check(expiry, end)
-            reply = exchange("POST", "/v2/orders", body)
+            token = _current.set((exchange, cmd.account, approved, "POST"))
+            try:
+                reply = exchange("POST", "/v2/orders", body)
+            finally:
+                _current.reset(token)
         return _result(db, cmd, approved, reply, marked, timer.read())
     except Exception:
         return Result("unknown")
@@ -147,9 +163,13 @@ def lookup(db, plan: guard.Plan, stage: str, channel: Channel, *, cutoff: dateti
     try:
         cmd, _, approved = _instruction(plan, stage, cutoff)
         client = broker.client_id(cmd)
-        exchange = _channel(channel, cmd.account)
+        exchange = _channel(channel, cmd.account, approved, "GET")
         marked = ledger.check_lookup(db, cmd.account, approved, client)
-        reply = exchange("GET", "/v2/orders:by_client_order_id?client_order_id=" + client, None)
+        token = _current.set((exchange, cmd.account, approved, "GET"))
+        try:
+            reply = exchange("GET", "/v2/orders:by_client_order_id?client_order_id=" + client, None)
+        finally:
+            _current.reset(token)
         return _result(db, cmd, approved, reply, marked, clock(), prior)
     except Exception:
         return Result("unknown")
