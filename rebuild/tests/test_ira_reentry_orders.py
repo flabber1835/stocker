@@ -170,6 +170,38 @@ def test_earlier_order_times_survive_omissions_and_cannot_be_replaced(rotation):
     blocked(rotation)
 
 
+def test_sweep_update_cannot_roll_back_or_advance_the_saved_order(rotation):
+    delivery = rotation.ledger[rotation.sale]
+    stamp = delivery.seen_at.strftime("%Y-%m-%dT%H:%M:%S.")
+    latest = guard.fill_time(stamp + "000000002Z")
+    saved = delivery.seen.model_copy(update=dict(first_update=delivery.seen.instant, updated_at=latest))
+    rotation.ledger[rotation.sale] = delivery.model_copy(update=dict(seen=saved))
+    original = deepcopy(rotation.ledger)
+    assert check(rotation) is None  # The sweep may omit the update.
+    row = rotation.orders[0]
+    row["updated_at"] = (NOW + timedelta(hours=1)).isoformat()
+    assert check(rotation) is None
+    assert rotation.ledger == original
+    row["updated_at"] = stamp + "000000001Z"  # After the fill, before the latest update.
+    blocked(rotation)
+
+
+def test_sweep_clock_tolerance_applies_only_to_the_update(rotation):
+    row = rotation.orders[0]
+    limit = NOW + timedelta(hours=1, seconds=2)
+    row["updated_at"] = limit.isoformat()
+    assert check(rotation) is None
+    row["created_at"] = rotation.start.strftime("%Y-%m-%dT%H:%M:%S.000000001Z")
+    blocked(rotation)
+    del row["created_at"]
+    original_fill = row["filled_at"]
+    row["filled_at"] = NOW.isoformat()
+    blocked(rotation)
+    row["filled_at"] = original_fill
+    row["updated_at"] = limit.strftime("%Y-%m-%dT%H:%M:%S.000000001Z")
+    blocked(rotation)
+
+
 @pytest.mark.parametrize("change", [
     dict(client_order_id="foreign"), dict(transaction_time="2026-12-31T14:34:58.500000002Z"),
     dict(cum_qty="51"), dict(price="100.00201"), dict(order_id=str(UUID(int=202))),

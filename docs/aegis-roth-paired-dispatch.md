@@ -156,3 +156,33 @@ completeness of a provider's response or coverage before
 the original confirmation. Keep settlement and transfer evidence separate.
 The tests use synthetic accounts only. No LIVE permission, installed
 reader, account setting or archive format changes.
+
+## Order updates across replies
+
+The simulated execution journal must carry the first and most recent
+broker update times when supplied. Keep both at nanosecond precision in
+the normalized observation. A reply with no update cannot erase either
+bound. Old archives with neither field keep their original encoding.
+Keep the independent sender's existing chronology checks and compare
+the two paths against the same simulated replies.
+
+Use the sender's conservative evidence rule for this exercise. Reject
+an order creation or submission later than the first reported update
+and reject a decrease in the latest update. An omitted update in a
+later fill does not date that fill. A new update must be at least as
+late as the last known execution, even if the new cumulative fill
+omits its own execution timestamp. Check each supplied update against
+the attempt and observation with the sender's two-second broker clock
+tolerance. Leave the existing bounds on order creation, submission,
+fills and account evidence unchanged. A later account sweep may observe
+a newer update, bounded by that sweep's time. It cannot rewrite the
+original handoff or advance the persisted order. The older untimed
+fixture lacks a receipt clock. Hold if it reports an update that
+requires this check. Its original undated examples remain valid.
+
+Apply these checks to independent replay, checkpoint continuity and
+uncertain-order comparisons as well. Retain the last consistent record
+and hold further instructions on disagreement. These rules express the
+evidence required by the simulator. They do not assert that an exchange
+always reports submission before creation or that the order was rejected.
+Keep transfer, funding and LIVE gates unchanged.
