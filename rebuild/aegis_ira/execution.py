@@ -31,6 +31,7 @@ class Binding(Record):
     compound: bool = Field(default=False, exclude_if=lambda value: not value)
     defensive_bill: DefensiveBill = None
     stock_return: StockReturn = None
+    paired_daily: Literal["net-accrual-v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class _Delivery(Record):
@@ -104,6 +105,7 @@ def _transaction(db, binding, *, fresh=False, fixture=False, sending=False, read
     _require(binding.account.int and int(binding.mandate, 16) and binding.capital > 0)
     test = re.fullmatch("stocker_offline_test_[a-f0-9]{32}", db.info.dbname)
     _require(binding.order_protocol != daily_fees.PROTOCOL or test and binding.compound)
+    _require(binding.paired_daily is None or binding.order_protocol == daily_fees.PROTOCOL)
     _require((test or not fixture and db.info.dbname == "aegis_roth_" + binding.account.hex)
              and db.autocommit and db.info.transaction_status == TransactionStatus.IDLE)
     with db.transaction(), localcontext() as ctx:
@@ -383,15 +385,25 @@ def _record_stage(db, binding, plan, evidence, now, recovery, *, statement=None)
         """, (command.request, broker.client_id(command)))
     if binding.compound:
         from . import capacity
-        capacity.require_room(db, plan, group)
+        capacity.require_room(db, plan, group, paired=binding.paired_daily is not None)
     return group
 
 
-def _consistent(old, new):
+def _consistent(old, new, *, paired=False):
     if old is None:
         return True
     if old.broker != new.broker or new.quantity < old.quantity:
         return False
+    n = len(old.partials)
+    if new.partials[:n] != old.partials:
+        return False
+    if paired and old.quantity and new.quantity > old.quantity:
+        if len(new.partials) <= n:
+            return False
+        sample = new.partials[n]
+        if (sample.quantity != old.quantity or sample.price != old.price or sample.by != old.quantity_by
+                or old.instant is not None and sample.instant != old.instant):
+            return False
     if (old.created_at is not None and new.created_at != old.created_at
             or old.submitted_at is not None and new.submitted_at != old.submitted_at
             or old.acknowledged_by and new.acknowledged_by != old.acknowledged_by
@@ -407,7 +419,8 @@ def _consistent(old, new):
         if old.quantity_by is not None and (new.quantity_by != old.quantity_by
                                             or new.instant and new.instant > (old.quantity_by, 0)):
             return False
-        return (new.price == old.price and (old.filled is None or new.instant == old.instant)
+        return (new.partials == old.partials and new.price == old.price
+                and (old.filled is None or new.instant == old.instant)
                 and (old.fee is None or new.fee == old.fee))
     if old.quantity and new.quantity * new.price <= old.quantity * old.price:
         return False
@@ -427,6 +440,13 @@ def _order_time(seen, opening, issued, attempted, received):
         _require((lower, 0) <= seen.first_fill_by
                  and (received is None or seen.first_fill_by <= (received, 0))
                  and (seen.lower_bound is None or seen.first_fill_by <= seen.lower_bound))
+    last = lower
+    for row in seen.partials:
+        _require(received and last <= row.by <= received)
+        if row.instant:
+            _require((lower, 0) <= row.instant <= (row.by, 0)
+                     and (not seen.instant or row.instant <= seen.instant))
+        last = row.by
     times = seen.order_times()
     if not times and not seen.lower_bound:
         return
@@ -470,11 +490,16 @@ def _observation(command, delivery, previous, issued, *, daily=False):
         _require(previous[0] == "partial")
 
 
-def _carry(delivery, observation, received):
+def _carry(delivery, observation, received, *, paired=False):
     prior = delivery.seen
     updates = {"acknowledged_by": received}
     if prior and prior.broker == observation.broker:
         updates["acknowledged_by"] = prior.acknowledged_by or delivery.seen_at
+        samples = prior.partials
+        if paired and 0 < prior.quantity < observation.quantity:
+            samples += (broker.Partial(quantity=prior.quantity, price=prior.price, instant=prior.instant,
+                                       by=prior.quantity_by or delivery.seen_at),)
+        updates["partials"] = samples
         for field in ("created_at", "submitted_at"):
             if getattr(observation, field) is None:
                 updates[field] = getattr(prior, field)
@@ -485,7 +510,7 @@ def _carry(delivery, observation, received):
         if prior and prior.broker == observation.broker and prior.quantity == observation.quantity:
             if prior.quantity_by is not None or prior.instant is None:
                 updates["quantity_by"] = prior.quantity_by or delivery.seen_at
-        elif observation.instant is None:
+        elif paired or observation.instant is None:
             updates["quantity_by"] = received
         bounds = [observation.instant, (received, 0) if received else None]
         if prior and prior.quantity and prior.broker == observation.broker:
@@ -496,7 +521,7 @@ def _carry(delivery, observation, received):
     return observation.model_copy(update=updates)
 
 
-def _record(db, command, observation, *, received=None, daily=False):
+def _record(db, command, observation, *, received=None, daily=False, paired=False):
     old, issued = journal._original(db, command)
     delivery = _delivery(db, command)
     _require(delivery.attempted)
@@ -511,8 +536,10 @@ def _record(db, command, observation, *, received=None, daily=False):
     else:
         _require(received is None)
     incoming = observation
-    observation = _carry(delivery, observation, received)
-    if not _consistent(delivery.seen, observation) or db.execute("""
+    observation = _carry(delivery, observation, received, paired=paired)
+    if len(observation.partials) > 4:
+        return _incident(db, delivery, "invalid_fill", incoming=incoming)
+    if not _consistent(delivery.seen, observation, paired=paired) or db.execute("""
         SELECT 1 FROM roth_execution.delivery WHERE broker=%s AND request<>%s
     """, (observation.broker, command.request)).fetchone():
         return _incident(db, delivery, "conflict", incoming=incoming)

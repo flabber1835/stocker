@@ -1,0 +1,212 @@
+"""Prove the entire filled prefix before each simulated delivery and confirmation."""
+from copy import deepcopy
+from datetime import timedelta
+from decimal import Decimal as D
+
+import psycopg
+import pytest
+
+from aegis_ira import acquisition as acq, broker, daily_fees, daily_pair, dispatch, execution as ex
+from aegis_ira import guard, inventory, pacing, reentry_reads as reads
+from stocker_batch.planning import closing_calendar
+import test_ira_daily_fees as daily
+from test_ira_inventory import MS, NUMBER, read as template
+from test_ira_reentry_orders import _component
+import test_ira_roundtrip as rotation
+from test_ira_stock_return import Full
+
+
+READ_COST = pacing.read_cost(21, 1, bulk=True) + 2
+
+
+class Paired(Full):
+    sweeps = 0
+    statement = None
+
+    def load(self, index, targets=("1", "0", "1")):
+        super().load(index, targets)
+        self.offset = len(self.orders)
+        self.partials = {}
+        if index:
+            debits = tuple(d.model_copy(update={"key": d.key.replace("/", "::")}) for d in self.statement.debits)
+            self.statement = self.statement.model_copy(update={"debits": debits})
+
+    @property
+    def bill_asset(self):
+        return guard.Asset(symbol="BIL", asset=self.bill)
+
+    def wire(self, method, path, body):
+        result = super().wire(method, path, body)
+        if method == "GET" and result[0] == 200:
+            self.sampled = True  # A pending lookup skips the paired read.
+            row = self.orders[broker.client_id(self.command)]
+            if row["status"] == "partially_filled":
+                self.partials[row["id"]] = row.copy()
+        return result
+
+    def _activities(self, orders):
+        rows = []
+        for order in orders:
+            key = order["id"]
+            early = self.partials[key]
+            left = D(order["filled_qty"]) - D(early["filled_qty"])
+            rows.append(_component(order, key + ":1", early["filled_qty"], early["filled_avg_price"],
+                                   left, early["filled_at"]))
+            rows.append(_component(order, key + ":2", str(left), order["filled_avg_price"], 0, order["filled_at"]))
+        if self.statement:
+            for d in self.statement.debits:
+                rows.append(dict(id=d.key, activity_type=d.kind, activity_sub_type=d.subtype,
+                                 net_amount=str(d.net), currency=d.currency, status=d.status,
+                                 date=str(self.statement.effective), created_at=d.created.isoformat()))
+        return rows
+
+    def pair(self, start=None):
+        start = self.now - 1400 * MS if start is None else start
+        calendar = closing_calendar(self.plan.close)
+        since = calendar.session_close(self.plan.close).to_pydatetime() - timedelta(seconds=1)
+        assets = [l for l in self.plan.lines if l.symbol != "BIL"] + [self.bill_asset]
+        orders = list(self.orders.values())[self.offset:]
+
+        def sample(at, price):
+            source = template()
+            value = sum(self.positions.values(), D(0)) * price
+            account = dict(source.account, id=str(self.binding.account), cash=str(self.cash),
+                           buying_power=str(self.power), accrued_fees=str(sum(self.charges.values())),
+                           long_market_value=str(value), equity=str(self.cash + value))
+            directory = [dict(source.assets[0], id=str(a.asset), symbol=a.symbol) for a in assets]
+            positions = [dict(source.positions[0], asset_id=str(a.asset), symbol=a.symbol,
+                              qty=str(self.positions[a.symbol]), qty_available=str(self.positions[a.symbol]))
+                         for a in assets if a.symbol in self.positions]
+            bodies = dict(configuration=source.configuration, positions=positions, orders=[],
+                          activities=inventory.Page(None, self._activities(orders)), directory=directory)
+            first = acq.Reply("account", at, at + 100*MS, account)
+            rest = tuple(acq.Reply(k, first.received, at + 500*MS, v) for k, v in bodies.items())
+            sweep = reads.AllOrders(since, first.received, at + 450*MS, deepcopy(orders))
+            return acq.Batch(since, (first, *rest)), sweep
+
+        first, before = sample(start, 100)
+        second, after = sample(start + 600*MS, 101)
+        day = self.plan.opening
+        clock = acq.Reply("clock", start + 1200*MS, start + 1400*MS, dict(
+            is_open=True, timestamp=(start + 1300*MS).isoformat(),
+            next_open=calendar.session_open(calendar.next_session(day)).isoformat(),
+            next_close=calendar.session_close(day).isoformat()))
+        window = pacing.Window(start, start + 2000*MS, 1, len(assets), True, READ_COST)
+        return reads.Pair(first, second, before, after, clock, window, False)
+
+    def fetch(self):
+        self.sampled = True
+        self.sweeps += 1
+        pair = self.pair()
+        evidence = self.evidence()
+        observed = pair.window.start
+        positions = tuple(q.model_copy(update={"observed": observed}) for q in evidence.inventory)
+        return pair, evidence.model_copy(update={"observed": observed, "inventory": positions})
+
+    @property
+    def reader(self):
+        return daily_pair.Reader(NUMBER, self.bill_asset, self.fetch)
+
+    def step(self, end):
+        self.sampled = False
+
+        def clock():
+            return self.now if self.sampled else self.now - 1400*MS
+
+        return dispatch.step(self.db, self.binding, self.plan, self.peer, self.reader, clock,
+                             eligible=self.permit, send_before=end)
+
+
+@pytest.fixture
+def paired(disposable_database, disposable_databases, monkeypatch):
+    monkeypatch.setattr(rotation.mandate, "NAMES", rotation.NAMES)
+    monkeypatch.setattr(rotation, "READ_COST", READ_COST)
+    monkeypatch.setattr(daily, "READ_COST", READ_COST)
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        yield Paired(db, disposable_databases, order_protocol=daily_fees.PROTOCOL,
+                     stock_return="proportional-v1", paired_daily="net-accrual-v1")
+
+
+def test_paired_schedule_includes_both_sweeps(paired):
+    r = paired
+    r.load(0)
+    schedule = pacing.schedule(r.plan, r.start, assets=21, pages=1, bulk=True, duration=2*rotation.READ,
+                               paired=True)
+    assert [w.calls for w in schedule] == [15] + [18] * 20 + [15]
+    for bulk, pages in ((True, 3), (False, 1)):
+        with pytest.raises(ValueError):
+            pacing.schedule(r.plan, r.start, assets=21, pages=pages, bulk=bulk, duration=rotation.READ, paired=True)
+
+
+def test_partial_history_overflow_holds_without_erasing_the_observed_prefix(paired):
+    r = paired
+    r.load(0)
+    r.command = r.claim()[0]
+    r.now = r.pacer.reserve(max(r.now, r.earliest - rotation.READ), READ_COST + 9,
+                            rotation.READ + timedelta(seconds=1)) + rotation.READ
+    assert r.step(r.cutoff) == "pending"
+    order = r.orders[broker.client_id(r.command)]
+    first = r.now + 100 * MS
+    for cumulative in (1, 1, 2, 3, 4, 5, 6):
+        r.now += 100 * MS
+        order.update(status="partially_filled", filled_qty=str(cumulative), filled_avg_price="100",
+                     filled_at=(first if cumulative == 1 else r.now).isoformat())
+        assert r.step(r.cutoff) == ("pending" if cumulative <= 5 else "conflict")
+    assert r.step(r.cutoff) == "held" and ex.halted(r.db, r.binding) == "invalid_fill"
+    saved = ex._delivery(r.db, r.command).seen
+    assert saved.quantity == 5 and [p.quantity for p in saved.partials] == [1, 2, 3, 4]
+    assert saved.partials[0].by == first
+    assert r.calls.count("POST") == 1
+    assert ex.capture(r.db, r.binding)
+
+
+def test_paired_cash_fees_and_fills_through_return(paired):
+    r = paired
+    assert READ_COST == 15
+    r.load(0)
+    r.stage("buy", 20)
+    assert r.sweeps == 21 and r.cash == D("20.09") and r.charges["CAT"] == D(".01")
+    r.load(1)
+    assert len(r.statement.debits) == 1 and r.source.number == NUMBER
+    r.stage("sell", 20)
+    assert r.sweeps == 42 and not r.positions and r.cash == D("124997.40")
+    r.stage("buy", 1)
+    assert r.sweeps == 44 and r.cash == 1 and r.positions == {"BIL": D("1249.964")}
+    r.load(2)
+    assert {d.subtype: d.net for d in r.statement.debits} == {"CAT": D("-.01"), "SEC": D("-2.58")}
+    r.stage("sell", 1)
+    assert r.sweeps == 46 and r.cash == D("124994.81")
+    buys = r.stage("buy", 20)
+    assert r.sweeps == 67 and r.calls.count("POST") == len(r.orders) == 62
+    assert r.cash == r.power == D("20.10") and set(r.positions) == rotation.STOCKS
+    assert r.positions == {b.symbol: b.size / rotation.PRICE for b in buys}
+    assert r.now < r.cutoff and ex.halted(r.db, r.binding) is None
+    r._checkpoint()
+
+
+@pytest.mark.parametrize("at_claim", [True, False])
+def test_paired_rotation_reserves_both_order_sweeps_before_selling(paired, at_claim):
+    r = paired
+    r.load(0)
+    r.stage("buy", 20)
+    r.load(1)
+    # At two pages plus four polls, seven paired deliveries cost 161 calls
+    # versus 147 without the sweeps. Include the replacement BIL stage.
+    remaining = None if at_claim else 20
+    limit = r.cutoff - timedelta(seconds=310 if at_claim else 303)
+    assert pacing.rotation_cutoff(r.plan, remaining_sales=remaining, paired=True) == limit
+    assert limit < pacing.rotation_cutoff(r.plan, remaining_sales=remaining)
+    before = len(r.calls)
+    if at_claim:
+        r.now = limit - rotation.READ
+        assert r.claim() is None and r.now == limit
+        assert r.calls[before:] == []
+    else:
+        sales = r.claim()
+        assert len(sales) == 20
+        r.command = sales[0]
+        r.now = limit
+        assert r.step(r.cutoff) == "held" and r.calls[before:] == ["GET"]
+        assert ex.status(r.db, r.binding, r.command) == "ready"
+    assert ex.halted(r.db, r.binding) == "rotation_capacity"
+    assert set(r.positions) == rotation.STOCKS and r.calls.count("POST") == 20

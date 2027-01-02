@@ -6,6 +6,7 @@ from typing import Callable
 from uuid import UUID
 
 from . import broker, capacity, daily_fees, daily_statement, execution as ex, guard, guard_journal as journal, pacing
+from . import daily_pair
 from .guard_journal import _require
 
 
@@ -55,7 +56,7 @@ def _sale_hold(binding, plan, evidence, now, eligible, *, sale_cutoff=None):
             and not _permitted(binding, plan, evidence.observed, now, eligible)):
         return "proceeds_review"
     _require(decision.stage == "sell")
-    limit = sale_cutoff if sale_cutoff is not None else pacing.rotation_cutoff(plan)
+    limit = sale_cutoff if sale_cutoff is not None else pacing.rotation_cutoff(plan, paired=binding.paired_daily is not None)
     return "rotation_capacity" if now >= limit else None
 
 
@@ -136,7 +137,8 @@ def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], gua
         anchor, archive = ex._predecessor(ledger, binding, plan, checkpoint_source)
         reentry._unchanged(checkpoint_source, anchor, archive, images)
         start, cutoff = guard.opening_window(plan.close, plan.opening)
-        sale_cutoff = pacing.rotation_cutoff(plan) if _rotation(plan) else None
+        sale_cutoff = (pacing.rotation_cutoff(plan, paired=binding.paired_daily is not None)
+                       if _rotation(plan) else None)
         started = monotonic_ns()
         earliest = _time(clock)
         _require(earliest is not None and start <= earliest < cutoff)
@@ -380,7 +382,8 @@ def _record(ledger, binding, plan, command, observation, received, malformed):
             daily_fees.review(ledger, plan, commands, receipts, incoming=(command, observation))
         except ValueError:
             return ex._incident(ledger, ex._delivery(ledger, command), "invalid_fill", incoming=observation)
-    result = ex._record(ledger, command, observation, received=received, daily=daily)
+    result = ex._record(ledger, command, observation, received=received, daily=daily,
+                        paired=binding.paired_daily is not None)
     if daily and result == "unknown" and observation.status in ("canceled", "expired") and observation.quantity:
         ex._stop(ledger, "incomplete")
     if result in ("canceled", "rejected"):
@@ -398,7 +401,7 @@ class _Poll:
     state: tuple
 
 
-def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], guard.Evidence],
+def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], guard.Evidence] | daily_pair.Reader,
          clock: Callable[[], datetime], *, eligible: Callable[[], Permission] | None = None,
          send_before: datetime | None = None) -> str:
     """Advance one delivery. A terminal compound replay can require a separate no-send recheck."""
@@ -479,7 +482,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             if binding.compound:
                 ex._require_binding_key(ledger)
                 try:
-                    capacity.require_room(ledger, plan, remaining)
+                    capacity.require_room(ledger, plan, remaining, paired=binding.paired_daily is not None)
                 except ValueError:
                     ex._stop(ledger, "recovery_capacity")
                     return "held"
@@ -494,8 +497,18 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
                 ex._gate(db, binding)
                 return ex._incident(ledger, ex._delivery(ledger, command), "unexpected_order", incoming=existing)
         needs_permission = command is not None and plan.reuse_posted and _rotation(plan)
+        received = None
         try:
-            reading = guard.Evidence.model_validate(read())
+            if binding.paired_daily is None:
+                reading = guard.Evidence.model_validate(read())
+            else:
+                reading, received, end = daily_pair.acquire(ledger, binding, plan, prefix, read, earliest, clock)
+                if send_before is not None:
+                    _require(guard._utc(send_before))
+                send_before = min(send_before, end) if send_before is not None else end
+        except daily_pair.TransferReview:
+            ex._stop(ledger, "transfer_review")
+            return "held"
         except Exception:
             ex._stop(ledger, "stage_evidence")
             return "held"
@@ -506,8 +519,9 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             return "held"
         _require(_current(ledger, binding, plan) == state)
         attempted = _time(clock)
-        if attempted is None or (command and send_before is not None
-                                 and (not guard._utc(send_before) or attempted >= send_before)):
+        if (attempted is None or (received is not None and not received <= attempted <= end)
+                or (command and send_before is not None
+                    and (not guard._utc(send_before) or attempted >= send_before))):
             ex._stop(ledger, "stage_evidence")
             return "held"
         if needs_permission and not _permitted(binding, plan, reading.observed, attempted, permission):
@@ -520,13 +534,27 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             ex._stop(ledger, "stage_evidence")
             return "held"
         if not command:
-            ex._confirm(ledger, plan, stage, *result, ())
-            return "confirmed"
+            if received is None:
+                ex._confirm(ledger, plan, stage, *result, ())
+                return "confirmed"
+            # Recheck time after the provisional write. Only the confirmation
+            # rolls back on expiry. The stop and earlier fills must survive.
+            with db.transaction() as savepoint:
+                ex._confirm(ledger, plan, stage, *result, ())
+                final = _time(clock)
+                if (final is not None and attempted <= final <= end
+                        and final - reading.observed <= guard.EVIDENCE_AGE):
+                    return "confirmed"
+                from psycopg import Rollback
+                raise Rollback(savepoint)
+            ex._stop(ledger, "stage_evidence")
+            return "held"
         # Only an untouched sale consumes this budget. Pending orders above must
         # still be reconciled, even after the placement window or a durable stop.
         rotation_end = None
         if command.side == "sell" and _rotation(plan):
-            rotation_end = pacing.rotation_cutoff(plan, remaining_sales=len(remaining))
+            rotation_end = pacing.rotation_cutoff(plan, remaining_sales=len(remaining),
+                                                  paired=binding.paired_daily is not None)
             if attempted >= rotation_end:
                 ex._stop(ledger, "rotation_capacity")
                 return "held"

@@ -11,7 +11,7 @@ from uuid import UUID
 from pydantic import ConfigDict, Field
 
 from stocker_batch.postgres import canonical_json
-from . import guard
+from . import broker, guard
 
 
 @dataclass(frozen=True, repr=False)
@@ -103,6 +103,7 @@ class FilledOrder(_Private):
     order_times: tuple[tuple[datetime, guard.OffsetNs], ...] = Field(
         default=(), max_length=2, exclude_if=lambda values: not values)
     first_fill_by: tuple[datetime, guard.OffsetNs] | None = Field(default=None, exclude_if=lambda v: v is None)
+    partials: tuple[broker.Partial, ...] = Field(default=(), max_length=4, exclude_if=lambda rows: not rows)
 
 
 class Posting(Activity):
@@ -412,6 +413,8 @@ def _match_order(order, rows, observed):
         stamp, offset = order.first_fill_by
         _check(components and components[0].instant <= (_utc(stamp), offset) <= final)
     quantity = amount = Decimal(0)
+    samples = iter(order.partials)
+    sample = next(samples, None)
     for row in components:
         _fill_price(row.price, 12)
         _check(row.client is None or row.client == order.client)
@@ -423,6 +426,12 @@ def _match_order(order, rows, observed):
         _check(row.quantity > 0 and row.cumulative == quantity and quantity + row.leaves == order.quantity)
         _check(row.event == ("partial_fill" if row.leaves else "fill"))
         amount += row.quantity * row.price
+        if sample is not None and quantity >= sample.quantity:
+            _check(quantity == sample.quantity < order.quantity and amount == quantity * sample.price
+                   and row.instant <= (_utc(sample.by), 0) <= (observed, 0)
+                   and (sample.instant is None or sample.instant == row.instant))
+            sample = next(samples, None)
+    _check(sample is None)
     _check(quantity == order.quantity and previous == final and amount == order.quantity * order.price)
     _check(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN) == order.gross)
 

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Callable
 
 from . import daily_fees, checkpoint, dispatch, execution as ex, execution_recovery, guard, guard_journal as journal
-from . import recheck, reentry_orders, reentry_reads, vault
+from . import daily_pair, recheck, reentry_orders, reentry_reads, vault
 from .guard_journal import _require
 
 
@@ -53,7 +53,7 @@ def _finish(source, anchor, archive, pair, plan, observed, now, end):
 
 def _compare(ledger, binding, plan, source, read, clock, *, restored):
     _require(binding.compound is True and type(source) is Source
-             and binding.order_protocol != daily_fees.PROTOCOL)
+             and (binding.order_protocol != daily_fees.PROTOCOL or binding.paired_daily is not None))
     plan = guard.Plan.model_validate(plan)
     images = ((ledger, recheck.snapshot(ledger)),)
     event, receipts, remaining, last = dispatch._current(ledger, binding, plan)
@@ -72,11 +72,15 @@ def _compare(ledger, binding, plan, source, read, clock, *, restored):
     _require(earliest is not None and max(filled, last, guard.opening_window(plan.close, plan.opening)[1]) <= earliest)
     pair = read()
     now = dispatch._time(clock)
-    snapshot = reentry_reads.verify(pair, plan=plan, number=source.number, bill=source.bill,
-                                    earliest=earliest, now=now)
-    _require(snapshot.cash == cash and snapshot.power == plan.power + cash - plan.cash
-             and positions == {(p.asset, p.symbol): p.quantity for p in snapshot.positions})
-    reentry_orders.verify(ledger, plan, receipts, snapshot, pair.first_orders.rows, pair.second_orders.rows)
+    if binding.paired_daily is not None:
+        snapshot = daily_pair.verify(ledger, binding, plan, receipts, pair, number=source.number,
+                                     bill=source.bill, earliest=earliest, now=now, late=True)
+    else:
+        snapshot = reentry_reads.verify(pair, plan=plan, number=source.number, bill=source.bill,
+                                        earliest=earliest, now=now)
+        _require(snapshot.cash == cash and snapshot.power == plan.power + cash - plan.cash
+                 and positions == {(p.asset, p.symbol): p.quantity for p in snapshot.positions})
+        reentry_orders.verify(ledger, plan, receipts, snapshot, pair.first_orders.rows, pair.second_orders.rows)
 
     # A writer locks the stop after acquisition. A fenced, read-only
     # inspection always returns held and cannot lock a row for update.
@@ -87,6 +91,8 @@ def _compare(ledger, binding, plan, source, read, clock, *, restored):
     # A long proof, or crossing a bell while checking it, rolls the transaction back.
     final = dispatch._time(clock)
     _finish(source, anchor, archive, pair, plan, snapshot.observed, now, final)
+    if binding.paired_daily is not None:
+        _require(final - earliest <= guard.EVIDENCE_AGE)
     if restored or halt:
         return "matched_held"
     return "matched" if confirmed else "confirmed"
@@ -110,7 +116,7 @@ def _guarded(db, binding, reason, verify):
         except BaseException as exc:
             # Roll back any provisional confirmation first. Never return private reader errors.
             with ex._transaction(db, binding, fixture=True) as ledger:
-                ex._stop(ledger, reason)
+                ex._stop(ledger, "transfer_review" if isinstance(exc, daily_pair.TransferReview) else reason)
             if not isinstance(exc, Exception):
                 raise
             return "held"

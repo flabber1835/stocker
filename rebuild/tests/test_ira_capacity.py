@@ -107,7 +107,8 @@ def test_rotation_must_fit_before_any_sale_and_recheck_at_the_purchase(invested,
     assert run.source.expected.tip.events == 85
 
 
-def test_byte_boundaries_include_prior_observations_both_legs_and_seal(invested, monkeypatch):
+@pytest.mark.parametrize("paired", [False, True])
+def test_byte_boundaries_include_prior_observations_both_legs_and_seal(invested, monkeypatch, paired):
     run = invested
     run.opening(1)
     sales = run.claim()
@@ -121,6 +122,8 @@ def test_byte_boundaries_include_prior_observations_both_legs_and_seal(invested,
         inner = used + (64 << 10) + 255 * 512 + 298 + 512
         # 41 deliveries, three confirmations and space for one incident.
         outer = inner + 1024 + 41 * 512 + observed + 21 * 1024 + 3 * 256 + 4096
+        if paired:
+            outer += 21 * 1024 + 2048  # Four prior points and extra room in the incident.
         for module, name, boundary in (
             (guard_recovery, "_LIMIT", inner),
             (execution_recovery, "_LIMIT", outer),
@@ -128,10 +131,10 @@ def test_byte_boundaries_include_prior_observations_both_legs_and_seal(invested,
         ):
             with monkeypatch.context() as patch:
                 patch.setattr(module, name, boundary)
-                capacity.require_room(ledger, run.plan, sales)
+                capacity.require_room(ledger, run.plan, sales, paired=paired)
                 patch.setattr(module, name, boundary - 1)
                 with pytest.raises(ValueError, match="Held Roth rehearsal blocked"):
-                    capacity.require_room(ledger, run.plan, sales)
+                    capacity.require_room(ledger, run.plan, sales, paired=paired)
 
 
 def test_idle_capacity_needs_no_reconciliation_reserve(monkeypatch):
