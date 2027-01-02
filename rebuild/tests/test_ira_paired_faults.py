@@ -163,7 +163,8 @@ def test_transfer_survives_unknown_obligations(sibling, field):
 
 def test_bare_callback_cannot_authorize_paired_delivery(sibling):
     r = sibling
-    assert dispatch.step(r.db, r.binding, r.plan, r.peer, r.evidence, lambda: r.now) == "held"
+    assert dispatch.step(r.db, r.binding, r.plan, r.peer, r.evidence, lambda: r.now,
+                         stage_source=r.source) == "held"
     assert r.calls.count("POST") == 1 and ex.halted(r.db, r.binding) == "stage_evidence"
     assert ex.status(r.db, r.binding, r.command) == "ready"
 
@@ -175,7 +176,8 @@ def test_pair_expires_at_last_handoff_and_preserves_lookup_only_marker(sibling):
     assert r.now < stale < r.cutoff
     ticks = iter((start, r.now, r.now, r.now, stale))
     before = len(r.calls)
-    assert dispatch.step(r.db, r.binding, r.plan, r.peer, r.reader, ticks.__next__) == "held"
+    assert dispatch.step(r.db, r.binding, r.plan, r.peer, r.reader, ticks.__next__,
+                         stage_source=r.source) == "held"
     assert next(ticks, None) is None and r.calls[before:] == ["GET"]
     assert ex.halted(r.db, r.binding) == "stage_evidence"
     assert ex.status(r.db, r.binding, r.command) == "unknown"

@@ -8,19 +8,16 @@ from decimal import Decimal
 import psycopg
 import pytest
 
-from aegis_ira import broker, checkpoint, dispatch, execution as ex, pacing, reentry, uncertain
-from test_ira_inventory import MS, NUMBER
+from aegis_ira import broker, checkpoint, dispatch, execution as ex, pacing, uncertain
+from test_ira_inventory import MS
 from test_ira_paired_dispatch import paired
 from test_ira_reentry import forbidden, state
 from test_ira_reentry_reads import _body
 
 
 def _seal(r):
-    with psycopg.connect(r.disposable_databases(), autocommit=True) as target:
-        ex.initialize(target, r.binding)
-        prior = r.source.expected if r.source else None
-        anchor = checkpoint.publish(r.db, target, r.binding, r.market, expected=prior, **r.stores)
-        return reentry.Source(r.market, anchor, number=NUMBER, bill=r.bill_asset, **r.stores)
+    with r.publish():
+        return r.source
 
 
 @contextmanager
@@ -64,7 +61,7 @@ def test_earlier_checkpoint_after_primary_loss(paired, count):
     r = paired
     r.load(0)
     commands = r.claim()
-    source = _seal(r)
+    source = r.source
     pair = _sample(r, commands[:count])
     assert r.calls.count("POST") == count
     with _cold(r, source) as cold:
@@ -85,7 +82,7 @@ def test_sale_and_bill_use_their_own_stage_and_fee_basis(paired, bill):
     if bill:
         r.stage("sell", 20)
     commands = r.claim()
-    source = _seal(r)
+    source = r.source
     assert len(commands) == (1 if bill else 20)
     pair = _sample(r, commands)
     with _cold(r, source) as cold:
@@ -127,7 +124,7 @@ def test_prior_fill_leaves_no_time_for_next_defensive_sale(paired):
     r.stage("buy", 20)
     r.load(1)
     commands = r.claim()
-    source = _seal(r)
+    source = r.source
     pair = _sample(r, commands[:2])
     limit = pacing.rotation_cutoff(r.plan, remaining_sales=19, paired=True)
     with _cold(r, source) as cold:
@@ -222,7 +219,7 @@ def test_independent_archive_and_unchanged_fence_across_the_read(paired):
     r = paired
     r.load(0)
     commands = r.claim()
-    source = _seal(r)
+    source = r.source
     pair = _sample(r, commands[:1])
     assert _run(r.db, r.binding, source, pair, read=forbidden) == ("held", 0)
     with _cold(r, source) as cold:
@@ -250,7 +247,7 @@ def test_consistent_sweeps_cannot_invent_identity_timing_or_economics(paired):
     r = paired
     r.load(0)
     commands = r.claim()
-    source = _seal(r)
+    source = r.source
     pair = _sample(r, commands[:2])
     with _cold(r, source) as cold:
         assert _run(cold, r.binding, source, pair) == ("held", 2)

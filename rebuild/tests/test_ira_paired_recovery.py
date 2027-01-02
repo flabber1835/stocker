@@ -7,13 +7,12 @@ from decimal import Decimal as D
 import json
 from types import SimpleNamespace
 
-import psycopg
 from psycopg.types.json import Jsonb
 import pytest
 
-from aegis_ira import broker, checkpoint, execution as ex, inventory, reentry, vault
+from aegis_ira import broker, execution as ex, inventory, vault
 from stocker_batch.planning import closing_calendar
-from test_ira_paired_dispatch import NUMBER, READ_COST, midday_transfers, paired
+from test_ira_paired_dispatch import READ_COST, midday_transfers, paired
 from test_ira_reentry import forbidden, run, state
 from test_ira_reentry_reads import _body
 from test_ira_roundtrip import PRICE, READ
@@ -22,12 +21,8 @@ from test_ira_roundtrip import PRICE, READ
 @contextmanager
 def _pin(r):
     """Publish even if the final confirmation is absent. Never clear the restore fence."""
-    with psycopg.connect(r.disposable_databases(), autocommit=True) as cold:
-        ex.initialize(cold, r.binding)
-        anchor = checkpoint.publish(r.db, cold, r.binding, r.market,
-                                    expected=r.stores["pins"].latest(), **r.stores)
-        source = reentry.Source(r.market, anchor, number=NUMBER, bill=r.bill_asset, **r.stores)
-        yield SimpleNamespace(db=r.db, cold=cold, source=source, plan=r.plan, binding=r.binding,
+    with r.publish() as cold:
+        yield SimpleNamespace(db=r.db, cold=cold, source=r.source, plan=r.plan, binding=r.binding,
                               pair=r.pair(start=r.cutoff))
 
 
@@ -243,9 +238,10 @@ def test_successor_cannot_rewrite_or_drop_a_pinned_quantity(paired, pin_at):
     assert partial.seen.quantity == quantity / 2
 
     def publish():
-        with psycopg.connect(r.disposable_databases(), autocommit=True) as cold:
-            ex.initialize(cold, r.binding)
-            anchor = checkpoint.publish(r.db, cold, r.binding, r.market, expected=None, **r.stores)
+        prior = r.source.expected
+        with r.publish() as cold:
+            anchor = r.source.expected
+            assert anchor.tip.prior == prior.digest
             assert ex._delivery(cold, bill) == ex._delivery(r.db, bill)
             return anchor, r.stores["objects"].get(anchor.digest)
 

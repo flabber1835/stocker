@@ -1,4 +1,5 @@
 """Prove the entire filled prefix before each simulated delivery and confirmation."""
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
@@ -7,8 +8,8 @@ from decimal import Decimal as D
 import psycopg
 import pytest
 
-from aegis_ira import acquisition as acq, broker, daily_fees, daily_pair, dispatch, execution as ex
-from aegis_ira import guard, inventory, pacing, reentry_reads as reads
+from aegis_ira import acquisition as acq, broker, checkpoint, daily_fees, daily_pair, dispatch, execution as ex
+from aegis_ira import guard, inventory, pacing, reentry, reentry_reads as reads
 from stocker_batch.planning import closing_calendar
 import test_ira_daily_fees as daily
 from test_ira_inventory import MS, NUMBER, read as template
@@ -44,6 +45,25 @@ class Paired(Full):
     @property
     def bill_asset(self):
         return guard.Asset(symbol="BIL", asset=self.bill)
+
+    @contextmanager
+    def publish(self):
+        """Retain the verified anchor even when the current stage is unconfirmed."""
+        prior = self.source.expected if self.source else None
+        with psycopg.connect(self.disposable_databases(), autocommit=True) as cold:
+            ex.initialize(cold, self.binding)
+            anchor = checkpoint.publish(self.db, cold, self.binding, self.market, expected=prior, **self.stores)
+            self.source = reentry.Source(self.market, anchor, number=NUMBER, bill=self.bill_asset, **self.stores)
+            yield cold
+
+    def claim(self):
+        group = super().claim()
+        if group:
+            with self.publish() as cold:
+                # The opening can also contain confirmed sales before these purchases.
+                assert ex.lookup(cold, self.binding, self.plan)[-len(group):] == group
+                assert all(ex.status(cold, self.binding, cmd) == "ready" for cmd in group)
+        return group
 
     def wire(self, method, path, body):
         result = super().wire(method, path, body)
@@ -128,7 +148,7 @@ class Paired(Full):
             return self.now if self.sampled else self.now - 1400*MS
 
         return dispatch.step(self.db, self.binding, self.plan, self.peer, self.reader, clock,
-                             eligible=self.permit, send_before=end)
+                             eligible=self.permit, send_before=end, stage_source=self.source)
 
 
 @pytest.fixture
@@ -174,26 +194,29 @@ def test_previous_session_compared_before_next_sale(paired, fault):
     bill, = r.stage("buy", 1)
     assert r.cash == D(".99")
     r.load(1, ("0", "1"))
-    anchor = r.source.expected
+    prior = r.source.expected
     r.command, = r.claim()
-    if fault == "receipt":
-        assert r.db.execute("DELETE FROM roth_execution.history WHERE event->>'request'=%s",
-                            (bill.request,)).rowcount == 1
-    elif fault == "confirmation":
-        assert r.db.execute("DELETE FROM roth_execution.confirmed WHERE opening=%s",
-                            (r.plan.close,)).rowcount == 1
-    elif fault == "early-attempt":
-        assert r.db.execute("""
-            UPDATE roth_execution.delivery d SET attempted_at=i.issued-interval '1 microsecond'
-            FROM roth_execution.intents i WHERE i.request=d.request AND i.request=%s
-        """, (bill.request,)).rowcount == 1
+    anchor = r.source.expected
+    assert anchor.tip.prior == prior.digest
     r.now = r.pacer.reserve(max(r.now, r.earliest - rotation.READ), READ_COST + 4, rotation.READ) + rotation.READ
     original = r.pair
     completed = []
 
     def fetch():
         p = original()
-        if fault == "midday":
+        # Change the journal after checkpoint preflight to exercise the paired comparison.
+        if fault == "receipt":
+            assert r.db.execute("DELETE FROM roth_execution.history WHERE event->>'request'=%s",
+                                (bill.request,)).rowcount == 1
+        elif fault == "confirmation":
+            assert r.db.execute("DELETE FROM roth_execution.confirmed WHERE opening=%s",
+                                (r.plan.close,)).rowcount == 1
+        elif fault == "early-attempt":
+            assert r.db.execute("""
+                UPDATE roth_execution.delivery d SET attempted_at=i.issued-interval '1 microsecond'
+                FROM roth_execution.intents i WHERE i.request=d.request AND i.request=%s
+            """, (bill.request,)).rowcount == 1
+        elif fault == "midday":
             midday_transfers(p, r.plan.close)
         elif fault == "cursor":
             cut = closing_calendar(r.plan.close).session_close(r.plan.close).to_pydatetime() - timedelta(seconds=1)

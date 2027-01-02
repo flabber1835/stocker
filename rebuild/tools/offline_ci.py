@@ -203,6 +203,7 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_broker",
     "tests.test_ira_daily_fees",
     "tests.test_ira_paired_dispatch",
+    "tests.test_ira_stage_checkpoint",
     "tests.test_ira_paired_faults",
     "tests.test_ira_paired_recovery",
     "tests.test_ira_restart_lookup",
