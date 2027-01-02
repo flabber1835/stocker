@@ -125,6 +125,8 @@ def _cold_stage(ledger, binding):
         SELECT 1 FROM roth_execution.incidents UNION ALL
         SELECT 1 FROM roth_execution.confirmed WHERE opening=%s AND stage<>'rotation' LIMIT 1
     """, (plan.opening,)).fetchone())
+    if remaining[0].side == "sell" and dispatch._rotation(plan):
+        _require(event.issued < pacing.rotation_cutoff(plan, paired=True))
     start, _ = guard.opening_window(plan.close, plan.opening)
     last = max(last, start + timedelta(minutes=1))
     attempted = False
