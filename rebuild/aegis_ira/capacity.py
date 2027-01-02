@@ -20,7 +20,7 @@ _USAGE = """
 """
 
 
-def require_room(ledger, plan: Plan, group: tuple[Intent, ...]) -> None:
+def require_room(ledger, plan: Plan, group: tuple[Intent, ...], *, paired=False) -> None:
     """Budget the untouched suffix at provisional claim and before each new delivery."""
     from . import execution_recovery, vault
 
@@ -43,12 +43,13 @@ def require_room(ledger, plan: Plan, group: tuple[Intent, ...]) -> None:
 
     # Each delivery has a request digest, bounded client ID, flags and two
     # timestamps. Charge existing observations by size and reserve 1 KiB per
-    # pending observation. Include confirmation proofs for all remaining legs.
+    # pending observation plus 1 KiB for four paired partials. Include
+    # confirmation proofs for all remaining legs.
     orders = deliveries + replacements
     proofs = confirmed + 1 + second
     _require(max(orders, proofs) <= guard_recovery._MAX_EVENTS)
-    outer = inner + 1024 + 512 * orders + observed + 1024 * pending + 256 * proofs
+    outer = inner + 1024 + 512 * orders + observed + (2048 if paired else 1024) * pending + 256 * proofs
     if pending:
-        outer += 4096  # One incident with both the previous and the incoming observation.
+        outer += 6144 if paired else 4096  # One incident with both the previous and the incoming observation.
     _require(outer <= execution_recovery._LIMIT)
     _require(outer + len(vault.MAGIC) + 1024 + 1 <= vault.LIMIT)

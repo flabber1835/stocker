@@ -71,6 +71,14 @@ def _exact(pair):
              and pair[0].utcoffset() == timedelta(0) and type(pair[1]) is int and -999 <= pair[1] <= 0)
 
 
+class Partial(Record):
+    """Cumulative prefix of a simulated order, observed before the next increase."""
+    quantity: Shares
+    price: Decimal = Field(gt=0, lt=10**16, decimal_places=18, allow_inf_nan=False)
+    instant: tuple[datetime, OffsetNs] | None
+    by: datetime
+
+
 class Observation(Record):
     broker: UUID
     status: Literal["new", "pending_new", "accepted", "pending_cancel", "partially_filled",
@@ -88,11 +96,21 @@ class Observation(Record):
     acknowledged_by: datetime | None = Field(default=None, exclude_if=lambda t: t is None)
     quantity_by: datetime | None = Field(default=None, exclude_if=lambda t: t is None)
 
+    partials: tuple[Partial, ...] = Field(default=(), max_length=4, exclude_if=lambda rows: not rows)
+
     def order_times(self) -> tuple[tuple[datetime, int], ...]:
         return tuple(t for t in (self.created_at, self.submitted_at) if t is not None)
 
     @model_validator(mode="after")
     def _check_time(self):
+        _require(len(self.partials) <= 4)
+        previous = Decimal(0)
+        for row in self.partials:
+            _require(previous < row.quantity < self.quantity and row.by.utcoffset() == timedelta(0))
+            if row.instant is not None:
+                _exact(row.instant)
+                _require(row.instant <= (row.by, 0))
+            previous = row.quantity
         for pair in self.order_times():
             _exact(pair)
         if self.acknowledged_by is not None:

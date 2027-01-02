@@ -35,24 +35,29 @@ def _history(rows, count, containers):
     return history
 
 
-def _order(ledger, command, result, raw, observed):
+def _order(ledger, command, result, raw, observed, *, daily=False):
     delivery = ex._delivery(ledger, command)
     sent, received, saved = delivery.attempted_at, delivery.seen_at, delivery.seen
     _require(delivery.attempted and not delivery.retired and not delivery.cancel and saved
              and saved.status == result[0] == "filled" and saved.fee == result[4]
              and sent and received and sent <= received <= observed)
-    # The journal's fee is checked independently against the executed debit below.
-    fresh = broker.decode(command, raw, fees={saved.broker: saved.fee})
+    if daily:
+        # Daily totals come from the independently verified prefix and paired account.
+        fresh = broker.decode(command, raw, require_fee=True)
+        _require(saved.daily is not None and saved.broker == fresh.broker)
+        fresh = fresh.model_copy(update={"daily": saved.daily, "fee": saved.fee})
+    else:
+        fresh = broker.decode(command, raw, fees={saved.broker: saved.fee})
     combined = ex._carry(delivery, fresh, received)
     _require(fresh.instant and ex._consistent(saved, combined))
     # The actual handoff is the stronger lower bound. A later read cannot extend
     # the original acknowledgment time or move an earlier partial execution.
-    ex._observation(command, delivery.model_copy(update={"seen": combined}), result, sent)
+    ex._observation(command, delivery.model_copy(update={"seen": combined}), result, sent, daily=daily)
     return inventory.FilledOrder(
         order=combined.broker, client=delivery.client, asset=command.asset, symbol=command.symbol,
         side=command.side, quantity=combined.quantity, price=combined.price, gross=result[3],
         sent=sent, filled=combined.filled, offset_ns=combined.offset_ns,
-        order_times=combined.order_times(), first_fill_by=combined.first_fill_by,
+        order_times=combined.order_times(), first_fill_by=combined.first_fill_by, partials=combined.partials,
     )
 
 

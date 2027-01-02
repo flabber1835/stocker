@@ -88,21 +88,25 @@ def _groups(plan: guard.Plan, assets: int, pages: int, bulk: bool, fill_polls: i
 
 
 def schedule(plan: guard.Plan, earliest: datetime, *, assets: int, pages: int, bulk: bool,
-             duration: timedelta, fill_polls: int = 1) -> tuple[Window, ...]:
+             duration: timedelta, fill_polls: int = 1, paired=False) -> tuple[Window, ...]:
     """Preflight all stages. Each group's duration must include every planned poll and wait."""
     plan = guard.Plan.model_validate(plan)
+    if type(paired) is not bool or (paired and (not bulk or pages > 2)):
+        raise ValueError("Invalid paired schedule")
     groups = _groups(plan, assets, pages, bulk, fill_polls)
     pacer = Pacer(plan.close, plan.opening)
     windows = []
     for stage in groups:
         for calls in stage:
+            if paired:
+                calls += 2
             start = pacer.reserve(earliest, calls, duration)
             earliest = start + duration
             windows.append(Window(start, earliest, pages, assets, bulk, calls))
     return tuple(windows)
 
 
-def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None) -> datetime:
+def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None, paired=False) -> datetime:
     """Exclusive veto for a simulated claim or sale. This reserves no actual capacity."""
     plan = guard.Plan.model_validate(plan)
     assets = len({line.symbol for line in plan.lines} | {guard.BILL})
@@ -119,6 +123,7 @@ def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None) -> 
     start = finish = pacer._free
     duration = timedelta(seconds=7)
     for calls in sales + buys:
-        finish = pacer.reserve(finish, calls, duration) + duration
+        # Each paired inventory adds two separate all-status order histories.
+        finish = pacer.reserve(finish, calls + (2 if paired else 0), duration) + duration
     # All waits are relative, including a full minute for unknown preceding traffic.
     return pacer._cutoff - (finish - start)

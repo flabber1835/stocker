@@ -77,7 +77,8 @@ def _continues(image, old):
                 and (row.attempted_at is None or row.attempted_at == current.attempted_at)
                 and (row.seen_at is None or current.seen_at is not None and current.seen_at >= row.seen_at)
                 and (not row.cancel or current.cancel)
-                and (row.seen is None or current.seen is not None and execution._consistent(row.seen, current.seen)))
+                and (row.seen is None or current.seen is not None
+                     and execution._consistent(row.seen, current.seen, paired=image.binding.paired_daily is not None)))
 
 
 def seal(db, binding, market: Market, *, previous: tuple[Anchor, bytes] | None = None):
