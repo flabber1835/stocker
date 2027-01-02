@@ -4,7 +4,7 @@ from typing import Protocol
 
 from stocker_batch.postgres import canonical_json
 
-from . import execution as ex, execution_recovery, guard_recovery, recheck, vault
+from . import execution as ex, execution_recovery, recheck, vault
 from .guard_journal import _require
 
 
@@ -65,13 +65,12 @@ def _stage_prefix(ledger, binding, event, remaining, original, expected_raw):
         _require(not (row.attempted or row.retired or row.cancel) and row.seen is None
                  and row.seen_at is None and row.attempted_at is None)
 
-    # Capture validates derived rows, confirmations, receipts and the delivery
-    # chronology. Reconstruct the earlier digest without mutating any row.
-    raw = execution_recovery._capture(ledger, binding)
+    # Project only the digest. The builder validates all current entries,
+    # including the receipts and deliveries we check below.
+    live, raw = execution_recovery._build(ledger, binding, before_fills=filled)
     if not filled:
         _require(raw == expected_raw)
         return
-    live = execution_recovery._Archive.model_validate_json(raw)
     old = original.history.history
     events = live.history.history
     additions = events[len(old):]
@@ -86,8 +85,7 @@ def _stage_prefix(ledger, binding, event, remaining, original, expected_raw):
             projected.append(prior)
         else:
             projected.append(now)
-    digest = guard_recovery._state(ledger, binding.account, before_fills=filled)
-    history = live.history.model_copy(update={"history": events[:len(old)], "state": digest})
+    history = live.history.model_copy(update={"history": events[:len(old)]})
     earlier = live.model_copy(update={"history": history, "delivery": tuple(projected)})
     _require(canonical_json(earlier.model_dump(mode="json")) == expected_raw)
 

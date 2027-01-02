@@ -58,7 +58,7 @@ def _state(db, account, *, before_fills=()):
     return sha256(canonical_json(sorted(rows))).hexdigest()
 
 
-def _capture(db, account):
+def _build(db, account, *, before_fills=()) -> tuple[_Image, bytes]:
     history = db.execute("""
         SELECT event::text FROM roth_sim.history WHERE account=%s ORDER BY sequence LIMIT %s
     """, (account, _MAX_EVENTS + 1)).fetchall()
@@ -76,7 +76,7 @@ def _capture(db, account):
         conflicts.append(_Conflict(id=identifier, receipt=receipt, duplicate_of=other, external=external, review=review))
     image = _Image(version="held-roth-simulation/3", account=account,
                    history=tuple(_EVENT.validate_json(raw) for raw, in history),
-                   conflicts=tuple(conflicts), state=_state(db, account))
+                   conflicts=tuple(conflicts), state=_state(db, account, before_fills=before_fills))
     prior = None
     for event in image.history:
         if isinstance(event, Stage):
@@ -90,7 +90,11 @@ def _capture(db, account):
             prior = event.plan
     data = canonical_json(image.model_dump(mode="json"))
     _require(len(data) <= _LIMIT)
-    return data
+    return image, data
+
+
+def _capture(db, account):
+    return _build(db, account)[1]
 
 
 def capture(db, account: UUID) -> bytes:

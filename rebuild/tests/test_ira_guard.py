@@ -1,7 +1,7 @@
 """Adversarial simulated openings. No provider, persistent mandate or broker identifiers."""
 
 from datetime import date, timedelta
-from decimal import Decimal as D, localcontext
+from decimal import Clamped, Decimal as D, InvalidOperation, Rounded, Subnormal, localcontext
 from uuid import UUID
 
 import pytest
@@ -73,6 +73,65 @@ def test_equivalent_permutation_trailing_zero_and_signed_zero_have_one_fingerpri
     check(edited, e, now, "buy")
     for amount in [D("5500.00001"), D("5500.000000000000000000000000000000001")]:
         check(change(edited, lines=(y, change(x, buy=amount))), e, now, "invalid")
+
+
+def _compare_fixed(value, places):
+    """Compare with the original quantization, including the sign and scale of zero."""
+    try:
+        if type(value) is not D or not value.is_finite() or value and value.adjusted() >= 16:
+            raise ValueError("Invalid decimal")
+        with localcontext() as ctx:
+            ctx.prec = 64
+            expected = (value or D(0)).quantize(D(1).scaleb(-places))
+        if expected != value:
+            raise ValueError("Inexact decimal")
+    except (ArithmeticError, TypeError, ValueError) as error:
+        with pytest.raises(type(error)) as actual:
+            g.fixed(value, places)
+        assert actual.value.args == error.args
+    else:
+        assert g.fixed(value, places).as_tuple() == expected.as_tuple()
+
+
+@pytest.mark.parametrize("places", [2, 9])
+def test_fixed_skips_rescaling_only_for_canonical_amounts(monkeypatch, places):
+    with localcontext() as ctx:
+        ctx.prec = 2
+        ctx.traps[Rounded] = True
+        monkeypatch.setattr(g, "localcontext", lambda: pytest.fail("Already at the required scale"))
+        for digits in ("0", "-0", "1", "-120", "9" * (16 + places), "1" + "0" * (16 + places)):
+            _compare_fixed(D(f"{digits}E-{places}"), places)
+
+
+@pytest.mark.parametrize("places", [2, 9])
+def test_fixed_preserves_exponent_limits_and_traps(places):
+    largest = D("9" * 16 + "." + "9" * places)
+    unit = D(f"1E-{places}")
+    with localcontext() as ctx:
+        ctx.Emin, ctx.Emax = -places, 15
+        _compare_fixed(largest, places)
+        _compare_fixed(unit, places)
+        ctx.Emax = 14
+        for trapped in (False, True):
+            ctx.traps[InvalidOperation] = trapped
+            _compare_fixed(largest, places)
+        ctx.Emin = 1 - places
+        ctx.traps[Subnormal] = True
+        _compare_fixed(unit, places)
+        ctx.Emin = -places
+        ctx.clamp = 1
+        for trapped in (False, True):
+            ctx.traps[Clamped] = trapped
+            _compare_fixed(unit, places)
+
+
+@pytest.mark.parametrize("value,places", [
+    (D("-0E+100"), 2), (D("1.200"), 2), (D("1.201"), 2), (D("1E-10"), 9),
+    (D("1E-19"), 19), (D("1E+2"), -2), (D("1.00"), 2.0), (D("1.00"), D(2)),
+    (D("NaN"), 2), (D("Infinity"), 9), (1, 2),
+])
+def test_fixed_other_scales_and_invalid_inputs(value, places):
+    _compare_fixed(value, places)
 
 
 def test_settled_only_rotation_must_be_fully_viable_before_sale():

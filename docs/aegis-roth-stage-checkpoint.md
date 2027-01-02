@@ -48,3 +48,24 @@ Compare the projected canonical archive bytes, including timestamp offsets
 and decimal precision. Require exactly the delivery row version returned
 by the marker update at handoff. This avoids a full journal replay inside
 the fresh account read window.
+
+## Work within a single capture
+
+Build the validated journal image and its canonical bytes together. Pass
+the image directly into the execution archive builder during that same
+database check. Keep both byte limits and all event, receipt, conflict,
+settlement and delivery checks. Only the in-process builder may use this
+shortcut. External bytes and independent restores still require full
+decoding, verification and replay. Retain no snapshot between calls.
+
+For the stage comparison alone, compute the state digest once with the
+exact prefix projection above. Check the current history and deliveries
+in full before comparing the reconstructed original bytes. Keep this
+intermediate image private to the comparison. Every published capture
+uses the ordinary unprojected state.
+
+For already canonical two-place money and nine-place share quantities,
+skip decimal rescaling only when it would be an exact identity in the
+current exponent range. Keep positive canonical zero, validation and
+the existing quantization path for all other inputs. The archive bytes,
+order limits, timing budgets and recovery rules stay unchanged.

@@ -1,7 +1,7 @@
 """Offline Roth opening policy. A stage names a simulation, never an authorization."""
 
 from datetime import date, datetime, timedelta
-from decimal import Decimal, ROUND_FLOOR, localcontext
+from decimal import Decimal, ROUND_FLOOR, getcontext, localcontext
 from hashlib import sha256
 import re
 from typing import Annotated, Literal
@@ -17,6 +17,7 @@ from stocker_batch.v3_allocation import BILL
 
 
 ZERO = Decimal(0)
+_QUANTA = {2: Decimal("0.00"), 9: Decimal("0.000000000")}
 EVIDENCE_AGE = timedelta(seconds=2)
 
 
@@ -24,6 +25,13 @@ def fixed(value: Decimal, places: int) -> Decimal:
     """Canonicalize exact amounts without rounding away any nonzero digits."""
     if type(value) is not Decimal or not value.is_finite() or value and value.adjusted() >= 16:
         raise ValueError("Invalid decimal")
+    quantum = _QUANTA.get(places) if type(places) is int else None
+    if quantum is not None and value.same_quantum(quantum):
+        # At most 16 whole and 9 fractional digits fit the 64-digit context below.
+        # Even an exact result can signal Subnormal or Clamped in a narrower range.
+        ctx = getcontext()
+        if not ctx.clamp and ctx.Emin <= -places and ctx.Emax >= 15:
+            return value or quantum
     with localcontext() as ctx:
         ctx.prec = 64
         scaled = (value or ZERO).quantize(Decimal(1).scaleb(-places))
