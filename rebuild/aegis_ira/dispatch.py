@@ -96,9 +96,12 @@ def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, n
         if row == ("rotation",):
             # The independent inventory confirmation must precede the purchase claim.
             latest = ex._previous(ledger, binding)
-            _require(latest == plan and ex._opening(ledger, binding, plan)[0] == "rotation")
-            if (not evidence.sales or (plan.reuse_posted and
-                    not _permitted(binding, plan, evidence.observed, now, eligible))
+            _require(latest == plan)
+            phase, _, receipts, _ = ex._opening(ledger, binding, plan)
+            _require(phase == "rotation")
+            if (not evidence.sales
+                    or (binding.paired_daily is not None and not journal._sales_match(evidence, receipts))
+                    or (plan.reuse_posted and not _permitted(binding, plan, evidence.observed, now, eligible))
                     or guard.evaluate(plan, evidence, now).stage != "buy"):
                 ex._stop(ledger, "proceeds_review")
                 return None
@@ -620,8 +623,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                 ex._gate(db, binding)
                 return ex._incident(ledger, ex._delivery(ledger, command), "unexpected_order", incoming=existing)
         elif binding.paired_daily is not None and peer.prepared is not None:
-            # The sealed first basket must still match the original checkpoint at confirmation.
-            _require(plan.opening == binding.first and stage == "buy")
+            # Include idle and rotation confirmations even though there is no next request.
             verify_stage = checkpoint.stage_guard(ledger, binding, event, remaining, stage_source, read)
         needs_permission = command is not None and plan.reuse_posted and _rotation(plan)
         received = None
@@ -675,7 +677,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                 ex._confirm(ledger, plan, stage, *result, ())
                 stamp = _time(clock)
                 if verify_stage is not None:
-                    verify_stage(ledger, confirmation=ex._proof(plan, stage, *result, ()))
+                    verify_stage(ledger, confirmation=(stage, ex._proof(plan, stage, *result, ())))
                     # The sealed sender also reserves the final paired comparison.
                     end = send_before  # Already capped by the paired window.
                 final = clock.bound() if stamp is not None else None

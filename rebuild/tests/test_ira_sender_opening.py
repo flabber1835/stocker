@@ -16,9 +16,9 @@ from test_ira_restart_lookup import interrupt, poll
 from test_ira_stage_checkpoint import _ready
 
 
-def _install(r):
+def _install(r, *, approval=None):
     # Preserve a separate pin. Recreate the rest of the sender at every step.
-    r.approval = opening.seal(r.binding, r.plan, r.source)
+    r.approval = opening.seal(r.binding, r.plan, r.source) if approval is None else approval
 
     def advance(end):
         r.sampled = False
@@ -26,7 +26,8 @@ def _install(r):
         def clock():
             return r.now if r.sampled else r.now - 1400 * MS
 
-        return opening.step(r.db, r.binding, r.source, r.approval, r.peer, r.reader, clock, send_before=end)
+        return opening.step(r.db, r.binding, r.source, r.approval, r.peer, r.reader, clock, send_before=end,
+                            eligible=r.permit)
 
     r.step = advance
 
