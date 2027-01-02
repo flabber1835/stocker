@@ -103,6 +103,8 @@ class Observation(Record):
     last_known: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
     created_at: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
     submitted_at: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
+    first_update: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
+    updated_at: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
     first_fill_by: tuple[datetime, OffsetNs] | None = Field(default=None, exclude_if=lambda t: t is None)
     acknowledged_by: datetime | None = Field(default=None, exclude_if=lambda t: t is None)
     quantity_by: datetime | None = Field(default=None, exclude_if=lambda t: t is None)
@@ -124,6 +126,10 @@ class Observation(Record):
             previous = row.quantity
         for pair in self.order_times():
             _exact(pair)
+        if self.first_update is not None or self.updated_at is not None:
+            _exact(self.first_update)
+            _exact(self.updated_at)
+            _require(self.first_update <= self.updated_at and all(t <= self.first_update for t in self.order_times()))
         if self.acknowledged_by is not None:
             _require(self.acknowledged_by.utcoffset() == timedelta(0))
         if self.quantity_by is not None:
@@ -197,9 +203,8 @@ def _lifecycle(row, result):
             end = fill_time(row[field])
             _require(all(t <= end for t in events))
             events += (end,)
-    if row.get("updated_at") is not None:
-        updated = fill_time(row["updated_at"])
-        _require(all(t <= updated for t in events))
+    if result.updated_at is not None:
+        _require(all(t <= result.updated_at for t in events))
 
 
 def decode(intent, raw: bytes, *, fees=None, timestamps=None, require_fee=False) -> Observation:
@@ -237,7 +242,9 @@ def decode(intent, raw: bytes, *, fees=None, timestamps=None, require_fee=False)
             _require(stamp is None or (stamp, offset) == extra)
             stamp, offset = extra
         fee = (fees or {}).get(broker, Decimal(0) if intent.side == "buy" and not require_fee else None)
+        update = None if row.get("updated_at") is None else fill_time(row["updated_at"])
         result = Observation(broker=broker, status=row["status"], quantity=quantity,
+                             first_update=update, updated_at=update,
                              price=price, filled=stamp, offset_ns=offset,
                              created_at=None if row.get("created_at") is None else fill_time(row["created_at"]),
                              submitted_at=None if row.get("submitted_at") is None else fill_time(row["submitted_at"]),

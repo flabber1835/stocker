@@ -127,6 +127,16 @@ def test_recovery_rejects_broker_order_id_equal_to_another_identity(db, disposab
     replay(db, disposable_databases, change)
 
 
+def test_untimed_fixture_cannot_authenticate_a_broker_update(db, disposable_databases):
+    fixture = Fixture(failure=lambda order: order.update(updated_at=NOW.isoformat()))
+    first, second = ex.run(db, BINDING, PLAN, EVIDENCE, NOW, fixture.adapter)
+    assert ex.halted(db, BINDING) == "invalid_fill"
+    assert ex.status(db, BINDING, first) == "unknown"
+    assert ex.status(db, BINDING, second) == "ready"
+    assert fixture.calls == ["GET", "POST"]
+    replay(db, disposable_databases)
+
+
 def test_formation_confirm_replay_and_once_only(db, disposable_databases):
     fixture = Fixture()
     assert ex.previous(db, BINDING) is None

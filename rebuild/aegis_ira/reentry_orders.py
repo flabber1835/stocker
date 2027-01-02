@@ -50,6 +50,11 @@ def _order(ledger, command, result, raw, observed, *, daily=False):
         fresh = broker.decode(command, raw, fees={saved.broker: saved.fee})
     combined = ex._carry(delivery, fresh, received)
     _require(fresh.instant and ex._consistent(saved, combined))
+    if fresh.updated_at:
+        # A later sweep can report a new update. Verify it against this
+        # sweep, then apply the original clock bounds to the saved evidence.
+        ex._update_time(combined, sent, observed)
+        combined = combined.model_copy(update={"first_update": saved.first_update, "updated_at": saved.updated_at})
     # The actual handoff is the stronger lower bound. A later read cannot extend
     # the original acknowledgment time or move an earlier partial execution.
     ex._observation(command, delivery.model_copy(update={"seen": combined}), result, sent, daily=daily)

@@ -1,7 +1,7 @@
 """Dedicated, permanently unarmed Roth ledger. Fixture transitions use test databases only."""
 
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
 from hashlib import sha256
 import re
@@ -435,6 +435,14 @@ def _consistent(old, new, *, paired=False):
         return True
     if old.broker != new.broker or new.quantity < old.quantity:
         return False
+    if old.updated_at and (new.first_update != old.first_update or not new.updated_at
+                           or new.updated_at < old.updated_at):
+        return False
+    # A checkpoint may span multiple replies. Compare the earliest new
+    # evidence available, without redating an unchanged inherited update.
+    introduced = new.first_update if old.updated_at is None else new.updated_at
+    if old.lower_bound and introduced and introduced != old.updated_at and introduced < old.lower_bound:
+        return False
     n = len(old.partials)
     if new.partials[:n] != old.partials:
         return False
@@ -468,9 +476,17 @@ def _consistent(old, new, *, paired=False):
     return not old.fee or new.fee is not None and new.fee >= old.fee
 
 
+def _update_time(seen, lower, received):
+    if seen.updated_at is not None:
+        skew = timedelta(seconds=2)
+        _require(received is not None and (lower - skew, 0) <= seen.first_update
+                 <= seen.updated_at <= (received + skew, 0))
+
+
 def _order_time(seen, opening, issued, attempted, received):
     """Check each supplied order timestamp against independently recorded bounds."""
     lower = attempted or issued
+    _update_time(seen, lower, received)
     if seen.acknowledged_by is not None:
         _require(received and lower <= seen.acknowledged_by <= received
                  and (seen.created_at is None or seen.created_at <= (seen.acknowledged_by, 0)))
@@ -541,6 +557,9 @@ def _carry(delivery, observation, received, *, paired=False):
             samples += (broker.Partial(quantity=prior.quantity, price=prior.price, instant=prior.instant,
                                        by=prior.quantity_by or delivery.seen_at),)
         updates["partials"] = samples
+        if prior.updated_at:
+            updates["first_update"] = prior.first_update
+            updates["updated_at"] = observation.updated_at or prior.updated_at
         for field in ("created_at", "submitted_at"):
             if getattr(observation, field) is None:
                 updates[field] = getattr(prior, field)
@@ -578,7 +597,8 @@ def _record(db, command, observation, *, received=None, daily=False, paired=Fals
         _require(received is None)
     incoming = observation
     observation = _carry(delivery, observation, received, paired=paired)
-    if len(observation.partials) > 4:
+    if (len(observation.partials) > 4 or incoming.updated_at and observation.lower_bound
+            and incoming.updated_at < observation.lower_bound):
         return _incident(db, delivery, "invalid_fill", incoming=incoming)
     if not _consistent(delivery.seen, observation, paired=paired) or db.execute("""
         SELECT 1 FROM roth_execution.delivery WHERE broker=%s AND request<>%s

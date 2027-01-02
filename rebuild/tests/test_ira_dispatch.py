@@ -3,9 +3,10 @@ from datetime import timedelta
 from decimal import Decimal as D
 
 import psycopg
+from psycopg.types.json import Jsonb
 import pytest
 
-from aegis_ira import broker, dispatch, execution as ex, guard
+from aegis_ira import broker, dispatch, execution as ex, guard, vault
 from aegis_ira.guard_exercise import sample
 from test_ira_execution import BINDING, EVIDENCE, NOW, PLAN, Fixture, replay
 
@@ -730,6 +731,113 @@ def test_omission_preserves_order_time_and_cannot_hide_a_later_change(db, dispos
     assert ex._delivery(db, first).seen == seen
     assert peer.calls.count("POST") == 1
     replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("fault", [None, "created_at", "submitted_at", "updated_at"])
+def test_order_update_bounds_survive_omission_and_restart(db, disposable_database, disposable_databases, fault):
+    stamp = NOW.strftime("%Y-%m-%dT%H:%M:%S.000000")
+    received = NOW + timedelta(microseconds=1)
+    peer = Fixture(status="accepted", failure=lambda order: order.update(updated_at=stamp + "500Z"))
+    assert dispatch.step(db, BINDING, PLAN, peer.adapter, snapshot,
+                         lambda: received if peer.orders else NOW) == "pending"
+    peer.first["updated_at"] = stamp + "800Z"
+    assert step(db, peer, stamp=received) == "pending"
+    del peer.first["updated_at"]
+    assert step(db, peer, stamp=received) == "pending"
+    first, sibling = ex.lookup(db, BINDING, PLAN)
+    prior = ex._delivery(db, first)
+    db.close()
+
+    with psycopg.connect(disposable_database, autocommit=True) as fresh:
+        later = NOW + timedelta(seconds=1)
+        if fault == "updated_at":
+            peer.first["updated_at"] = stamp + "799Z"
+        else:
+            # An omitted update cannot date this later fill. The original update still bounds submission.
+            peer.first.update(status="filled", filled_qty="54.99", filled_avg_price="100",
+                              filled_at=later.isoformat(), submitted_at=stamp + "500Z")
+            if fault:
+                peer.first[fault] = stamp + "501Z"
+        assert step(fresh, peer, stamp=later) == ("conflict" if fault else "filled")
+        saved = ex._delivery(fresh, first)
+        assert saved.seen.first_update == (received, -500) and saved.seen.updated_at == (received, -200)
+        if fault:
+            assert saved == prior and ex.halted(fresh, BINDING)
+        else:
+            assert ex.halted(fresh, BINDING) is None
+        assert ex.status(fresh, BINDING, sibling) == "ready"
+        assert peer.calls == ["GET", "POST", "GET", "GET", "GET"]
+
+        def earlier_update(raw):
+            delivery, = (d for d in raw["delivery"] if d["attempted"])
+            delivery["seen"]["first_update"][1] = -501
+
+        replay(fresh, disposable_databases, None if fault else earlier_update)
+
+
+@pytest.mark.parametrize("seconds,fraction,expected", [
+    (-3, "999999999", "conflict"), (-2, "000000000", "pending"),
+    (2, "000000000", "pending"), (2, "000000001", "conflict"),
+])
+def test_order_update_clock_tolerance(db, disposable_databases, seconds, fraction, expected):
+    updated = (NOW + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.") + fraction + "Z"
+    peer = Fixture(status="accepted", failure=lambda order: order.update(updated_at=updated))
+    assert step(db, peer) == expected
+    assert bool(ex.halted(db, BINDING)) == (expected == "conflict")
+    assert peer.calls == ["GET", "POST"]
+    replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("offset,outcome", [("499", "conflict"), ("500", "pending")])
+def test_new_update_cannot_predate_carried_partial_time(db, disposable_databases, offset, outcome):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    stamp = NOW.strftime("%Y-%m-%dT%H:%M:%S.000000")
+    received = NOW + timedelta(microseconds=1)
+    peer.first.update(status="partially_filled", filled_qty="1", filled_avg_price="100", filled_at=stamp + "500Z")
+    assert step(db, peer, stamp=received) == "partial"
+    first, sibling = ex.lookup(db, BINDING, PLAN)
+    previous = ex._delivery(db, first)
+    peer.first.update(filled_qty="2", filled_at=None, updated_at=stamp + offset + "Z")
+    assert step(db, peer, stamp=received) == outcome
+    current = ex._delivery(db, first)
+    if outcome == "conflict":
+        assert current == previous and ex.halted(db, BINDING) == "invalid_fill"
+    else:
+        assert current.seen.quantity == 2 and current.seen.last_known == (received, -500)
+    assert ex.status(db, BINDING, sibling) == "ready" and peer.calls.count("POST") == 1
+    replay(db, disposable_databases)
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_checkpoint_cannot_introduce_an_update_older_than_a_known_fill(db, inherited):
+    peer = Fixture(status="accepted")
+    assert step(db, peer) == "pending"
+    stamp = NOW.strftime("%Y-%m-%dT%H:%M:%S.000000")
+    received = NOW + timedelta(microseconds=1)
+    if inherited:
+        peer.first["updated_at"] = stamp + "100Z"
+        assert step(db, peer, stamp=received) == "pending"
+        del peer.first["updated_at"]
+    peer.first.update(status="partially_filled", filled_qty="1", filled_avg_price="100", filled_at=stamp + "500Z")
+    assert step(db, peer, stamp=received) == "partial"
+    market = vault.Market(close=PLAN.close, lineage=PLAN.lineage, shared_sha256="c"*64)
+    prior = vault.seal(db, BINDING, market)
+    assert vault.seal(db, BINDING, market, previous=prior) == prior
+    first, _ = ex.lookup(db, BINDING, PLAN)
+    saved = ex._delivery(db, first).seen
+
+    def revise(ns):
+        at = guard.fill_time(stamp + ns + "Z")
+        seen = saved.model_copy(update={"first_update": saved.first_update or at, "updated_at": at})
+        assert db.execute("UPDATE roth_execution.delivery SET seen=%s WHERE request=%s",
+                          (Jsonb(seen.model_dump(mode="json")), first.request)).rowcount == 1
+
+    revise("499")
+    with pytest.raises(ValueError):
+        vault.seal(db, BINDING, market, previous=prior)
+    revise("500")
+    assert vault.seal(db, BINDING, market, previous=prior)[0].tip.prior == prior[0].digest
 
 
 def test_later_reported_submission_must_precede_the_prior_partial(db, disposable_databases):
