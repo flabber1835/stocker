@@ -329,10 +329,14 @@ def _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued, *,
     _require(cash == plan.cash and balances == {(i.asset, i.symbol): i.start for i in plan.lines if i.start})
 
 
-def _posted_sales(evidence, receipts):
+def _sales_match(evidence, receipts):
     posted = {s.asset: (s.broker, s.quantity, s.gross, s.fee, s.filled) for s in evidence.sales}
-    _require(len(posted) == len(evidence.sales) == len(receipts)
-             and posted == {intent.asset: r[1:] for intent, r in receipts.items()})
+    return (len(posted) == len(evidence.sales) == len(receipts)
+            and posted == {intent.asset: r[1:] for intent, r in receipts.items()})
+
+
+def _posted_sales(evidence, receipts):
+    _require(_sales_match(evidence, receipts))
 
 
 def _advance(db, plan, digest, evidence, side, recovery, now, *, statement=None, income_enabled=False):

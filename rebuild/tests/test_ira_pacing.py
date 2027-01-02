@@ -10,7 +10,7 @@ import pytest
 from aegis_ira import guard
 from aegis_ira.guard import Line
 from aegis_ira.guard_exercise import sample
-from aegis_ira.pacing import Pacer, Window, formation_window, read_cost, rotation_cutoff, schedule
+from aegis_ira.pacing import Pacer, Window, formation_window, read_cost, replacement_window, rotation_cutoff, schedule
 from aegis_timing import EMPIRICAL
 
 
@@ -181,11 +181,14 @@ def test_paired_claim_leaves_room_at_every_sale_and_final_confirmation(sales, bu
     # carries over into the next stage, even across the two publication delays.
     now = pacer.reserve(limit - US - read, 17, read) + read
     assert now == limit - US
+    purchases = replacement_window(plan)
     last_fill = BEGIN
     delays = iter(EMPIRICAL * 3)
     for stage, count in enumerate((sales, buys)):
         if stage:
             now = pacer.reserve(now, 17, read) + read
+            claimed = now
+            submitted = []
         now += 7 * SECOND
         for remaining in range(count, 0, -1):
             now = max(now, last_fill + timedelta(milliseconds=10409) - read)
@@ -200,10 +203,16 @@ def test_paired_claim_leaves_room_at_every_sale_and_final_confirmation(sales, bu
                 for calls in [23] * remaining + [17, 17] + [23] * buys + [17]:
                     finish = floor.reserve(finish, calls, 7 * SECOND) + 7 * SECOND
                 assert finish < END
+            else:
+                submitted.append(send)
             last_fill = send + delay
             now = last_fill + 4 * SECOND
         now = pacer.reserve(now, 17, read) + read
     assert now < END
+    # Reuse the measured sequence across both stages, including the publication after the claim.
+    assert purchases.claim_before == END - (now - claimed)
+    for remaining, at in enumerate(reversed(submitted), 1):
+        assert purchases.handoff_before(remaining) == END - (now - at)
 
 
 @pytest.mark.parametrize("remaining,seconds", [(None, 483), (20, 476), (19, 469), (11, 377), (1, 289)])
@@ -240,6 +249,8 @@ def test_rotation_veto_rejects_nonrotation(remaining):
                       plan.model_copy(update=dict(lines=idle))):
         with pytest.raises(ValueError, match="Expected a rotation"):
             rotation_cutoff(candidate, remaining_sales=remaining)
+        with pytest.raises(ValueError, match="Expected a rotation"):
+            replacement_window(candidate)
 
 
 @pytest.mark.parametrize("buys,start_ms", [(1, 144500), (2, 174538), (20, 469329), (21, 481758)])

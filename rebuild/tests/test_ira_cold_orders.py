@@ -208,6 +208,53 @@ def test_cold_formation_requires_time_for_the_entire_remaining_basket(paired):
         assert _run(cold, r.binding, r.source, pair) == ("held", 0)
 
 
+@pytest.mark.parametrize("restored", [False, True])
+def test_replacement_claim_at_deadline_blocks_reentry_and_cold_candidates(paired, monkeypatch, restored):
+    r = paired
+    targets = ("0", "1")
+    r.load(0, targets)
+    r.stage("buy", 1)
+    r.load(1, targets)
+    r.stage("sell", 1)
+    window = pacing.replacement_window(r.plan)
+    r.now = window.claim_before - 1500 * MS
+    legacy = replace(window, claim_before=window.claim_before + MS)
+    with monkeypatch.context() as patch:
+        patch.setattr(pacing, "replacement_window", lambda plan: legacy)
+        commands = r.claim()
+        assert len(commands) == 20 and r.now == window.claim_before
+        if restored:
+            pair = _sample(r, commands[:1])
+    if restored:
+        with _cold(r, r.source) as cold:
+            assert _run(cold, r.binding, r.source, pair, read=forbidden) == ("held", 0)
+            monkeypatch.setattr(pacing, "replacement_window", lambda plan: legacy)
+            assert _run(cold, r.binding, r.source, pair) == ("held", 1)
+    else:
+        before = r.calls.copy()
+        r.command = commands[0]
+        r.now += 1500 * MS
+        assert r.step(r.cutoff) == "held" and r.calls == before
+        assert ex.halted(r.db, r.binding) == "rotation_capacity"
+
+
+def test_prior_fill_leaves_no_time_for_next_replacement(paired):
+    r = paired
+    targets = ("0", "1")
+    r.load(0, targets)
+    r.stage("buy", 1)
+    r.load(1, targets)
+    r.stage("sell", 1)
+    commands = r.claim()
+    pair = _sample(r, commands[:2])
+    limit = pacing.replacement_window(r.plan).handoff_before(len(commands) - 1)
+    with _cold(r, r.source) as cold:
+        _delay_second(pair, limit - MS)
+        assert _run(cold, r.binding, r.source, pair) == ("held", 2)
+        _delay_second(pair, limit)
+        assert _run(cold, r.binding, r.source, pair) == ("held", 0)
+
+
 def test_prior_fill_leaves_no_time_for_next_defensive_sale(paired):
     r = paired
     r.load(0)

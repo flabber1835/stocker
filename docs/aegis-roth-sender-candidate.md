@@ -172,6 +172,51 @@ lost replies, stale evidence, changed bytes and loss of the checkpoint.
 Require an exact final inventory comparison and an independent restore.
 Keep these cases in the required offline run and coverage measurement.
 
+## Later openings in the same offline sender
+
+Keep the first basket seal unchanged. For a later, adjacent session use
+the same paired ledger and sender for sales, purchases and ordinary
+no-order confirmations. The existing admission checks still own the
+claim. Require a verified cold checkpoint of the newly claimed stage
+before sealing it. The caller must supply the original plan, independent
+predecessor anchor and expected side (sell, buy or idle). Check the
+predecessor and its exact bytes at sealing. A new session follows its
+confirmed predecessor. A purchase funded by a sale instead follows the
+sale stage of that same plan. Never advance an uncompleted rotation into
+another day.
+
+Bind the new seal to the complete account and policy binding, plan,
+market archive and its predecessor, side, session cutoff and ordered
+wire requests. Include the plan even for an empty stage. Rebuild only
+the current group from the staged evidence. A rotation's sales and
+purchases have separate approvals. Require the recorded rotation proof
+and use reconciled quantities, fees and gross proceeds for the actual
+purchase amounts. A sale response alone cannot supply this authority.
+If the supplied sale record conflicts with a confirmed receipt, commit
+a proceeds review hold before recording any replacement claim. Preserve
+it through a retry, reconnect and checkpoint restore. This includes
+changes to identity, timestamps or the breakdown of gross amount and
+fees that leave the same net amount. Keep the independent journal check
+for every claim and replay.
+Use the ordinary daily ledger checks on every step, including the exact
+terminal receipts, original archive and filled prefix. The independent
+approval must be retained across a restart.
+
+Pass the existing eligibility callback through unchanged. When the plan
+needs permission to reuse proceeds, check that permission at admission,
+again on each fresh handoff and again after recording the attempt. Never
+infer permission from cash, account configuration or an earlier approval.
+Keep the same unknown-transfer stop and per-step UTC deadline. An
+attempted request stays lookup-only. A change of phase, approval or
+checkpoint cannot authorize a second attempt.
+
+Confirm the exact ledger phase under the same checkpoint check and
+time limit, including a sale recorded as rotation, a sale without buys,
+a purchase and an idle day. For an idle day require an explicit empty
+stage, the complete unchanged journal and the paired comparison. Permit
+no order request. Keep exceptional quiet recovery separate. Preserve
+the simulator-only transport, cold restore fence and LIVE refusal.
+
 ## Qualification
 
 Test the prepared sender against an in-memory exchange, including a

@@ -219,6 +219,7 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_order_wire",
     "tests.test_ira_sender",
     "tests.test_ira_sender_opening",
+    "tests.test_ira_sender_rotation",
     "tests.test_ira_sender_ledger",
     "tests.test_ira_sender_response",
     "tests.test_ira_suspension_study",
