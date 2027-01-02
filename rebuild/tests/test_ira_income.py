@@ -3,7 +3,7 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal as D, localcontext
+from decimal import Decimal as D, ROUND_UP, localcontext
 from uuid import UUID
 
 import pytest
@@ -70,6 +70,42 @@ def test_pre_sale_fractional_holding_survives_disposal_and_late_debit_replays_th
     assert tax.max_gross.reference == gross.reference == v3_broker.capture(DUE, [GROSS])[0].fingerprint
     assert inc.summary(**args) == {"outstanding": 0, "earliest_payable": None}
     assert "BIL" not in repr(proof) and str(ACCOUNT) not in repr(proof)
+
+
+@pytest.mark.parametrize("shares,rate,expected,wrong", [
+    ("3.125", "0.31", "0.96", "0.97"),
+    ("3.125", "0.319999999999999999999", "0.99", "1.00"),
+    ("3.000000000", "0.325", "0.98", "0.97"),
+    ("3", "0.315", "0.94", "0.95"),
+])
+def test_only_the_aggregate_roth_dividend_matches_even_with_consistent_cash(shares, rate, expected, wrong):
+    term = TERM.model_copy(update=dict(rate=D(rate)))
+    held = (replace(LOT, quantity=D(shares)),)
+
+    def trial(amount):
+        rows = () if amount is None else (dict(GROSS, qty=shares, net_amount=amount),)
+        paid = str(D(40) + D(amount or "0"))
+        return _change(_case(rows, (), term=term, paid=paid, through=DUE), 0, held=held)
+
+    unpaid, paid, mismatch = trial(None), trial(expected), trial(wrong)
+    with localcontext() as ctx:
+        ctx.prec, ctx.rounding = 2, ROUND_UP
+        right, = inc.compare(**unpaid).rights
+        assert isinstance(right, pay.Right) and right.gross == D(expected)
+        proof = inc.compare(**paid)
+        assert not proof.rights
+        (_, credit), = proof.receipts
+        assert credit.claim.gross == credit.amount == D(expected)
+        _deny(**mismatch)
+
+
+def test_fractional_subcent_right_expires_after_due_date_without_credit():
+    term = TERM.model_copy(update=dict(rate=D("0.003")))  # 3.125 shares earn $0.009375.
+    due = _case((), (), term=term, paid="40", through=DUE)
+    right, = inc.compare(**due).rights
+    assert (right.shares, right.rate, right.gross) == (LOT.quantity, term.rate, D("0.00"))
+    assert not inc.compare(**_case((), (), term=term, paid="40", final="40")).rights
+    _deny(**_case((dict(GROSS, net_amount="0.01"),), (), term=term, paid="40.01", through=DUE))
 
 
 def test_unpaid_and_zero_cent_rights_retain_terms_but_never_add_cash():

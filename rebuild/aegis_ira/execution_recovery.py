@@ -96,7 +96,7 @@ def _deliveries(db, binding, image, halted):
             if paired:
                 final = seen.get(prior[2][-1].request) if prior[2] else None
                 daily_fees.verify_settlement(prior[0], plan, event.statement, event.evidence.observed,
-                                             prior[1:], final, used)
+                                             prior[1:], final, used, paired=True)
             else:
                 daily_fees.settle(db, binding, prior[0], plan, event.statement, event.evidence.observed,
                                   used=used)
