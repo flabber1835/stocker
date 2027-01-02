@@ -10,7 +10,7 @@ from uuid import UUID
 
 from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from stocker_batch.planning import closing_calendar
 from stocker_batch.postgres import canonical_json
@@ -34,6 +34,13 @@ class Binding(Record):
     stock_return: StockReturn = None
     settled_entry: EntryMode | None = Field(default=None, exclude_if=lambda v: v is None)
     paired_daily: Literal["net-accrual-v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    income_policy: Literal["verified-div-v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def _paired_income(self):
+        _require(self.income_policy is None or self.compound and self.order_protocol == daily_fees.PROTOCOL
+                 and self.paired_daily == "net-accrual-v1")
+        return self
 
 
 class _Delivery(Record):
@@ -411,7 +418,8 @@ def _claim(db, binding, plan, evidence, now, recovery):
 
 
 def _record_stage(db, binding, plan, evidence, now, recovery, *, statement=None):
-    group = journal._claim(db, plan, evidence, now, recovery, statement=statement)
+    group = journal._claim(db, plan, evidence, now, recovery, statement=statement,
+                           income_enabled=binding.income_policy is not None)
     for command in group:
         db.execute("""
             INSERT INTO roth_execution.delivery (request,client) VALUES (%s,%s)

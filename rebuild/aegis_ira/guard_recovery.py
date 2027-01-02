@@ -115,8 +115,9 @@ def restore(db, account: UUID, data: bytes, digest: str):
         _restore_locked(db, account, image, data, digest)
 
 
-def _restore_locked(db, account, image, data, digest, *, compound=False, daily=False):
+def _restore_locked(db, account, image, data, digest, *, compound=False, daily=False, income_enabled=False):
     # Never attach to an existing writer, even for a different account.
+    _require(not income_enabled or compound and daily)
     db.execute("LOCK TABLE roth_sim.fence IN ACCESS EXCLUSIVE MODE NOWAIT")
     _require(not db.execute("""
         SELECT 1 FROM roth_sim.fence UNION ALL SELECT 1 FROM roth_sim.openings
@@ -132,11 +133,11 @@ def _restore_locked(db, account, image, data, digest, *, compound=False, daily=F
             _require(daily or event.plan.stock_return is None)
             _require(compound and daily or event.plan.entry is None)
             if event.quiet is not None:
-                _require(compound is True)
+                _require(compound is True and not daily)
                 group = journal._quiet(db, event)
             else:
                 group = journal._claim(db, event.plan, event.evidence, event.issued, event.recovery,
-                                       statement=event.statement)
+                                       statement=event.statement, income_enabled=income_enabled)
             _require(tuple(i.request for i in group) == event.requests)
             identities.update((i.request, i) for i in group)
         else:

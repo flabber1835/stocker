@@ -96,6 +96,7 @@ def check_pin(ledger, binding, plan, stage, commands, receipts, issued):
         _require(pin is raw is None)
     else:
         _require(raw is not None and pin == sha256(canonical_json(raw)).hexdigest())
+        _require((raw.get("income") is not None) == (binding.income_policy is not None))
     return times
 
 
@@ -165,10 +166,11 @@ def settle(ledger, binding, prior, plan, statement, observed, *, used=None):
             SELECT event->'statement' FROM roth_execution.history WHERE event ? 'statement'
         """).fetchall()
         used = {item["key"] for (proof,) in rows for item in proof["debits"]}
-    verify_settlement(prior, plan, statement, observed, opening, last, used, paired=binding.paired_daily is not None)
+    verify_settlement(prior, plan, statement, observed, opening, last, used, paired=binding.paired_daily is not None,
+                      income_enabled=binding.income_policy is not None)
 
 
-def verify_settlement(prior, plan, statement, observed, opening, last, used, *, paired):
+def verify_settlement(prior, plan, statement, observed, opening, last, used, *, paired, income_enabled=False):
     """Use only the preceding day's checked opening and its own final delivery."""
     from . import daily_statement
     from .guard_journal import _require
@@ -183,4 +185,5 @@ def verify_settlement(prior, plan, statement, observed, opening, last, used, *, 
         _require(last is None)
         totals = assess(guard.ZERO, guard.ZERO)
     latest = max((row[5] for row in receipts.values()), default=issued)
-    daily_statement.verify(statement, prior, totals, earliest=latest, observed=observed, used=used, paired=paired)
+    daily_statement.verify(statement, prior, totals, earliest=latest, observed=observed, used=used, paired=paired,
+                           income_enabled=income_enabled)

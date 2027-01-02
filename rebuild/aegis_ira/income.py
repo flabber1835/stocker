@@ -206,7 +206,11 @@ def _replay(account, inception, through, days, first, second, now, reserved):
     used = set()
     history = _history(first, account, dates, sessions, used)
     _require(history == _history(second, account, dates, sessions, used))
+    return _reconcile(account, previous, through, sessions, days, history, reserved)
 
+
+def _reconcile(account, previous, through, sessions, days, history, reserved):
+    """Replay checked captures. Acquisition and cold recovery verify their own coverage."""
     statement = None
     rights, earlier = (), []
     names, assets, actions, fingerprints = {}, {}, set(), set()

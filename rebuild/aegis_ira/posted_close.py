@@ -21,6 +21,17 @@ class Terms:
 
 
 @dataclass(frozen=True, repr=False)
+class Inputs:
+    """One separate fenced database and the original, independent synthetic reads."""
+    cold: object
+    terms: tuple[Terms, ...]
+    expected: str
+    first: income.Observation
+    second: income.Observation
+    pair: reentry_reads.Pair
+
+
+@dataclass(frozen=True, repr=False)
 class Receipt:
     anchor: str
     projection: str
@@ -33,7 +44,10 @@ class Receipt:
 
 def digest(anchor: vault.Anchor, terms: tuple[Terms, ...]) -> str:
     """Commit a separately supplied synthetic market projection before comparing any payments."""
-    anchor = vault.Anchor.model_validate(anchor)
+    return _projection(vault.Anchor.model_validate(anchor).digest, terms)
+
+
+def _projection(anchor_digest, terms):
     _require(type(terms) is tuple and 0 < len(terms) <= 366)
     projection, count = [], 0
     for day in terms:
@@ -43,27 +57,41 @@ def digest(anchor: vault.Anchor, terms: tuple[Terms, ...]) -> str:
         _require(count <= 500 and all(type(term) is Dividend for term in day.rows))
         rows = [term.model_dump(mode="json", warnings="error") for term in day.rows]
         projection.append((day.opening.isoformat(), day.lineage, rows))
-    return sha256(canonical_json(["roth-posted-close/1", anchor.digest, projection])).hexdigest()
+    return sha256(canonical_json(["roth-posted-close/1", anchor_digest, projection])).hexdigest()
 
 
 def _history(image, terms, credit):
+    from . import income_carry
+
     # Both stages of a rotation use the same pre-sale inventory.
-    plans, used = {}, set()
+    plans, used, previous = {}, set(), {}
     for event in image.history.history:
         if isinstance(event, journal.Stage):
             plan = event.plan
             _require(plans.setdefault(plan.opening, plan) == plan)
             if event.statement:
+                carry = event.statement.income
+                if carry is not None:
+                    previous[event.statement.effective] = carry
+                    for item in carry.fills:
+                        _require(item.key not in used)
+                        used.add(item.key)
                 for debit in event.statement.debits:
                     _require(debit.key not in used)
                     used.add(debit.key)
-    days = []
+    days, balance = [], guard.ZERO
     for plan, day in zip(plans.values(), terms, strict=True):
         _require((day.opening, day.lineage) == (plan.opening, plan.lineage))
-        held = tuple(income.Holding(line.asset, line.symbol, line.start) for line in plan.lines if line.start)
-        # This income-only balance starts empty. Prior execution cash admits no earlier credits.
-        after = credit if plan.opening == terms[-1].opening else guard.ZERO
-        days.append(income.Day(plan.opening, held, day.rows, guard.ZERO, after))
+        delta = guard.ZERO
+        if day.opening == terms[-1].opening:
+            delta = credit
+        elif image.binding.income_policy:
+            saved = previous.pop(day.opening)
+            _require(income_carry.terms_of(day) == saved.terms)
+            delta = saved.credit
+        days.append(income_carry.session(plan, day.rows, balance, delta))
+        balance += delta
+    _require(not previous)
     return tuple(days), used
 
 
@@ -84,12 +112,15 @@ def _income(binding, plan, days, first, second, pair, snapshot, last, used):
 
     references = {}
     for day, link in proof.receipts:
-        _require(day == plan.opening and link.code == "DIV" and link.identifier not in used
-                 and link.identifier not in references)
-        references[link.identifier] = link.reference
+        _require(link.code == "DIV" and link.identifier not in used and link.amount == link.claim.gross)
+        if day == plan.opening:
+            _require(link.identifier not in references)
+            references[link.identifier] = link.reference
+        else:
+            _require(binding.income_policy is not None)
     other = []
     for item in snapshot.activities:
-        if item.kind != "DIV":
+        if item.kind != "DIV" or item.key not in references:
             other.append(item)
             continue
         _require(type(item) is inventory.Posting and item.digest == references.pop(item.key)
@@ -116,6 +147,12 @@ def _compare(ledger, binding, plan, source, anchor, image, terms, expected, stat
     credit = guard.fixed(snapshot.cash - cash, 2)
     _require(credit >= 0)
     days, used = _history(image, terms, credit)
+    if binding.income_policy:
+        orders = {result[1] for result in filled.values()}
+        for item in snapshot.activities:
+            if type(item) is inventory.Fill and item.order in orders:
+                _require(item.key not in used)
+                used.add(item.key)
 
     statement = daily_statement.Statement.model_validate(statement)
     charges = (ex._delivery(ledger, next(reversed(filled))).seen.daily if filled
@@ -123,7 +160,16 @@ def _compare(ledger, binding, plan, source, anchor, image, terms, expected, stat
     daily_statement.verify(statement, plan, charges, earliest=max(last, latest), observed=snapshot.observed,
                            used=used, paired=True)
     proof, remainder = _income(binding, plan, days, first, second, pair, snapshot, max(last, latest), used)
-    credited = sum((row.amount for _, row in proof.receipts), guard.ZERO)
+    _require(not binding.income_policy or len(used) + len(proof.receipts) <= inventory._MAX_IDS)
+    if binding.income_policy:
+        from . import income_carry
+        for event in image.history.history:
+            if isinstance(event, journal.Stage) and event.statement:
+                offset = (event.statement.effective - binding.first).days
+                saved = event.statement.income
+                _require(income_carry.strings(first.pages[offset]) == saved.first
+                         and income_carry.strings(second.pages[offset]) == saved.second)
+    credited = sum((row.amount for day, row in proof.receipts if day == plan.opening), guard.ZERO)
     daily_pair._compare_balances(plan, snapshot, cash + credited, holdings, guard.ZERO)
     commands, debits = daily_pair._overlap(ledger, binding, plan, filled, since)
     for debit in statement.debits:
@@ -133,8 +179,8 @@ def _compare(ledger, binding, plan, source, anchor, image, terms, expected, stat
     orders = daily_pair._orders(ledger, commands, history, snapshot)
     daily_pair._components(ledger, remainder, orders, debits)
     stamp = sha256(canonical_json(statement.model_dump(mode="json"))).hexdigest()
-    postings = tuple((link.identifier, link.reference) for _, link in proof.receipts)
-    return Receipt(anchor.digest, expected, stamp, credited, len(postings), len(proof.rights), postings)
+    postings = tuple((link.identifier, link.reference) for day, link in proof.receipts if day == plan.opening)
+    return Receipt(anchor.digest, expected, stamp, credited, len(postings), len(proof.rights), postings), snapshot
 
 
 def compare(db, cold, binding: ex.Binding, source: reentry.Source, *, terms: tuple[Terms, ...],
@@ -152,8 +198,8 @@ def compare(db, cold, binding: ex.Binding, source: reentry.Source, *, terms: tup
             _require(reentry._pinned(restored, binding, plan, source, True) == (anchor, data))
             image, _ = vault._open(binding, anchor, data)
             _require(image.halt is None and not image.incidents)
-            receipt = _compare(primary, binding, plan, source, anchor, image, terms, expected,
-                               statement, first, second, pair)
+            receipt, _ = _compare(primary, binding, plan, source, anchor, image, terms, expected,
+                                  statement, first, second, pair)
             reentry._unchanged(source, anchor, data, images)
             return receipt
     except Exception:
