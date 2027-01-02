@@ -115,6 +115,7 @@ class SimulatedOrders:
     account: UUID
     exchange: Callable[[bytes], Reply | Absent] = field(repr=False)
     daily: bool = False
+    prepared: tuple[tuple[Intent, bytes], ...] | None = field(default=None, repr=False)
 
     def __post_init__(self):
         _require(type(self.daily) is bool)
@@ -132,6 +133,8 @@ class SimulatedOrders:
         exchange = self.exchange
         request = _request(intent, method)
         if before_post is not None:
+            if self.prepared is not None:
+                _require((intent, request) in self.prepared)
             before_post()  # Keep the proof outside transport exception handling.
         try:
             reply = exchange(request)

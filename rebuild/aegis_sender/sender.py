@@ -41,12 +41,16 @@ def _instruction(plan, stage, cutoff):
         fingerprint = guard.fingerprint(plan)
         cmd = next(guard_journal._intents(plan, fingerprint, stage), None)
         _check(cmd is not None)
-        body = broker.payload(cmd)
-        identity = canonical_json(dict(
-            plan=fingerprint, stage=stage, request=cmd.request, account=str(cmd.account),
-            opening=cmd.opening.isoformat(), asset=str(cmd.asset), body=body.decode("ascii"),
-            cutoff=cutoff.astimezone(UTC).isoformat(),
-        ))
+        return _commitment(cmd, fingerprint, cutoff)
+
+
+def _commitment(cmd, fingerprint, cutoff):
+    body = broker.payload(cmd)
+    identity = canonical_json(dict(
+        plan=fingerprint, stage=cmd.side, request=cmd.request, account=str(cmd.account),
+        opening=cmd.opening.isoformat(), asset=str(cmd.asset), body=body.decode("ascii"),
+        cutoff=cutoff.astimezone(UTC).isoformat(),
+    ))
     return cmd, body, sha256(b"offline-first-instruction-v1\0" + identity).hexdigest()
 
 

@@ -124,6 +124,54 @@ the session calendar. The paired ledger keeps its own fees and partial
 fills. Sharing row validation does not add a second submitter, merge the
 two ledgers, persist additional chronology or give either LIVE access.
 
+## Sealed first opening in the disposable paired ledger
+
+The second exercise prepares the entire first cash-funded basket in
+`aegis_sender.opening`. Keep the single-instruction exercise intact.
+Use the paired dispatcher as the only owner of sequence, durable attempts,
+fees, observations, confirmation and the account lock. Never reset the
+one-instruction ledger between names or maintain two competing attempt
+records. Use only the existing in-memory HTTP exchange, daily-fee
+protocol and disposable PostgreSQL. Neither exercise supplies a network
+adapter, credentials, a scheduler, installation or LIVE authority.
+
+Start with a separately verified, cold-read first-stage checkpoint and
+the independent original plan. Pin its exact anchor, market, test account
+number and BIL identity, binding, ordered requests, fractional bodies and
+session cutoff outside the worker. This digest is a comparison against
+trusted test inputs. It cannot authenticate a caller or replace a live
+mandate. Require a validated buy-only formation with no prior positions
+or commitments and the entire capital in matching settled cash and buying
+power. Even a binding allowing posted proceeds has no sales here.
+
+On each step reconstruct the plan from that original archive. Reject a
+different order, size, claim, account or market. Use the paired ledger to
+derive the only permissible next request from the contiguous filled
+prefix. Compare the encoded purchase with its pinned instruction before
+the existing final gate and time proof. The caller cannot choose a symbol
+or skip ahead. Retain the earlier per-step deadline and the basket's
+remaining-order veto. Require the driver's explicit UTC reservation on
+every step, including the final comparison. Its end is exclusive. An
+absent or malformed deadline stops the opening. Lookup without a
+reservation stays separate. Scheduling and request reservations remain
+the outer driver's responsibility.
+
+Require the two independent histories and complete transfer, funding
+and inventory checks through each handoff and final confirmation.
+For this exercise compare the original stage even when all purchases
+have filled, and verify its continued availability across that last
+account read. A successful order reply alone cannot authorize a sibling.
+A changed pin or lost checkpoint stops further purchases. A committed
+attempt remains lookup-only across restart even without access to this
+archive. Use the existing journal-only pending lookup for that case.
+A lookup cannot clear a durable stop. A cold restore remains fenced.
+
+Qualify 19 stocks plus BIL, a full 20-stock book plus BIL, recovery
+between names, competing workers, an operator stop, missing transfers,
+lost replies, stale evidence, changed bytes and loss of the checkpoint.
+Require an exact final inventory comparison and an independent restore.
+Keep these cases in the required offline run and coverage measurement.
+
 ## Qualification
 
 Test the prepared sender against an in-memory exchange, including a
