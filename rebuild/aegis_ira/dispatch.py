@@ -399,12 +399,25 @@ class _Poll:
     prior: ex._Delivery
     original: tuple
     state: tuple
+    restart: tuple | None = None
 
 
 def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], guard.Evidence] | daily_pair.Reader,
          clock: Callable[[], datetime], *, eligible: Callable[[], Permission] | None = None,
          send_before: datetime | None = None) -> str:
     """Advance one delivery. A terminal compound replay can require a separate no-send recheck."""
+    return _drive(db, binding, peer, clock,
+                  lambda: _advance(db, binding, plan, peer, read, clock, eligible, send_before))
+
+
+def lookup_pending(db, binding: ex.Binding, peer, clock: Callable[[], datetime]) -> str:
+    """Recover one attempted paired order by GET only. No plan, submit or confirmation path."""
+    _require(binding.compound and binding.paired_daily == "net-accrual-v1"
+             and binding.order_protocol == daily_fees.PROTOCOL)
+    return _drive(db, binding, peer, clock, lambda: _restart(db, binding))
+
+
+def _drive(db, binding, peer, clock, prepare):
     if binding.order_protocol is None:
         ex._check_adapter(binding, peer)
     else:
@@ -416,12 +429,16 @@ def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], gua
         if not owned:
             return "busy"
         try:
-            result = _advance(db, binding, plan, peer, read, clock, eligible, send_before)
+            result = prepare()
             if not isinstance(result, _Poll):
                 return result
             # The writer still owns this step, but the gate is free for an operator stop.
             observation = _observe(result.command, peer, clock)
             with ex._locked(db, binding, fixture=True) as ledger:
+                plan = result.state[0].plan
+                if result.restart is not None:
+                    rows, halt = result.restart
+                    _require(_restart_rows(ledger) == rows and (halt is None or halt == ledger.halt_at_entry))
                 _require(_current(ledger, binding, plan) == result.state
                          and ledger.original(result.command) == result.original
                          and ex._delivery(ledger, result.command) == result.prior)
@@ -433,6 +450,57 @@ def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], gua
             raise
 
 
+def _restart_rows(ledger):
+    from . import recheck
+
+    # A concurrent operator may set the first stop. The binding, armed flag and
+    # any pre-existing reason are checked separately when the gate is locked.
+    return tuple(r for r in recheck.snapshot(ledger) if r[0] != "gate" or r[2] is None)
+
+
+def _restart(db, binding):
+    from . import execution_recovery
+
+    with ex._locked(db, binding, fixture=True, probe=True) as ledger:
+        rows = _restart_rows(ledger)
+        execution_recovery._capture(ledger, binding)
+        latest = ledger.execute("""
+            SELECT body::text FROM roth_execution.openings ORDER BY opening DESC LIMIT 1
+        """).fetchone()
+        if latest:
+            state = _current(ledger, binding, guard.Plan.model_validate_json(latest[0]))
+            remaining = state[2]
+            if remaining:
+                command = remaining[0]
+                delivery = ex._delivery(ledger, command)
+                if delivery.attempted:
+                    return _pending(ledger, binding, command, delivery, state, rows=rows)
+        _require(_restart_rows(ledger) == rows)
+        return "held" if ex._gate(db, binding) is not None else "no_lookup"
+
+
+def _pending(ledger, binding, command, delivery, state, *, rows=None):
+    ex._gate(ledger.db, binding)
+    if delivery.seen is None:
+        ex._stop(ledger, "lost_receipt")
+    if binding.order_protocol == daily_fees.PROTOCOL:
+        if delivery.seen and delivery.seen.status in ("canceled", "expired"):
+            ex._stop(ledger, "incomplete")
+            return "held"
+        if ledger.execute("SELECT 1 FROM roth_execution.incidents WHERE request=%s LIMIT 1",
+                          (command.request,)).fetchone():
+            return "held"
+    original = ledger.original(command)
+    if original[0][0] in ("rejected", "canceled"):
+        ex._stop(ledger, "incomplete")
+        return "held"
+    restart = None
+    if rows is not None:
+        _require(_restart_rows(ledger) == rows)
+        restart = rows, ex._gate(ledger.db, binding)
+    return _Poll(command, delivery, original, state, restart)
+
+
 def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
     with ex._locked(db, binding, fixture=True, probe=True) as ledger:
         state = _current(ledger, binding, plan)
@@ -440,21 +508,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
         command = remaining[0] if remaining else None
         delivery = ex._delivery(ledger, command) if command else None
         if delivery and delivery.attempted:
-            ex._gate(db, binding)
-            if delivery.seen is None:
-                ex._stop(ledger, "lost_receipt")
-            if binding.order_protocol == daily_fees.PROTOCOL:
-                if delivery.seen and delivery.seen.status in ("canceled", "expired"):
-                    ex._stop(ledger, "incomplete")
-                    return "held"
-                if ledger.execute("SELECT 1 FROM roth_execution.incidents WHERE request=%s LIMIT 1",
-                                  (command.request,)).fetchone():
-                    return "held"
-            original = ledger.original(command)
-            if original[0][0] in ("rejected", "canceled"):
-                ex._stop(ledger, "incomplete")
-                return "held"
-            return _Poll(command, delivery, original, state)
+            return _pending(ledger, binding, command, delivery, state)
         if db.execute("SELECT halt FROM roth_execution.gate").fetchone()[0] is not None:
             return "held"
         if not command:
