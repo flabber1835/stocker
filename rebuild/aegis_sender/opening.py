@@ -77,6 +77,10 @@ def _claimed(binding, source):
 def seal_next(binding: execution.Binding, plan: guard.Plan, source: reentry.Source, *,
               previous: vault.Anchor, side: Literal["sell", "buy", "idle"]) -> str:
     """Seal only the newly claimed group, after independently verifying its cold restore."""
+    return _next(binding, plan, source, previous, side)[0]
+
+
+def _next(binding, plan, source, previous, side):
     sender._check(type(source) is reentry.Source and type(side) is str)
     previous = vault.Anchor.model_validate(previous)
     anchor, image, event = _claimed(binding, source)
@@ -98,13 +102,12 @@ def seal_next(binding: execution.Binding, plan: guard.Plan, source: reentry.Sour
                       and any(c.opening == plan.close and c.stage != "rotation" for c in old.confirmed))
     pin, prepared = _basket(binding, plan, source, event=event)
     sender._check(event.requests == tuple(cmd.request for cmd, _ in prepared))
-    return pin
+    return pin, prepared
 
 
-def _prepare(binding, source, expected, peer, reader):
+def _prepare(binding, source, expected, reader, build):
     sender._check(type(source) is reentry.Source and type(expected) is str
-                  and type(reader) is daily_pair.Reader and type(peer) is order_wire.SimulatedOrders
-                  and peer.daily is True and peer.account == binding.account and peer.prepared is None
+                  and type(reader) is daily_pair.Reader
                   and reader.number == source.number and reader.bill == source.bill)
     _, image, event = _claimed(binding, source)
     if event.plan.opening == binding.first:
@@ -112,7 +115,10 @@ def _prepare(binding, source, expected, peer, reader):
         pin, prepared = _basket(binding, event.plan, source)
     else:
         pin, prepared = _basket(binding, event.plan, source, event=event)
-    sender._check(pin == expected and event.requests == tuple(cmd.request for cmd, _ in prepared))
+    sender._check(event.requests == tuple(cmd.request for cmd, _ in prepared))
+    approval, peer = build(pin, prepared)
+    sender._check(type(approval) is str and approval == expected and type(peer) is order_wire.SimulatedOrders
+                  and peer.daily is True and peer.account == binding.account and peer.prepared is None)
     return event.plan, replace(peer, prepared=prepared)
 
 
@@ -120,12 +126,17 @@ def step(db, binding: execution.Binding, source: reentry.Source, expected: str,
          peer: order_wire.SimulatedOrders, reader: daily_pair.Reader, clock: Callable[[], datetime],
          *, send_before: datetime, eligible: Callable[[], dispatch.Permission] | None = None) -> str:
     """Never infer a cursor from a caller. For recovery without the pin use dispatch.lookup_pending."""
+    return _step(db, binding, source, expected, reader, clock, send_before, eligible,
+                 lambda pin, prepared: (pin, peer))
+
+
+def _step(db, binding, source, expected, reader, clock, send_before, eligible, build):
     if not guard._utc(send_before):
         with execution._transaction(db, binding, fixture=True, access="operator") as ledger:
             execution._stop(ledger, "stage_evidence")
         return "held"
     try:
-        plan, sealed = _prepare(binding, source, expected, peer, reader)
+        plan, sealed = _prepare(binding, source, expected, reader, build)
     except Exception:
         # A local refusal says nothing about an earlier delivery. Keep the first stop.
         with execution._transaction(db, binding, fixture=True, access="operator") as ledger:

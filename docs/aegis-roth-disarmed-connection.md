@@ -83,3 +83,44 @@ Reject postings effective after the Eastern date of observation.
 The bounded exercise cannot establish durable continuity across
 machines or years, verify the absence of hidden transfers or replace
 proof that sale proceeds are eligible for reuse.
+
+## Paired portfolio and restart
+
+Extend the disarmed transport exercise to the complete portfolio. Preserve
+the existing stage seal for the simulator. Give the portfolio connection a
+distinct approval that also covers the ordered instructions and exact
+prepared HTTP requests for both lookup and submission. Reconstruct every
+instruction from the original checkpoint, including the principal after
+a sale and the daily fee policy. Idle confirmation needs a valid stage
+approval and no HTTP request. Use no new approval to recover an attempted
+order by lookup alone.
+
+The paired dispatcher remains the single writer. Keep one journal and one
+possible-delivery marker per intent. Never use the single-instruction
+sender's gate as an additional execution journal. Limit each exchange to
+the dispatcher's current synchronous call. Bind its exact adapter, intent,
+method, prepared bytes and successful final handoff. A copied context
+cannot extend or repeat permission. Do all connection setup before the
+fresh read and marker for submission. A lost proof, expiry, conflicting
+order, changed archive, cold restore or operator stop still prevents
+delivery. No connection is kept for the next step.
+
+Keep the simulation-only absence record in the [order contract](aegis-roth-order-connection.md).
+An empty response qualifies only with an independent matching absence
+record for the requested account and client on a lookup. A 404, an empty
+order sweep or an unmarked local journal alone cannot prove absence.
+After a marker, even an explicit absence record cannot permit another
+submission. Recover with a fresh GET selected from the journal alone.
+Retain the stop even if a missing order later reappears. This follows
+[Alpaca's guidance on a timeout](https://docs.alpaca.markets/us/docs/working-with-orders).
+
+Pass complete HTTP frames to the daily order decoder, keeping any
+simulated accrual separate. A response contradicting the absence record,
+or a failed read or close after receipt of response bytes, must leave
+an incident. Otherwise a later probe could lose a previously observed
+order. Retain only the bounded evidence digest. A failure before the
+first response byte follows the existing unavailability or uncertain
+attempt path. No synthetic fee or settlement inference.
+Both the order client and the exercise remain disabled outside tests.
+A network client, production proof of exclusive authority and completeness,
+real fee evidence, deployment and LIVE activation remain separate decisions.

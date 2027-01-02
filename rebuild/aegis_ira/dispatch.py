@@ -1,6 +1,8 @@
 """Advance a disarmed stage one durable delivery at a time, on a disposable database only."""
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from threading import Lock, get_ident
 from time import monotonic_ns
 from typing import Callable
 from uuid import UUID
@@ -420,13 +422,41 @@ class _Handoff:
             """, (self.sent, command.request, self.attempted)).rowcount == 1)
 
 
+_active_exchange = ContextVar("paired_order_exchange", default=None)
+
+
+def _exchange(command, peer, *, handoff=None, probe=False):
+    """Scope the prepared transport to this synchronous call, including the final proof."""
+    owner = get_ident()
+    once = Lock()
+
+    def take(adapter):
+        _require(get_ident() == owner and peer.exchange is adapter and once.acquire(blocking=False))
+        if handoff is not None:
+            _require(type(handoff) is _Handoff and handoff.command is command and handoff.sent is not None)
+        return command, "POST" if handoff is not None else "GET", probe
+
+    token = _active_exchange.set(take)
+    try:
+        if handoff is None:
+            return peer._read(command, "GET")
+        return peer._read(command, "POST", before_post=handoff)
+    finally:
+        # A copied context must also expire when its owning read returns.
+        once.acquire(blocking=False)
+        _active_exchange.reset(token)
+
+
+def _take_exchange(adapter):
+    take = _active_exchange.get()
+    _require(take is not None)
+    return take(adapter)
+
+
 def _observe(command, peer, clock, *, handoff=None):
     """Sample the receipt clock at the exchange, before waiting to record it."""
     try:
-        if handoff is None:
-            observation = peer._read(command, "GET")
-        else:
-            observation = peer._read(command, "POST", before_post=handoff)
+        observation = _exchange(command, peer, handoff=handoff)
         return observation, _time(clock) if observation is not None else None, None
     except broker.Malformed as exc:
         return None, None, exc.digest
@@ -624,7 +654,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                     return "held"
                 verify_stage = checkpoint.stage_guard(ledger, binding, event, remaining, stage_source, read)
             try:
-                existing = peer._read(command, "GET")
+                existing = _exchange(command, peer, probe=True)
             except broker.Malformed as exc:
                 ex._gate(db, binding)
                 return ex._incident(ledger, ex._delivery(ledger, command), "invalid_order", raw=exc.digest)
