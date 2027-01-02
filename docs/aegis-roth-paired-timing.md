@@ -71,3 +71,30 @@ budget independent of coverage instrumentation and host load. Charge
 positive time for local work and exercise a delayed final encoding that
 must stop before delivery. Keep the actual paired clock and every
 production deadline unchanged.
+
+## Check time again after the sale
+
+In the offline exercise a pause after selling BIL allowed a basket of
+20 stocks to start with only 98.5 seconds left. Even with instant fills
+the 19 intervals in the simulator's spacing scenario need 197.771 seconds.
+
+Before recording the replacement claim and at each new paired purchase
+of a rotation, require enough time for the remaining part of the same
+continuous PAPER projection through the final inventory comparison.
+Record the second stage's claim and handoffs while projecting both stages.
+Keep the original fill indices, rolling call budget and checkpoint cost
+after the purchase claim. Advance the purchase index only for completed
+fills. Equality is too late. A missed limit records rotation_capacity.
+Check the original claim on reentry, including in a restored comparison.
+Apply the same handoff test to the earliest possible time in cold review.
+A match only counts possible fills and never grants authority.
+
+Keep the existing independent restart forecasts at sale admission and
+at each sale. Adding another quiet minute for each uninterrupted purchase
+would change the sale budget, including a 49.371 second increase for
+one sale and 20 purchases. The caller still has to budget an actual
+restart with a new pacer and reserve all calls. Preserve ordinary cash
+formation, sales without purchases, unpaired tests, permission checks,
+and lookup of attempted orders even after expiry. A stop following a
+sale or a partial purchase basket leaves the reconciled positions and
+cash for review. It cannot reverse fills or ensure timely completion.

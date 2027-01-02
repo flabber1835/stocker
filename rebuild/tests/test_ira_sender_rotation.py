@@ -1,10 +1,11 @@
 """The same offline sender owns later paired orders and no-order confirmations."""
+from datetime import timedelta
 from decimal import Decimal as D
 
 import psycopg
 import pytest
 
-from aegis_ira import broker, execution as ex
+from aegis_ira import broker, dispatch, execution as ex, pacing
 from aegis_sender import opening
 import test_ira_daily_fees as daily
 from test_ira_fixed_sale import fixed, TARGETS, RETAINED
@@ -102,6 +103,65 @@ def sale(fixed):
 def _sold(r):
     r.post(r.command, r.fill(r.command), None)
     _confirm(r)
+
+
+def test_late_replacement_claim_preserves_only_the_sale(sale):
+    r = sale
+    _sold(r)
+    r.now = r.cutoff - timedelta(seconds=100)
+    assert r.claim() is None and ex.halted(r.db, r.binding) == "rotation_capacity"
+    assert ex.lookup(r.db, r.binding, r.plan) == (r.command,)
+    assert r.calls.count("POST") == 2
+    _restore(r)
+
+
+@pytest.mark.parametrize("filled,seconds", [(0, 100), (10, 80), (19, 100)])
+def test_pause_charges_only_remaining_purchases(sale, filled, seconds):
+    r = sale
+    _sold(r)
+    buys = _claim(r, "buy")
+    assert len(buys) == 20
+    for cmd in buys[:filled]:
+        r.post(cmd, r.fill(cmd), None)
+    r.now = r.cutoff - timedelta(seconds=seconds)
+    _ready(r, buys[filled])
+    posts = r.calls.count("POST")
+    if filled == 19:
+        assert r.step(r.cutoff) == "pending" and r.calls.count("POST") == posts + 1
+        return
+    assert r.cutoff - r.now < (19 - filled) * 10409 * MS
+    assert r.step(r.cutoff) == "held" and r.calls.count("POST") == posts
+    assert ex.halted(r.db, r.binding) == "rotation_capacity"
+    assert ex.status(r.db, r.binding, buys[filled]) == "ready"
+    _restore(r)
+
+
+@pytest.mark.parametrize("after_marker", [False, True])
+def test_replacement_deadline_at_attempt_and_handoff(sale, monkeypatch, after_marker):
+    r = sale
+    _sold(r)
+    buys = _claim(r, "buy")
+    r.command = buys[0]
+    deadline = pacing.replacement_window(r.plan).handoff_before(len(buys))
+    r.now = deadline - timedelta(microseconds=1) if after_marker else deadline
+    elapsed = 0
+    permit = r.permit
+
+    def delay():
+        nonlocal elapsed
+        if ex._delivery(r.db, r.command).attempted:
+            elapsed = 1  # Round one nanosecond up to the exclusive cutoff.
+        return permit()
+
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: elapsed)
+    r.permit = delay
+    assert r.step(r.cutoff) == "held"
+    assert ex.halted(r.db, r.binding) == "rotation_capacity"
+    assert ex.status(r.db, r.binding, r.command) == ("unknown" if after_marker else "ready")
+    if after_marker:
+        r.now = r.cutoff
+        assert poll(r) == "unknown"
+    assert r.calls.count("POST") == 2
 
 
 def test_idle_approval_cannot_seal_a_sale(sale):

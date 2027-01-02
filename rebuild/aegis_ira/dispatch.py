@@ -22,6 +22,14 @@ def _rotation(plan):
     return any(line.sell for line in plan.lines) and any(line.buy for line in plan.lines)
 
 
+def _purchase_window(binding, plan, side):
+    if plan.opening == binding.first:
+        return pacing.formation_window(plan), "formation_capacity"
+    if side == "buy" and _rotation(plan):
+        return pacing.replacement_window(plan), "rotation_capacity"
+    return None, None
+
+
 def _permission(check):
     try:
         return check() if check is not None else None
@@ -104,6 +112,9 @@ def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, n
                     or (plan.reuse_posted and not _permitted(binding, plan, evidence.observed, now, eligible))
                     or guard.evaluate(plan, evidence, now).stage != "buy"):
                 ex._stop(ledger, "proceeds_review")
+                return None
+            if binding.paired_daily is not None and now >= pacing.replacement_window(plan).claim_before:
+                ex._stop(ledger, "rotation_capacity")
                 return None
         return ex._claim(ledger, binding, plan, evidence, now, recovery)
 
@@ -601,12 +612,12 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
                     ex._stop(ledger, "recovery_capacity")
                     return "held"
             if binding.paired_daily is not None:
-                if plan.opening == binding.first:
-                    window = pacing.formation_window(plan)
+                window, reason = _purchase_window(binding, plan, command.side)
+                if window is not None:
                     if event.issued >= window.claim_before:
-                        ex._stop(ledger, "formation_capacity")
+                        ex._stop(ledger, reason)
                         return "held"
-                    limit = _Capacity(window.handoff_before(len(remaining)), "formation_capacity")
+                    limit = _Capacity(window.handoff_before(len(remaining)), reason)
                 elif (command.side == "sell" and _rotation(plan)
                         and event.issued >= pacing.rotation_cutoff(plan, paired=True)):
                     ex._stop(ledger, "rotation_capacity")

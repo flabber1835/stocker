@@ -123,8 +123,8 @@ _FILL_MS = (19129, 62288, 4098, 860, 925, 1057, 3175, 2322, 1225, 1752,
             599, 2859, 931, 2019, 1718, 6459, 1019, 4577, 546, 1520)
 
 
-def _paired_trace(plan, *stages):
-    """Project one continuous run, recording the first stage's claim and handoffs."""
+def _paired_trace(plan, *stages, watch=0):
+    """Project one continuous run, recording the selected stage's claim and handoffs."""
     pacer = Pacer(plan.close, plan.opening)
     read = timedelta(milliseconds=1500)
     posting = timedelta(seconds=4)
@@ -135,7 +135,7 @@ def _paired_trace(plan, *stages):
     order = 0
     for stage, groups in enumerate(stages):
         finish = pacer.reserve(finish, groups[0] + 2, read) + read
-        if stage == 0:
+        if stage == watch:
             checks.append(finish)
         finish += timedelta(seconds=7)  # Publish and check this stage before its first order.
         for calls in groups[1:-1]:
@@ -143,7 +143,7 @@ def _paired_trace(plan, *stages):
             order += 1
             begin = max(finish, earliest) + preflight
             handoff = pacer.reserve(begin, calls + 2, read + fill + posting) + read
-            if stage == 0:
+            if stage == watch:
                 checks.append(handoff)
             finish = handoff + fill + posting
             earliest = handoff + fill + spacing - read
@@ -163,16 +163,20 @@ def _limits(plan, stages, first_index):
     return tuple(reversed(deadlines)), checks[0]
 
 
-@dataclass(frozen=True)
-class FormationWindow:
-    start_before: datetime
-    claim_before: datetime
+class _Purchases:
     _handoffs: tuple[datetime, ...]
 
     def handoff_before(self, remaining_buys: int) -> datetime:
         if type(remaining_buys) is not int or not 1 <= remaining_buys <= len(self._handoffs):
-            raise ValueError("Invalid formation suffix")
+            raise ValueError("Invalid purchase or formation suffix")
         return self._handoffs[-remaining_buys]
+
+
+@dataclass(frozen=True)
+class FormationWindow(_Purchases):
+    start_before: datetime
+    claim_before: datetime
+    _handoffs: tuple[datetime, ...]
 
 
 def formation_window(plan: guard.Plan) -> FormationWindow:
@@ -185,6 +189,24 @@ def formation_window(plan: guard.Plan) -> FormationWindow:
     deadlines, claim = _limits(plan, stages, 0)
     start, _ = guard.opening_window(plan.close, plan.opening)
     return FormationWindow(deadlines[0] - (claim - start), deadlines[0], deadlines[1:])
+
+
+@dataclass(frozen=True)
+class ReplacementWindow(_Purchases):
+    claim_before: datetime
+    _handoffs: tuple[datetime, ...]
+
+
+def replacement_window(plan: guard.Plan) -> ReplacementWindow:
+    """Keep the original fill indices and request history across a confirmed sale."""
+    plan = guard.Plan.model_validate(plan)
+    assets = len({line.symbol for line in plan.lines} | {guard.BILL})
+    stages = _groups(plan, assets, pages=2, bulk=True, fill_polls=ROTATION_POLLS)
+    if len(stages) != 2:
+        raise ValueError("Expected a rotation")
+    checks, finish = _paired_trace(plan, *stages, watch=1)
+    _, cutoff = guard.opening_window(plan.close, plan.opening)
+    return ReplacementWindow(cutoff - (finish - checks[0]), tuple(cutoff - (finish - t) for t in checks[1:]))
 
 
 def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None, paired=False) -> datetime:

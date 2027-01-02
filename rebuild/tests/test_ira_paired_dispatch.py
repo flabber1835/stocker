@@ -443,8 +443,14 @@ def test_bil_sale_must_leave_time_for_the_whole_return(paired, monkeypatch, when
         r.post(sell, r.fill(sell), None)
         r.now = r.pacer.reserve(r.now, READ_COST, rotation.READ) + rotation.READ
         assert r.step(r.cutoff) == "confirmed"
+        buys = r.claim()
+        assert len(buys) == 20
+        # The purchase checkpoint is published after the claim, before the first handoff.
         r.now += timedelta(seconds=7)
-        r.stage("buy", 20)
+        for cmd in buys:
+            r.post(cmd, r.fill(cmd), None)
+        r.now = r.pacer.reserve(r.now, READ_COST, rotation.READ) + rotation.READ
+        assert r.step(r.cutoff) == "confirmed"
         assert r.now < r.cutoff and r.calls.count("POST") == 22
         assert set(r.positions) == rotation.STOCKS and ex.halted(r.db, r.binding) is None
         return
