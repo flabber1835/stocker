@@ -249,6 +249,12 @@ def _bound(binding, plan):
 
 
 def _opening(db, binding, plan):
+    state, _ = _checked_opening(db, binding, plan, capture=False)
+    return state
+
+
+def _checked_opening(db, binding, plan, *, capture):
+    """A paired capture also needs the deliveries used to verify daily charges."""
     _bound(binding, plan)
     row = db.execute("""
         SELECT opening, digest, stage, body::text, issued FROM roth_execution.openings
@@ -257,10 +263,16 @@ def _opening(db, binding, plan):
     _require(row and row[1] == fingerprint(plan))
     original, commands, receipts = journal._read(db, binding.account, row[:4])
     _require(original == plan)
+    deliveries = None
     if binding.order_protocol == daily_fees.PROTOCOL:
         daily_fees.check_pin(db, binding, plan, row[2], commands, receipts, row[4])
-        daily_fees.review(db, plan, commands, receipts)
-    return row[2], commands, receipts, row[4]
+        if capture and binding.paired_daily is not None:
+            deliveries = _daily_deliveries(db, plan, commands)
+            observations = {key: value.seen for key, value in deliveries.items()}
+            daily_fees.review_observations(commands, receipts, observations)
+        else:
+            daily_fees.review(db, plan, commands, receipts)
+    return (row[2], commands, receipts, row[4]), deliveries
 
 
 def lookup(db, binding, plan) -> tuple[Intent, ...]:
@@ -332,11 +344,27 @@ def _delivery(db, intent):
         SELECT client,attempted,retired,cancel,broker,seen::text,attempted_at,seen_at
         FROM roth_execution.delivery WHERE request=%s
     """, (intent.request,)).fetchone()
+    return _decode_delivery(intent, row)
+
+
+def _decode_delivery(intent, row):
     _require(row and row[0] == broker.client_id(intent))
     seen = broker.Observation.model_validate_json(row[5]) if row[5] is not None else None
     _require(row[4] == (seen.broker if seen else None))
     return _Delivery(request=intent.request, client=row[0], attempted=row[1], retired=row[2],
                      cancel=row[3], seen=seen, attempted_at=row[6], seen_at=row[7])
+
+
+def _daily_deliveries(db, plan, commands):
+    rows = db.execute("""
+        SELECT i.request,d.client,d.attempted,d.retired,d.cancel,d.broker,d.seen::text,d.attempted_at,d.seen_at
+        FROM roth_execution.intents i JOIN roth_execution.delivery d USING(request)
+        WHERE i.account=%s AND i.opening=%s LIMIT %s
+    """, (plan.account, plan.opening, len(commands) + 1)).fetchall()
+    by_request = {row[0]: row[1:] for row in rows}
+    _require(len(rows) == len(by_request) == len(commands)
+             and by_request.keys() == {c.request for c in commands})
+    return {c.request: _decode_delivery(c, by_request[c.request]) for c in commands}
 
 
 def status(db, binding, intent):

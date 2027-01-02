@@ -111,16 +111,24 @@ def review(ledger, plan, commands, receipts, *, incoming=None) -> Charges:
         WHERE i.account=%s AND i.opening=%s
     """, (plan.account, plan.opening)).fetchall()
     saved = dict(rows)
-    _require(len(rows) == len(saved) == len(commands))
+    _require(len(rows) == len(saved) == len(commands) and saved.keys() == {c.request for c in commands})
+    observations = {key: broker.Observation.model_validate_json(raw) if raw else None
+                    for key, raw in saved.items() if incoming is None or key != incoming[0].request}
+    return review_observations(commands, receipts, observations, incoming=incoming)
+
+
+def review_observations(commands, receipts, observations, *, incoming=None) -> Charges:
+    """Walk the sealed command order even when the database returned a different order."""
+    from .guard_journal import _require
+
     shares = sales = guard.ZERO
     previous = assess(shares, sales)
     pending = False
     if incoming is not None:
         _require(incoming[0] in commands)
     for command in commands:
-        raw = saved[command.request]
         new = incoming is not None and incoming[0] == command
-        seen = incoming[1] if new else broker.Observation.model_validate_json(raw) if raw else None
+        seen = incoming[1] if new else observations[command.request]
         result = receipts[command]
         if seen is None or seen.daily is None:
             _require((seen is None or seen.fee is None) and result[2] is None)
@@ -144,17 +152,32 @@ def review(ledger, plan, commands, receipts, *, incoming=None) -> Charges:
 
 def settle(ledger, binding, prior, plan, statement, observed, *, used=None):
     """Reconcile a later posting once. Previous cash already reflects accruals."""
-    from . import daily_statement, execution as ex
-    from .guard_journal import _require
+    from . import execution as ex
 
-    _require(plan.power - plan.cash == prior.power - prior.cash)
-    stage, commands, receipts, issued = ex._opening(ledger, binding, prior)
-    _require(stage != "rotation" and all(row[0] == "filled" for row in receipts.values()))
-    totals = ex._delivery(ledger, commands[-1]).seen.daily if commands else assess(guard.ZERO, guard.ZERO)
-    latest = max((row[5] for row in receipts.values()), default=issued)
+    opening = ex._opening(ledger, binding, prior)
+    commands = opening[1]
+    last = ex._delivery(ledger, commands[-1]) if commands else None
     if used is None:
         rows = ledger.execute("""
             SELECT event->'statement' FROM roth_execution.history WHERE event ? 'statement'
         """).fetchall()
         used = {item["key"] for (proof,) in rows for item in proof["debits"]}
+    verify_settlement(prior, plan, statement, observed, opening, last, used)
+
+
+def verify_settlement(prior, plan, statement, observed, opening, last, used):
+    """Use only the preceding day's checked opening and its own final delivery."""
+    from . import daily_statement
+    from .guard_journal import _require
+
+    stage, commands, receipts, issued = opening
+    _require(plan.power - plan.cash == prior.power - prior.cash)
+    _require(stage != "rotation" and all(row[0] == "filled" for row in receipts.values()))
+    if commands:
+        _require(last and last.request == commands[-1].request and last.seen and last.seen.daily)
+        totals = last.seen.daily
+    else:
+        _require(last is None)
+        totals = assess(guard.ZERO, guard.ZERO)
+    latest = max((row[5] for row in receipts.values()), default=issued)
     daily_statement.verify(statement, prior, totals, earliest=latest, observed=observed, used=used)

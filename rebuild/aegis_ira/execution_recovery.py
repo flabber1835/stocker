@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 from stocker_batch.postgres import canonical_json
 
 from . import capital, daily_fees, execution as ex, guard_journal as journal, guard_recovery as replay
-from .guard import Digest, Record, _utc, opening_window
+from .guard import Digest, Record, _utc, fingerprint, opening_window
 from .guard_journal import _require
 
 
@@ -64,6 +64,7 @@ def _deliveries(db, binding, image, halted):
     paired = binding.paired_daily is not None
     expected, issues = [], {}
     observed = None
+    deliveries = None
     for event in (image.history if image else ()):
         if not isinstance(event, journal.Stage):
             if event.filled is not None:
@@ -91,12 +92,25 @@ def _deliveries(db, binding, image, halted):
             _require(last[1] == "buy" and event.evidence.sales)
             required.add((plan.opening, "rotation"))
         if last and last[0] != plan.opening and daily:
-            daily_fees.settle(db, binding, stages[last[0]][0], plan, event.statement, event.evidence.observed,
-                              used=used)
+            prior = stages[last[0]]
+            if paired:
+                final = seen.get(prior[2][-1].request) if prior[2] else None
+                daily_fees.verify_settlement(prior[0], plan, event.statement, event.evidence.observed,
+                                             prior[1:], final, used)
+            else:
+                daily_fees.settle(db, binding, prior[0], plan, event.statement, event.evidence.observed,
+                                  used=used)
         else:
             _require(event.statement is None)
         _require(not daily or event.quiet is None)
-        stage, commands, receipts, issued = ex._opening(db, binding, plan)
+        if paired and last and last[0] == plan.opening:
+            # No callback, write or commit intervenes. The sale and buy stages
+            # share one opening, but their issue times and receipts stay distinct.
+            previous, stage, commands, receipts, issued = stages[plan.opening]
+            _require(previous == plan and fingerprint(previous) == fingerprint(plan))
+        else:
+            state, deliveries = ex._checked_opening(db, binding, plan, capture=True)
+            stage, commands, receipts, issued = state
         if event.quiet is not None:
             _require(binding.compound and last and last[0] == plan.close and stage == "idle"
                      and not commands and not receipts and issued == event.issued)
@@ -111,7 +125,7 @@ def _deliveries(db, binding, image, halted):
         earliest = event.issued
         _, end = opening_window(plan.close, plan.opening)
         for command in group:
-            delivery = ex._delivery(db, command)
+            delivery = deliveries[command.request] if paired else ex._delivery(db, command)
             _require(command.request not in seen and (not delivery.attempted or can_send))
             if binding.compound or binding.order_protocol is not None:
                 _require(not delivery.attempted or delivery.attempted_at is not None)
