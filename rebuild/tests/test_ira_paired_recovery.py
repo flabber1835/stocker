@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal as D
+import json
 from types import SimpleNamespace
 
 import psycopg
@@ -27,6 +28,40 @@ def _pin(r):
         source = reentry.Source(r.market, anchor, number=NUMBER, bill=r.bill_asset, **r.stores)
         yield SimpleNamespace(db=r.db, cold=cold, source=source, plan=r.plan, binding=r.binding,
                               pair=r.pair(start=r.cutoff))
+
+
+@pytest.mark.parametrize("code,alternate", [("REG", "SEC"), ("SEC", "REG")])
+def test_regulatory_posting_survives_reentry_with_its_original_label(paired, code, alternate):
+    r = paired
+    r.load(0)
+    r.stage("buy", 20)
+    r.load(1)
+    r.stage("sell", 20)
+    r.stage("buy", 1)
+    r.load(2)
+    cat, sec = r.statement.debits
+    assert sec.subtype == "SEC" and sec.net == D("-2.58")
+    debit = sec.model_copy(update={"key": "prior::fee-02", "subtype": code})
+    r.statement = r.statement.model_copy(update={"debits": (cat, debit)})
+    r.stage("sell", 1)
+    r.stage("buy", 20)
+    assert r.cash == r.power == D("20.10") and r.calls.count("POST") == 62
+    calls = r.calls.copy()
+    with _pin(r) as x:
+        original = ex.capture(x.db, x.binding)
+        history = json.loads(original)["history"]["history"]
+        postings = [d for e in history if e.get("statement") for d in e["statement"]["debits"]]
+        assert [d for d in postings if d["key"] == debit.key] == [debit.model_dump(mode="json")]
+        assert run(x, restored=True) == "matched_held" and run(x) == "matched"
+        for both in (False, True):
+            bad = deepcopy(x.pair)
+            for batch in ((bad.first, bad.second) if both else (bad.second,)):
+                row, = (a for a in _body(batch, "activities").rows if a["id"] == debit.key)
+                assert row["activity_sub_type"] == code
+                row["activity_sub_type"] = alternate
+            assert run(x, restored=True, read=lambda: bad) == "held"
+        assert ex.capture(x.cold, x.binding) == ex.capture(x.db, x.binding) == original
+    assert r.calls == calls
 
 
 def test_paired_recovery_uses_the_first_statement_on_both_ledgers(paired):
