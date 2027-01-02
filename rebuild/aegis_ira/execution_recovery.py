@@ -228,10 +228,11 @@ def _deliveries(db, binding, image, halted):
     return tuple(seen[k] for k in sorted(seen)), tuple(proofs), tuple(incidents)
 
 
-def _capture(db, binding):
+def _build(db, binding, *, before_fills=()) -> tuple[_Archive, bytes]:
+    """Build once under the lock. Only stage comparison may project the state digest."""
     history = None
     if db.execute("SELECT 1 FROM roth_execution.history LIMIT 1").fetchone():
-        history = replay._Image.model_validate_json(replay._capture(db, binding.account))
+        history, _ = replay._build(db, binding.account, before_fills=before_fills)
         _require(not history.conflicts)
     halt = db.execute("SELECT halt FROM roth_execution.gate").fetchone()[0]
     delivery, confirmed, incidents = _deliveries(db, binding, history, halt)
@@ -239,7 +240,11 @@ def _capture(db, binding):
                      incidents=incidents)
     data = canonical_json(image.model_dump(mode="json"))
     _require(len(data) <= _LIMIT)
-    return data
+    return image, data
+
+
+def _capture(db, binding):
+    return _build(db, binding)[1]
 
 
 def capture(db, binding):

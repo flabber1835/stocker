@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import psycopg
 import pytest
 
-from aegis_ira import dispatch, execution as ex, order_wire
+from aegis_ira import checkpoint, dispatch, execution as ex, execution_recovery, guard_recovery, order_wire, vault
 from test_ira_paired_dispatch import paired, READ_COST
 from test_ira_paired_faults import sibling
 from test_ira_roundtrip import READ
@@ -122,6 +122,57 @@ def test_archive_loss_across_delivery_boundaries(sibling, when, monkeypatch, dis
         assert r.step(r.cutoff) == "unknown"
         assert dispatch.lookup_pending(r.db, r.binding, r.peer, lambda: r.now) == "unknown"
         assert r.calls[before:] == ["GET"] * 3
+
+
+def test_stage_projection_is_single_use_and_cannot_change_the_next_capture(sibling, monkeypatch):
+    r = sibling
+    anchor = r.source.expected
+    original, raw = vault._open(r.binding, anchor, r.source.objects.get(anchor.digest))
+    event = original.history.history[-1]
+    remaining = ex.lookup(r.db, r.binding, r.plan)[1:]
+    initial = ex.capture(r.db, r.binding)
+    assert initial != raw and remaining[0] == r.command
+    projections = []
+    state = guard_recovery._state
+
+    def count(ledger, account, *, before_fills=()):
+        projections.append(before_fills)
+        return state(ledger, account, before_fills=before_fills)
+
+    monkeypatch.setattr(guard_recovery, "_state", count)
+    with ex._locked(r.db, r.binding, readonly=True) as ledger:
+        checkpoint._stage_prefix(ledger, r.binding, event, remaining, original, raw)
+    assert projections == [event.requests[:1]]
+    assert ex.capture(r.db, r.binding) == initial
+    assert projections == [event.requests[:1], ()]
+
+    # A later transaction must see a change even to a numerically equal row.
+    assert r.db.execute("UPDATE roth_execution.intents SET gross=gross*1.0 WHERE outcome='filled'").rowcount == 1
+    with ex._locked(r.db, r.binding, readonly=True) as ledger:
+        with pytest.raises(ValueError):
+            checkpoint._stage_prefix(ledger, r.binding, event, remaining, original, raw)
+    assert projections == [event.requests[:1], (), event.requests[:1]]
+
+
+@pytest.mark.parametrize("module", [guard_recovery, execution_recovery])
+def test_partial_stage_still_enforces_both_archive_limits(sibling, monkeypatch, module):
+    r = sibling
+    anchor = r.source.expected
+    original, raw = vault._open(r.binding, anchor, r.source.objects.get(anchor.digest))
+    remaining = ex.lookup(r.db, r.binding, r.plan)[1:]
+    with ex._locked(r.db, r.binding, readonly=True) as ledger:
+        image, data = execution_recovery._build(ledger, r.binding)
+        inner = guard_recovery._capture(ledger, r.binding.account)
+        assert image.history == guard_recovery._Image.model_validate_json(inner)
+        # PostgreSQL's event text includes whitespace absent from canonical JSON.
+        size, = ledger.execute("SELECT sum(length(event::text)) FROM roth_execution.history").fetchone()
+        limit = max(size, len(inner)) if module is guard_recovery else len(data)
+        event = original.history.history[-1]
+        monkeypatch.setattr(module, "_LIMIT", limit)
+        checkpoint._stage_prefix(ledger, r.binding, event, remaining, original, raw)
+        monkeypatch.setattr(module, "_LIMIT", limit - 1)
+        with pytest.raises(ValueError):
+            checkpoint._stage_prefix(ledger, r.binding, event, remaining, original, raw)
 
 
 def test_cannot_reseal_after_a_fill_to_replace_the_untouched_stage(sibling):
