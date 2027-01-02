@@ -38,7 +38,7 @@ Shares = Annotated[Decimal, Field(ge=0, max_digits=19, decimal_places=9, allow_i
                    AfterValidator(lambda value: fixed(value, 9))]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 DefensiveBill = Annotated[Literal["posted-v1"] | None, Field(exclude_if=lambda value: value is None)]
-StockReturn = Annotated[Literal["proportional-v1"] | None, Field(exclude_if=lambda value: value is None)]
+StockReturn = Annotated[Literal["proportional-v1", "fixed-sale-v1"] | None, Field(exclude_if=lambda value: value is None)]
 OffsetNs = Annotated[int, Field(ge=-999, le=0, exclude_if=lambda n: n == 0)]
 
 
@@ -238,10 +238,14 @@ def _inventory(plan, e, begin):
 
 
 def check_exposure(buys, marked, ceiling, exposure):
+    _check_limits(buys, marked, ceiling, exposure, ceiling)
+
+
+def _check_limits(buys, marked, ceiling, exposure, bill_basis):
     sleeve = buys.get(BILL, ZERO) + marked[False]
     core = sum(buys.values()) - buys.get(BILL, ZERO) + marked[True]
     _require(core + sleeve <= ceiling and core <= ceiling * exposure
-             and sleeve <= ceiling * (1 - exposure), "capital")
+             and sleeve <= bill_basis * (1 - exposure), "capital")
     _require(all(amount >= Decimal(funding.MINIMUM_CENTS).scaleb(-2) for amount in buys.values()), "minimum")
 
 
@@ -272,7 +276,9 @@ def return_shape(plan):
     return (plan.reuse_posted and plan.commitments is not None and plan.defensive_bill is None
             and len(bills) == 1 and not bills[0].buy and bills[0].sell > 0
             and ((plan.exposure == 1 and bills[0].start == bills[0].sell)
-                 or (plan.exposure == Decimal("0.55") and bills[0].start > bills[0].sell))
+                 or (plan.exposure == Decimal("0.55") and bills[0].start > bills[0].sell
+                     and (plan.stock_return != "fixed-sale-v1"
+                          or all(not line.start for line in plan.lines if line.symbol != BILL))))
             and any(line.buy for line in plan.lines)
             and all(not line.sell for line in plan.lines if line.symbol != BILL))
 
@@ -297,6 +303,14 @@ def _proportional(buys, room):
     return {name: Decimal(value + overhead).scaleb(-2) for name, value in zip(buys, principal, strict=True)}
 
 
+def _bill_basis(plan, revised):
+    """Only the retained BIL shares in a fixed partial return keep their decision limit."""
+    if plan.stock_return == "fixed-sale-v1" and plan.exposure == Decimal("0.55"):
+        original = sum((line.start * line.raw_close for line in plan.lines), ZERO)
+        return min(plan.capital, original + plan.cash - plan.commitments)
+    return revised
+
+
 def _return_budgets(plan, buys, net):
     if not return_shape(plan) or net is None or fixed(net, 2) <= 0:
         raise ValueError("Incomplete BIL sale")
@@ -307,9 +321,10 @@ def _return_budgets(plan, buys, net):
         stock = sum((l.start * l.raw_close for l in plan.lines if l.symbol != BILL), ZERO)
         bill = next((l.start - l.sell) * l.raw_close for l in plan.lines if l.symbol == BILL)
         limit = min(plan.capital, cash + stock + bill)
-        if bill > limit * (1 - plan.exposure):
+        if bill > _bill_basis(plan, limit) * (1 - plan.exposure):
             raise ValueError("Retained BIL exceeds sleeve")
-        equity = (limit * plan.exposure - stock).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+        room = min(limit * plan.exposure, limit - bill) - stock
+        equity = room.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
         reserve = Decimal(len(buys) // 2).scaleb(-2)
         return _proportional(buys, min(capacity - reserve, equity, sum(buys.values())))
 
@@ -376,7 +391,8 @@ def _group(plan, e, marked, net, selling):
             raise _Hold("funding") from None
     if plan.defensive_bill is None:
         value = sum(marked.values()) + e.cash - e.commitments
-        check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
+        limit = min(plan.capital, value)
+        _check_limits(buys, marked, limit, plan.exposure, _bill_basis(plan, limit))
     available = e.settled + (net if plan.reuse_posted else ZERO)
     capacity = max(ZERO, min(e.cash, e.power, available) - e.commitments)
     slots = {key: i for i, key in enumerate(k for k in buys if k != BILL)}
