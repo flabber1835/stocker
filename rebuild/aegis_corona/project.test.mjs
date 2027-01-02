@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync,
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync,
   unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 import test from "node:test"
-import { hash } from "../aegis_roth/pipe.mjs"
+import { command, hash, readerCommand } from "../aegis_roth/pipe.mjs"
 import { pins, seedMarket } from "../aegis_roth/store.mjs"
 import { observation } from "../aegis_roth/service.mjs"
 import { launch, run } from "./project.mjs"
@@ -55,10 +56,18 @@ function fixture(t) {
 
 test("the fixed offline project receives only the reviewed projection and sealed Shared files", t => {
   const args = launch()
+  assert.deepEqual(args.slice(0, -2), command("restore").slice(0, -2))
   assert.equal(args[1], "AegisRoth54")
   assert.equal(args.at(-1), "project")
-  for (const value of ["--net", "--reuid=1002", "--no-new-privs", "--bounding-set=-all", "960s"])
+  for (const value of ["--net", "--reuid=1002", "--regid=1003", "--clear-groups", "--no-new-privs",
+    "--bounding-set=-all", "960s", "-IB"])
     assert.ok(args.includes(value))
+  assert.ok(JSON.stringify(args).length < 30000)
+  const script = args.at(-2)
+  assert.equal(script.split("    install_reader(sys.stdin.buffer)").length, 2)
+  assert.match(script, /install_reader\(sys\.stdin\.buffer\)\n    from aegis_backup import portable, recovery/)
+  assert.match(script, /def install_reader\(/)
+  assert.throws(() => readerCommand(args))
   const { seed, model, project, status, published, path, save } = fixture(t)
   let sent
   project(input => {
@@ -78,6 +87,52 @@ test("the fixed offline project receives only the reviewed projection and sealed
   project(denied)
   save("published", { ...published, held: false })
   assert.throws(() => project(denied), /qualification blocked/)
+})
+
+test("projector requires one Watch prefix before either a buffered or a streamed archive", async t => {
+  const base = mkdtempSync(join(tmpdir(), "synthetic-projector-"))
+  const modules = {
+    aegis_corona: ["project.mjs", "portrait.mjs"],
+    aegis_ira: ["entry.py"],
+    aegis_roth: ["pipe.mjs", "store.mjs", "guest.py"]
+  }
+  t.after(() => {
+    for (const dir of readdirSync(base)) {
+      const folder = join(base, dir)
+      for (const leaf of readdirSync(folder)) unlinkSync(join(folder, leaf))
+      rmdirSync(folder)
+    }
+    rmdirSync(base)
+  })
+  for (const [dir, files] of Object.entries(modules)) {
+    mkdirSync(join(base, dir))
+    for (const name of files) copyFileSync(new URL("../" + dir + "/" + name, import.meta.url), join(base, dir, name))
+  }
+  const { replay } = await import(pathToFileURL(join(base, "aegis_corona", "project.mjs")))
+  const bundle = join(base, "aegis_roth", "watch568.bin")
+  const payload = Buffer.from("sealed projection")
+  const descriptor = { folder: base, item: { size: 18 } }
+  const sent = []
+  const send = (...args) => sent.push(args)
+  assert.throws(() => replay(payload, send))
+  for (const length of [0, 1048577]) {
+    writeFileSync(bundle, Buffer.alloc(length))
+    assert.throws(() => replay(payload, send))
+  }
+  assert.equal(sent.length, 0)
+  const reader = Buffer.from("synthetic Watch")
+  writeFileSync(bundle, reader)
+  for (const input of [payload, { data: [payload, descriptor] }]) {
+    replay(input, send)
+    assert.equal(sent.length, 1)
+    const [args, frame, maximum, timeout] = sent.pop()
+    assert.deepEqual(args, launch())
+    assert.equal(maximum, 65536)
+    assert.equal(timeout, 1_000_000)
+    assert.deepEqual(frame.data, [Buffer.from([0, 0, 0, reader.length]), reader, ...(input.data ?? [input])])
+    assert.equal(frame.data[2], payload)
+    if (input.data) assert.equal(frame.data[3], descriptor)
+  }
 })
 
 test("bind public names to the verified day, asset and ticker without publishing IDs", t => {
