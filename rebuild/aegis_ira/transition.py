@@ -12,6 +12,7 @@ from stocker_batch.aegis_books import require
 from stocker_batch.postgres import canonical_json
 from stocker_batch.testudo_scaling import Mark
 from stocker_batch.v3_allocation import BILL
+from stocker_batch.v3_entries import target_dollars
 
 from . import execution, guard
 from .sizing import _read, _reserve_rounding
@@ -61,8 +62,27 @@ def bound(db, binding: execution.Binding, model: dict, inventory: Inventory) -> 
         stock_return = capital.return_policy(binding, previous, plan)
         if stock_return:
             plan = plan.model_copy(update={"stock_return": stock_return})
+        mode = capital.entry_policy(binding, previous, plan)
+        if mode:
+            plan = _settled_entry(plan, model, mode)
         capital.verify(binding, plan)
     return plan
+
+
+def _settled_entry(plan: guard.Plan, model: dict, mode: guard.EntryMode) -> guard.Plan:
+    # _allocate already validated the complete projection, marks and opening inventory.
+    book = model["portfolio"]["book"]
+    admission, = book["entries"]
+    mark = model["marks"][admission["security_id"]]
+    purchase, = (line for line in plan.lines if line.buy)
+    require((str(purchase.asset), purchase.symbol) == (mark["asset_id"], mark["symbol"])
+            and not any(lot.get("exit_reason") for lot in book["holdings"])
+            and Decimal(admission["intended"]) == target_dollars(Decimal(model["nav"]), Decimal(book["cash"])))
+    proof = guard.EntryProof(mode=mode, slot=admission["slot"], receipt=model["receipt"], ceiling=purchase.buy)
+    candidate = plan.model_copy(update={"entry": proof})
+    gross = guard.entry_budget(candidate)
+    lines = tuple(q.model_copy(update={"buy": gross}) if q.buy else q for q in plan.lines)
+    return candidate.model_copy(update={"lines": lines})
 
 
 def _allocate(model, inventory, *, account, cap, reuse_posted, compound=False):

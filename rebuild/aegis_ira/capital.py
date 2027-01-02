@@ -4,7 +4,8 @@ from decimal import Decimal, ROUND_CEILING, localcontext
 from typing import TYPE_CHECKING
 
 from . import daily_fees
-from .guard import DefensiveBill, Plan, StockReturn, ZERO, defensive_shape, fixed, return_shape
+from .guard import (DefensiveBill, EntryMode, Plan, StockReturn, ZERO, defensive_shape, entry_shape,
+                    fixed, return_shape, verify_entry)
 from .guard_journal import _require as require
 
 if TYPE_CHECKING:
@@ -35,6 +36,19 @@ def return_policy(binding: "Binding", previous: Plan | None, plan: Plan) -> Stoc
     return None
 
 
+def entry_policy(binding: "Binding", previous: Plan | None, plan: Plan) -> EntryMode | None:
+    if (binding.settled_entry and previous and previous.opening == plan.close
+            and previous.exposure == plan.exposure and entry_shape(plan)):
+        return binding.settled_entry
+    return None
+
+
+def verify_policies(binding: "Binding", previous: Plan | None, plan: Plan) -> None:
+    require(plan.defensive_bill == bill_policy(binding, previous, plan))
+    require(plan.stock_return == return_policy(binding, previous, plan))
+    require((plan.entry.mode if plan.entry else None) == entry_policy(binding, previous, plan))
+
+
 def verify(binding: "Binding", plan: Plan) -> None:
     """Recheck the immutable basis. The journal separately proves the cash movements."""
     plan = Plan.model_validate(plan)
@@ -45,6 +59,11 @@ def verify(binding: "Binding", plan: Plan) -> None:
             and abs(plan.cash - plan.power) <= 1)
     if binding.stock_return is not None:
         require(binding.order_protocol == daily_fees.PROTOCOL and binding.reuse_posted)
+    if binding.settled_entry is not None:
+        require(binding.paired_daily == "net-accrual-v1" and binding.stock_return == "fixed-sale-v1")
+    if plan.entry is not None:
+        require(plan.opening > binding.first and plan.entry.mode == binding.settled_entry)
+        verify_entry(plan)
     if plan.stock_return is not None:
         require(plan.opening > binding.first and plan.stock_return == binding.stock_return
                 and return_shape(plan))

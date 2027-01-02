@@ -77,9 +77,16 @@ function Register-RothFundingJob($Scheduler,$Folder,$Check,$Credential) {
 
 function Test-RothFundingInterval($Session,[long]$Now,[long]$Minimum) {
     Assert-AegisTransport ($Session.Enabled -and $Session.State -in 2,3,4)
-    $next=[datetimeoffset]::new($Session.NextRunTime.ToUniversalTime()).ToUnixTimeMilliseconds()
-    return $Session.State -eq 3 -and !$Session.GetInstances(0).Count -and $Session.LastTaskResult -eq 0 -and
-        $next-$Now -ge $Minimum -and $next-$Now -le 301000
+    $scheduled=$Session.NextRunTime
+    $stamp=$Session.LastRunTime
+    if ($Session.State -ne 3 -or $Session.GetInstances(0).Count -or $Session.LastTaskResult -ne 0) { return $false }
+    $next=[datetimeoffset]::new($scheduled.ToUniversalTime()).ToUnixTimeMilliseconds()
+    $last=[datetimeoffset]::new($stamp.ToUniversalTime()).ToUnixTimeMilliseconds()
+    # A new NextRunTime can be visible before the new Session starts.
+    return $next-$Now -ge $Minimum -and $next-$Now -le 301000 -and
+        $last -ge $next-300000 -and $last -le $Now -and
+        $Session.Enabled -and $Session.State -eq 3 -and !$Session.GetInstances(0).Count -and
+        $Session.LastTaskResult -eq 0 -and $Session.LastRunTime -eq $stamp -and $Session.NextRunTime -eq $scheduled
 }
 
 function Assert-RothFundingLaunch($Folder,$Check,[switch]$BeforeStage) {

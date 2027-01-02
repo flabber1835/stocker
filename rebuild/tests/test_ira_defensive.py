@@ -25,7 +25,8 @@ from test_ira_roundtrip import NAMES, POSTING, PRICE, READ, READ_COST, Rotation,
 
 
 class Defensive(Rotation):
-    def __init__(self, db, disposable_databases, *, order_protocol=None, stock_return=None, paired_daily=None):
+    def __init__(self, db, disposable_databases, *, order_protocol=None, stock_return=None, paired_daily=None,
+                 settled_entry=None):
         self.db, self.disposable_databases = db, disposable_databases
         self.stores = dict(objects=Objects(), pins=Pins())
         self.source = None
@@ -35,7 +36,8 @@ class Defensive(Rotation):
         self.cash = D(125000)
         self.binding = ex.Binding(account=self.base.account, first=mandate.FIRST, capital=self.cash,
                                   compound=True, mandate="f"*64, reuse_posted=True, defensive_bill="posted-v1",
-                                  stock_return=stock_return, order_protocol=order_protocol, paired_daily=paired_daily)
+                                  stock_return=stock_return, order_protocol=order_protocol, paired_daily=paired_daily,
+                                  settled_entry=settled_entry)
         ex.initialize(db, self.binding)
         self.positions, self.orders, self.calls = {}, {}, []
 
