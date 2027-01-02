@@ -128,6 +128,36 @@ def test_portfolio_and_next_day_postings(run):
     run._checkpoint()
 
 
+def test_reg_and_sec_consume_one_daily_charge_without_renaming_the_posting():
+    _, plan, _ = formation()
+    totals = fees.Charges(cat=D(".01"), sec=D("1.22"), taf=D(0))
+    stamp = NOW + timedelta(hours=17)
+    valid = statement(plan, {"CAT": D(".01"), "REG": D("1.22")}, stamp)
+    cat, reg = valid.debits
+    sec = posting(plan, "SEC", D("1.22"), stamp)
+    assert reg.subtype == "REG" and reg.key != sec.key
+    assert report.Statement.model_validate_json(valid.model_dump_json()) == valid
+
+    def check(debits, used):
+        report.verify(valid.model_copy(update={"debits": debits}), plan, totals,
+                      earliest=NOW, observed=NOW + timedelta(days=1), used=used)
+
+    used = set()
+    for bad in ((cat, reg, sec), (cat, sec, reg), (cat, reg.model_copy(update={"net": D("-1.21")})),
+                (reg.model_copy(update={"net": cat.net}), sec), (cat,)):
+        with pytest.raises(ValueError):
+            check(bad, used)
+        assert not used
+    for spelling in ("reg", "REG ", "REGULATORY", "", None):
+        with pytest.raises(ValueError):
+            report.Debit.model_validate(reg.model_copy(update={"subtype": spelling}))
+    check(valid.debits, used)
+    assert used == {reg.key, cat.key}
+    with pytest.raises(ValueError):
+        check((cat.model_copy(update={"key": "fresh"}), sec.model_copy(update={"key": reg.key})), used)
+    assert used == {reg.key, cat.key}
+
+
 def test_prior_debit_identity_and_chronology():
     _, plan, _ = formation()
     totals = fees.Charges(cat=D(".01"), sec=D("1.22"), taf=D(0))

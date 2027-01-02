@@ -6,7 +6,7 @@ from typing import Callable
 from uuid import UUID
 
 from . import broker, capacity, daily_fees, daily_statement, execution as ex, guard, guard_journal as journal, pacing
-from . import daily_pair
+from . import checkpoint, daily_pair
 from .guard_journal import _require
 
 
@@ -280,6 +280,40 @@ def _time(clock):
         return None
 
 
+class _PairedClock:
+    """Keep raw timestamps for the journal and a conservative age for vetoes."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.samples = []
+        self.last = None
+
+    def _tick(self):
+        tick = monotonic_ns()
+        if self.last is not None and tick < self.last:
+            raise guard._Hold("stale")
+        self.last = tick
+        return tick
+
+    def __call__(self):
+        tick = self._tick()
+        wall = self.clock()
+        if not guard._utc(wall) or (self.samples and wall < self.samples[-1][0]):
+            raise guard._Hold("stale")
+        self.samples.append((wall, tick))
+        return wall
+
+    def bound(self):
+        # At most five samples. Use the latest implied time, so overlapping
+        # advances of the two clocks never consume the same interval twice.
+        try:
+            tick = self._tick()
+            return max(wall + timedelta(microseconds=(tick - anchor + 999) // 1000)
+                       for wall, anchor in self.samples)
+        except (guard._Hold, OverflowError):
+            return None
+
+
 def _send_proof(ledger, transaction, binding, command, attempted):
     # A callback can outlive the connection and its gate lock. Never reconnect to finish a send.
     rows = ledger.execute("""
@@ -315,7 +349,8 @@ class _Handoff:
         self.sent = None
 
     def __call__(self):
-        started = monotonic_ns() if self.compound else None
+        paired = type(self.clock) is _PairedClock
+        started = monotonic_ns() if self.compound and not paired else None
         now = _time(self.clock)
         try:
             self.proof()
@@ -325,8 +360,8 @@ class _Handoff:
         elapsed = monotonic_ns() - started if started is not None else 0
         if now is None or not self.stamp <= now < self.end or elapsed < 0:
             raise guard._Hold("stale")
-        final = now + timedelta(microseconds=(elapsed + 999) // 1000)
-        if final >= self.end or final > self.deadline:
+        final = self.clock.bound() if paired else now + timedelta(microseconds=(elapsed + 999) // 1000)
+        if final is None or final >= self.end or final > self.deadline:
             raise guard._Hold("stale")
         if self.rotation_end is not None and final >= self.rotation_end:
             raise guard._Hold("rotation_capacity")
@@ -385,12 +420,25 @@ class _Poll:
     prior: ex._Delivery
     original: tuple
     state: tuple
+    restart: tuple | None = None
 
 
 def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], guard.Evidence] | daily_pair.Reader,
          clock: Callable[[], datetime], *, eligible: Callable[[], Permission] | None = None,
-         send_before: datetime | None = None) -> str:
+         send_before: datetime | None = None, stage_source=None) -> str:
     """Advance one delivery. A terminal compound replay can require a separate no-send recheck."""
+    return _drive(db, binding, peer, clock,
+                  lambda: _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_source))
+
+
+def lookup_pending(db, binding: ex.Binding, peer, clock: Callable[[], datetime]) -> str:
+    """Recover one attempted paired order by GET only. No plan, submit or confirmation path."""
+    _require(binding.compound and binding.paired_daily == "net-accrual-v1"
+             and binding.order_protocol == daily_fees.PROTOCOL)
+    return _drive(db, binding, peer, clock, lambda: _restart(db, binding))
+
+
+def _drive(db, binding, peer, clock, prepare):
     if binding.order_protocol is None:
         ex._check_adapter(binding, peer)
     else:
@@ -402,16 +450,24 @@ def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], gua
         if not owned:
             return "busy"
         try:
-            result = _advance(db, binding, plan, peer, read, clock, eligible, send_before)
+            result = prepare()
             if not isinstance(result, _Poll):
                 return result
             # The writer still owns this step, but the gate is free for an operator stop.
             observation = _observe(result.command, peer, clock)
             with ex._locked(db, binding, fixture=True) as ledger:
+                plan = result.state[0].plan
+                if result.restart is not None:
+                    rows, halt = result.restart
+                    _require(_restart_rows(ledger) == rows and (halt is None or halt == ledger.halt_at_entry))
                 _require(_current(ledger, binding, plan) == result.state
                          and ledger.original(result.command) == result.original
                          and ex._delivery(ledger, result.command) == result.prior)
                 return _record(ledger, binding, plan, result.command, *observation)
+        except checkpoint.StageLost:
+            with ex._transaction(db, binding, fixture=True) as ledger:
+                ex._stop(ledger, "checkpoint")
+            return "held"
         except (ValueError, TypeError, ArithmeticError, KeyError):
             # The original transaction rolled back. Preserve the stop separately.
             with ex._transaction(db, binding, fixture=True) as ledger:
@@ -419,28 +475,66 @@ def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], gua
             raise
 
 
-def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
+def _restart_rows(ledger):
+    from . import recheck
+
+    # A concurrent operator may set the first stop. The binding, armed flag and
+    # any pre-existing reason are checked separately when the gate is locked.
+    return tuple(r for r in recheck.snapshot(ledger) if r[0] != "gate" or r[2] is None)
+
+
+def _restart(db, binding):
+    from . import execution_recovery
+
+    with ex._locked(db, binding, fixture=True, probe=True) as ledger:
+        rows = _restart_rows(ledger)
+        execution_recovery._capture(ledger, binding)
+        latest = ledger.execute("""
+            SELECT body::text FROM roth_execution.openings ORDER BY opening DESC LIMIT 1
+        """).fetchone()
+        if latest:
+            state = _current(ledger, binding, guard.Plan.model_validate_json(latest[0]))
+            remaining = state[2]
+            if remaining:
+                command = remaining[0]
+                delivery = ex._delivery(ledger, command)
+                if delivery.attempted:
+                    return _pending(ledger, binding, command, delivery, state, rows=rows)
+        _require(_restart_rows(ledger) == rows)
+        return "held" if ex._gate(db, binding) is not None else "no_lookup"
+
+
+def _pending(ledger, binding, command, delivery, state, *, rows=None):
+    ex._gate(ledger.db, binding)
+    if delivery.seen is None:
+        ex._stop(ledger, "lost_receipt")
+    if binding.order_protocol == daily_fees.PROTOCOL:
+        if delivery.seen and delivery.seen.status in ("canceled", "expired"):
+            ex._stop(ledger, "incomplete")
+            return "held"
+        if ledger.execute("SELECT 1 FROM roth_execution.incidents WHERE request=%s LIMIT 1",
+                          (command.request,)).fetchone():
+            return "held"
+    original = ledger.original(command)
+    if original[0][0] in ("rejected", "canceled"):
+        ex._stop(ledger, "incomplete")
+        return "held"
+    restart = None
+    if rows is not None:
+        _require(_restart_rows(ledger) == rows)
+        restart = rows, ex._gate(ledger.db, binding)
+    return _Poll(command, delivery, original, state, restart)
+
+
+def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_source):
+    verify_stage = None
     with ex._locked(db, binding, fixture=True, probe=True) as ledger:
         state = _current(ledger, binding, plan)
         event, prefix, remaining, earliest = state
         command = remaining[0] if remaining else None
         delivery = ex._delivery(ledger, command) if command else None
         if delivery and delivery.attempted:
-            ex._gate(db, binding)
-            if delivery.seen is None:
-                ex._stop(ledger, "lost_receipt")
-            if binding.order_protocol == daily_fees.PROTOCOL:
-                if delivery.seen and delivery.seen.status in ("canceled", "expired"):
-                    ex._stop(ledger, "incomplete")
-                    return "held"
-                if ledger.execute("SELECT 1 FROM roth_execution.incidents WHERE request=%s LIMIT 1",
-                                  (command.request,)).fetchone():
-                    return "held"
-            original = ledger.original(command)
-            if original[0][0] in ("rejected", "canceled"):
-                ex._stop(ledger, "incomplete")
-                return "held"
-            return _Poll(command, delivery, original, state)
+            return _pending(ledger, binding, command, delivery, state)
         if db.execute("SELECT halt FROM roth_execution.gate").fetchone()[0] is not None:
             return "held"
         if not command:
@@ -472,6 +566,12 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
                 except ValueError:
                     ex._stop(ledger, "recovery_capacity")
                     return "held"
+            if binding.paired_daily is not None:
+                if (command.side == "sell" and _rotation(plan)
+                        and event.issued >= pacing.rotation_cutoff(plan, paired=True)):
+                    ex._stop(ledger, "rotation_capacity")
+                    return "held"
+                verify_stage = checkpoint.stage_guard(ledger, binding, event, remaining, stage_source, read)
             try:
                 existing = peer._read(command, "GET")
             except broker.Malformed as exc:
@@ -484,10 +584,12 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
                 return ex._incident(ledger, ex._delivery(ledger, command), "unexpected_order", incoming=existing)
         needs_permission = command is not None and plan.reuse_posted and _rotation(plan)
         received = None
+        receipt_clock = clock
         try:
             if binding.paired_daily is None:
                 reading = guard.Evidence.model_validate(read())
             else:
+                clock = _PairedClock(clock)
                 reading, received, end = daily_pair.acquire(ledger, binding, plan, prefix, read, earliest, clock)
                 if send_before is not None:
                     _require(guard._utc(send_before))
@@ -530,8 +632,8 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             # rolls back on expiry. The stop and earlier fills must survive.
             with db.transaction() as savepoint:
                 ex._confirm(ledger, plan, stage, *result, ())
-                final = _time(clock)
-                if (final is not None and attempted <= final <= end
+                final = clock.bound() if _time(clock) is not None else None
+                if (final is not None and attempted <= final < end
                         and final - reading.observed <= guard.EVIDENCE_AGE):
                     return "confirmed"
                 from psycopg import Rollback
@@ -547,12 +649,23 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             if attempted >= rotation_end:
                 ex._stop(ledger, "rotation_capacity")
                 return "held"
+        if verify_stage is not None:
+            verify_stage(ledger)
         if binding.compound and ex._gate(db, binding) is not None:
             return "held"
-        _require(ledger.execute("""
-            UPDATE roth_execution.delivery SET attempted=true,attempted_at=%s
+        if received is not None:
+            bound = clock.bound()
+            if bound is None or bound >= send_before or bound > reading.observed + guard.EVIDENCE_AGE:
+                ex._stop(ledger, "stage_evidence")
+                return "held"
+            if rotation_end is not None and bound >= rotation_end:
+                ex._stop(ledger, "rotation_capacity")
+                return "held"
+        marker, = ledger.execute("""
+            UPDATE roth_execution.delivery AS d SET attempted=true,attempted_at=%s
             WHERE request=%s AND NOT attempted AND NOT retired
-        """, (attempted, command.request)).rowcount == 1)
+            RETURNING d.tableoid,d.ctid::text,d.xmin::text,pg_catalog.sha256(pg_catalog.record_send(d))
+        """, (attempted, command.request)).fetchall()
 
     # Separate commit boundary. A crash on either side of a POST can only lead to lookup.
     permission = _permission(eligible) if needs_permission else None
@@ -579,12 +692,14 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             return "held"
 
         def proof():
+            if verify_stage is not None:
+                verify_stage(ledger, marker=marker)
             _send_proof(ledger, transaction, binding, command, attempted)
 
         handoff = _Handoff(plan, reading, attempted, stamp, clock, send_before, rotation_end,
                            proof=proof, compound=binding.compound, command=command)
         try:
-            observation = _observe(command, peer, clock, handoff=handoff)
+            observation = _observe(command, peer, receipt_clock, handoff=handoff)
         except guard._Hold as exc:
             ex._stop(ledger, "rotation_capacity" if exc.args == ("rotation_capacity",) else "stage_evidence")
             return "held"

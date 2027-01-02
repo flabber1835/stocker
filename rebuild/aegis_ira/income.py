@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal, ROUND_HALF_EVEN, localcontext
+from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_EVEN, localcontext
 import json
 from uuid import UUID
 
@@ -11,6 +11,17 @@ from stocker_batch import v3_broker, v3_statement
 from stocker_batch.planning import adjacent_sessions, closing_calendar, decimal_text
 
 from . import guard, inventory
+
+
+class _Right(pay.Right):
+    """Round the aggregate Roth dividend once, down for a fractional holding."""
+
+    @property
+    def gross(self) -> Decimal:
+        with localcontext() as ctx:
+            ctx.prec = 80
+            rounding = ROUND_HALF_EVEN if self.shares == self.shares.to_integral_value() else ROUND_FLOOR
+            return (self.shares * self.rate).quantize(Decimal("0.01"), rounding=rounding)
 
 
 @dataclass(frozen=True, repr=False)
@@ -140,7 +151,7 @@ def _earn(day, names, assets, actions, fingerprints):
             event = term.asset, term.payable  # One ex-date per Day. No evidence for multiple distributions.
             _require(term.payable and term.payable > day.session and event not in events)
             events.add(event)
-            earned.append(pay.Right(**raw, shares=decimal_text(quantities[term.asset])))
+            earned.append(_Right(**raw, shares=decimal_text(quantities[term.asset])))
     return tuple(earned)
 
 

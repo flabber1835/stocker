@@ -203,7 +203,8 @@ def test_independent_transfer_signals_keep_a_durable_stop(sibling, signal, reaso
 
 def test_bare_callback_cannot_authorize_paired_delivery(sibling):
     r = sibling
-    assert dispatch.step(r.db, r.binding, r.plan, r.peer, r.evidence, lambda: r.now) == "held"
+    assert dispatch.step(r.db, r.binding, r.plan, r.peer, r.evidence, lambda: r.now,
+                         stage_source=r.source) == "held"
     assert r.calls.count("POST") == 1 and ex.halted(r.db, r.binding) == "stage_evidence"
     assert ex.status(r.db, r.binding, r.command) == "ready"
 
@@ -215,7 +216,8 @@ def test_pair_expires_at_last_handoff_and_preserves_lookup_only_marker(sibling):
     assert r.now < stale < r.cutoff
     ticks = iter((start, r.now, r.now, r.now, stale))
     before = len(r.calls)
-    assert dispatch.step(r.db, r.binding, r.plan, r.peer, r.reader, ticks.__next__) == "held"
+    assert dispatch.step(r.db, r.binding, r.plan, r.peer, r.reader, ticks.__next__,
+                         stage_source=r.source) == "held"
     assert next(ticks, None) is None and r.calls[before:] == ["GET"]
     assert ex.halted(r.db, r.binding) == "stage_evidence"
     assert ex.status(r.db, r.binding, r.command) == "unknown"
@@ -223,7 +225,8 @@ def test_pair_expires_at_last_handoff_and_preserves_lookup_only_marker(sibling):
     assert r.calls[before:] == ["GET", "GET"] and r.calls.count("POST") == 1
 
 
-def test_expired_final_read_rolls_back_only_the_tentative_confirmation(paired, monkeypatch):
+@pytest.mark.parametrize("delay_clock", ["utc", "monotonic", "exact-end"])
+def test_expired_final_read_rolls_back_only_the_tentative_confirmation(paired, monkeypatch, delay_clock):
     r = paired
     r.load(0, ("0",))
     bill, = r.claim()
@@ -232,13 +235,20 @@ def test_expired_final_read_rolls_back_only_the_tentative_confirmation(paired, m
     calls = r.calls.copy()
     confirm = ex._confirm
     inserted = []
+    elapsed = 0
 
     def delay(*args, **kwargs):
+        nonlocal elapsed
         confirm(*args, **kwargs)
         inserted.extend(r.db.execute("SELECT stage FROM roth_execution.confirmed").fetchall())
-        r.now += timedelta(seconds=1)  # The paired read itself already took 1.4 seconds.
+        if delay_clock == "utc":
+            r.now += timedelta(seconds=1)
+        else:
+            # UTC stalls after the 1.4-second paired read.
+            elapsed += 600_000_000 if delay_clock == "exact-end" else 650_000_000
 
     monkeypatch.setattr(ex, "_confirm", delay)
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: elapsed)
     assert r.step(r.cutoff) == "held"
     assert inserted == [("buy",)] and r.calls == calls
     assert not r.db.execute("SELECT 1 FROM roth_execution.confirmed").fetchone()

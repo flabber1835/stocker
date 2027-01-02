@@ -59,6 +59,14 @@ def fill():
                 price="19.12458", transaction_time="2027-01-04T14:32:59.227Z")
 
 
+def test_fee_event_spelling_cannot_replace_or_contradict_rest_subtype():
+    event = dict(posting(1), activity_subtype="SEC")
+    assert pair(read(rows=[event])).activities[0].subtype is None
+    agrees = dict(event, activity_sub_type="SEC")
+    assert pair(read(rows=[agrees])).activities[0].subtype == "SEC"
+    rejects(read(rows=[dict(event, activity_sub_type="REG")]))
+
+
 def test_mark_drift_and_unordered_reads_preserve_holding_exit_and_new_target():
     first, second = read(), read(START + 2 * MS)
     second.positions.reverse()

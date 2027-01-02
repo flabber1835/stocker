@@ -1,17 +1,20 @@
 """Prove the entire filled prefix before each simulated delivery and confirmation."""
+from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 
 import psycopg
 import pytest
 
-from aegis_ira import acquisition as acq, broker, daily_fees, daily_pair, dispatch, execution as ex
-from aegis_ira import guard, inventory, pacing, reentry_reads as reads
+from aegis_ira import acquisition as acq, broker, checkpoint, daily_fees, daily_pair, dispatch, execution as ex
+from aegis_ira import guard, inventory, pacing, reentry, reentry_reads as reads
 from stocker_batch.planning import closing_calendar
 import test_ira_daily_fees as daily
 from test_ira_inventory import MS, NUMBER, read as template
 from test_ira_reentry_orders import _component
+from test_ira_reentry_reads import _body
 import test_ira_roundtrip as rotation
 from test_ira_stock_return import Full
 
@@ -23,7 +26,15 @@ class Paired(Full):
     sweeps = 0
     statement = None
 
+    def remember(self):
+        self.prior_orders = deepcopy(list(self.orders.values())[self.offset:])
+        self.prior_posts = self._activities(self.prior_orders)
+
     def load(self, index, targets=("1", "0", "1")):
+        if index:
+            self.remember()
+        else:
+            self.prior_orders, self.prior_posts = [], []
         super().load(index, targets)
         self.offset = len(self.orders)
         self.partials = {}
@@ -34,6 +45,25 @@ class Paired(Full):
     @property
     def bill_asset(self):
         return guard.Asset(symbol="BIL", asset=self.bill)
+
+    @contextmanager
+    def publish(self):
+        """Retain the verified anchor even when the current stage is unconfirmed."""
+        prior = self.source.expected if self.source else None
+        with psycopg.connect(self.disposable_databases(), autocommit=True) as cold:
+            ex.initialize(cold, self.binding)
+            anchor = checkpoint.publish(self.db, cold, self.binding, self.market, expected=prior, **self.stores)
+            self.source = reentry.Source(self.market, anchor, number=NUMBER, bill=self.bill_asset, **self.stores)
+            yield cold
+
+    def claim(self):
+        group = super().claim()
+        if group:
+            with self.publish() as cold:
+                # The opening can also contain confirmed sales before these purchases.
+                assert ex.lookup(cold, self.binding, self.plan)[-len(group):] == group
+                assert all(ex.status(cold, self.binding, cmd) == "ready" for cmd in group)
+        return group
 
     def wire(self, method, path, body):
         result = super().wire(method, path, body)
@@ -63,7 +93,9 @@ class Paired(Full):
     def pair(self, start=None):
         start = self.now - 1400 * MS if start is None else start
         calendar = closing_calendar(self.plan.close)
-        since = calendar.session_close(self.plan.close).to_pydatetime() - timedelta(seconds=1)
+        first_day = self.plan.opening == self.binding.first
+        bell = calendar.session_close if first_day else calendar.session_open
+        since = bell(self.plan.close).to_pydatetime() - timedelta(seconds=1)
         assets = [l for l in self.plan.lines if l.symbol != "BIL"] + [self.bill_asset]
         orders = list(self.orders.values())[self.offset:]
 
@@ -77,11 +109,13 @@ class Paired(Full):
             positions = [dict(source.positions[0], asset_id=str(a.asset), symbol=a.symbol,
                               qty=str(self.positions[a.symbol]), qty_available=str(self.positions[a.symbol]))
                          for a in assets if a.symbol in self.positions]
+            prior = [row.copy() for row in self.prior_posts
+                     if row["activity_type"] == "FILL" or inventory._stamp(row["created_at"]) > since]
             bodies = dict(configuration=source.configuration, positions=positions, orders=[],
-                          activities=inventory.Page(None, self._activities(orders)), directory=directory)
+                          activities=inventory.Page(None, prior + self._activities(orders)), directory=directory)
             first = acq.Reply("account", at, at + 100*MS, account)
             rest = tuple(acq.Reply(k, first.received, at + 500*MS, v) for k, v in bodies.items())
-            sweep = reads.AllOrders(since, first.received, at + 450*MS, deepcopy(orders))
+            sweep = reads.AllOrders(since, first.received, at + 450*MS, deepcopy(self.prior_orders + orders))
             return acq.Batch(since, (first, *rest)), sweep
 
         first, before = sample(start, 100)
@@ -114,7 +148,7 @@ class Paired(Full):
             return self.now if self.sampled else self.now - 1400*MS
 
         return dispatch.step(self.db, self.binding, self.plan, self.peer, self.reader, clock,
-                             eligible=self.permit, send_before=end)
+                             eligible=self.permit, send_before=end, stage_source=self.source)
 
 
 @pytest.fixture
@@ -136,6 +170,77 @@ def test_paired_schedule_includes_both_sweeps(paired):
     for bulk, pages in ((True, 3), (False, 1)):
         with pytest.raises(ValueError):
             pacing.schedule(r.plan, r.start, assets=21, pages=pages, bulk=bulk, duration=rotation.READ, paired=True)
+
+
+def midday_transfers(pair, day):
+    # Filter an independent synthetic account log by the requested creation-time range.
+    midday = closing_calendar(day).session_open(day).to_pydatetime() + timedelta(minutes=90)
+    for batch in pair.first, pair.second:
+        rows = _body(batch, "activities").rows
+        for n, (kind, amount) in enumerate((("CSW", "-0.25"), ("CSD", "0.25"))):
+            at = midday + timedelta(minutes=5*n)
+            if batch.since < at <= pair.clock.received:
+                rows.append(dict(id="outside::" + kind, activity_type=kind, net_amount=amount,
+                                 date=str(day), status="executed", currency="USD", created_at=at.isoformat()))
+    return pair
+
+
+@pytest.mark.parametrize("fault", [
+    "midday", "cursor", "lost-order", "lost-fill", "amended-price", "receipt", "confirmation", "early-attempt",
+])
+def test_previous_session_compared_before_next_sale(paired, fault):
+    r = paired
+    r.load(0, ("0", "1"))
+    bill, = r.stage("buy", 1)
+    assert r.cash == D(".99")
+    r.load(1, ("0", "1"))
+    prior = r.source.expected
+    r.command, = r.claim()
+    anchor = r.source.expected
+    assert anchor.tip.prior == prior.digest
+    r.now = r.pacer.reserve(max(r.now, r.earliest - rotation.READ), READ_COST + 4, rotation.READ) + rotation.READ
+    original = r.pair
+    completed = []
+
+    def fetch():
+        p = original()
+        # Change the journal after checkpoint preflight to exercise the paired comparison.
+        if fault == "receipt":
+            assert r.db.execute("DELETE FROM roth_execution.history WHERE event->>'request'=%s",
+                                (bill.request,)).rowcount == 1
+        elif fault == "confirmation":
+            assert r.db.execute("DELETE FROM roth_execution.confirmed WHERE opening=%s",
+                                (r.plan.close,)).rowcount == 1
+        elif fault == "early-attempt":
+            assert r.db.execute("""
+                UPDATE roth_execution.delivery d SET attempted_at=i.issued-interval '1 microsecond'
+                FROM roth_execution.intents i WHERE i.request=d.request AND i.request=%s
+            """, (bill.request,)).rowcount == 1
+        elif fault == "midday":
+            midday_transfers(p, r.plan.close)
+        elif fault == "cursor":
+            cut = closing_calendar(r.plan.close).session_close(r.plan.close).to_pydatetime() - timedelta(seconds=1)
+            p = replace(p, first=replace(p.first, since=cut), second=replace(p.second, since=cut),
+                        first_orders=replace(p.first_orders, after=cut), second_orders=replace(p.second_orders, after=cut))
+        elif fault in ("lost-order", "lost-fill", "amended-price"):
+            for batch, sweep in ((p.first, p.first_orders), (p.second, p.second_orders)):
+                rows = _body(batch, "activities").rows
+                fill = next(a for a in rows if a["activity_type"] == "FILL")
+                if fault == "lost-order":
+                    sweep.rows.clear()
+                elif fault == "lost-fill":
+                    rows.remove(fill)
+                else:
+                    fill["price"] = "101"
+        completed.append(True)
+        return p
+
+    r.pair = fetch
+    assert r.step(r.cutoff) == "held"
+    assert completed == [True] and r.calls.count("POST") == 1
+    assert ex.halted(r.db, r.binding) == ("transfer_review" if fault == "midday" else "stage_evidence")
+    assert ex.status(r.db, r.binding, r.command) == "ready"
+    assert r.stores["pins"].latest() == anchor
 
 
 def test_partial_history_overflow_holds_without_erasing_the_observed_prefix(paired):
@@ -193,8 +298,11 @@ def test_paired_rotation_reserves_both_order_sweeps_before_selling(paired, at_cl
     # At two pages plus four polls, seven paired deliveries cost 161 calls
     # versus 147 without the sweeps. Include the replacement BIL stage.
     remaining = None if at_claim else 20
-    limit = r.cutoff - timedelta(seconds=310 if at_claim else 303)
+    # The PAPER trace and later sale floors must also fit. The former
+    # seven-second veto alone left only 303 seconds at the first sale.
+    limit = r.cutoff - timedelta(milliseconds=428960 if at_claim else 419960)
     assert pacing.rotation_cutoff(r.plan, remaining_sales=remaining, paired=True) == limit
+    assert limit < r.cutoff - timedelta(seconds=310 if at_claim else 303)
     assert limit < pacing.rotation_cutoff(r.plan, remaining_sales=remaining)
     before = len(r.calls)
     if at_claim:
@@ -210,3 +318,51 @@ def test_paired_rotation_reserves_both_order_sweeps_before_selling(paired, at_cl
         assert ex.status(r.db, r.binding, r.command) == "ready"
     assert ex.halted(r.db, r.binding) == "rotation_capacity"
     assert set(r.positions) == rotation.STOCKS and r.calls.count("POST") == 20
+
+
+@pytest.mark.parametrize("when", ["304s", "marker", "handoff", "enough"])
+def test_bil_sale_must_leave_time_for_the_whole_return(paired, monkeypatch, when):
+    r = paired
+    r.load(0, ("0", "1"))
+    r.stage("buy", 1)
+    r.load(1, ("0", "1"))
+    sell, = r.claim()
+    r.command = sell
+    limit = r.cutoff - timedelta(milliseconds=366978)
+    assert pacing.rotation_cutoff(r.plan, remaining_sales=1, paired=True) == limit
+    if when == "enough":
+        r.now = limit - rotation.READ - timedelta(seconds=1)
+        r.post(sell, r.fill(sell), None)
+        r.now = r.pacer.reserve(r.now, READ_COST, rotation.READ) + rotation.READ
+        assert r.step(r.cutoff) == "confirmed"
+        r.now += timedelta(seconds=7)
+        r.stage("buy", 20)
+        assert r.now < r.cutoff and r.calls.count("POST") == 22
+        assert set(r.positions) == rotation.STOCKS and ex.halted(r.db, r.binding) is None
+        return
+
+    # At 304 s the original veto admitted the sale, then stopped before buy 18.
+    r.now = r.cutoff - timedelta(seconds=304) if when == "304s" else limit - timedelta(microseconds=1)
+    ticks = [0]
+    get = r.source.objects.get
+    fetch = r.fetch
+    reads = []
+
+    def delayed(digest):
+        reads.append(digest)
+        if len(reads) == (1 if when == "marker" else 2):
+            ticks[0] += 1  # One nanosecond rounds up to the exclusive deadline.
+        return get(digest)
+
+    def observe():
+        result = fetch()
+        r.source.objects.get = delayed
+        return result
+
+    r.fetch = observe
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: ticks[0])
+    before = len(r.calls)
+    assert r.step(r.cutoff) == "held" and r.calls[before:] == ["GET"]
+    assert ex.halted(r.db, r.binding) == "rotation_capacity"
+    assert ex.status(r.db, r.binding, sell) == ("unknown" if when == "handoff" else "ready")
+    assert set(r.positions) == {"BIL"} and ticks[0] == int(when != "304s")

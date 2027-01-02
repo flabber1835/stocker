@@ -106,6 +106,51 @@ def schedule(plan: guard.Plan, earliest: datetime, *, assets: int, pages: int, b
     return tuple(windows)
 
 
+def _request_span(plan, groups, paired):
+    """The independent seven-second veto, including a fresh quiet minute."""
+    pacer = Pacer(plan.close, plan.opening)
+    start = finish = pacer._free
+    duration = timedelta(seconds=7)
+    for calls in groups:
+        # Each paired inventory adds two separate all-status order histories.
+        finish = pacer.reserve(finish, calls + (2 if paired else 0), duration) + duration
+    return pacer._cutoff, finish - start
+
+
+# December 29 PAPER intent-to-fill intervals in milliseconds. This is a
+# reproducible simulator scenario, never a prediction of a broker response.
+_FILL_MS = (19129, 62288, 4098, 860, 925, 1057, 3175, 2322, 1225, 1752,
+            599, 2859, 931, 2019, 1718, 6459, 1019, 4577, 546, 1520)
+
+
+def _paired_trace(plan, sales, buys):
+    """Project one continuous run. Only the claim and sale handoffs need vetoes."""
+    pacer = Pacer(plan.close, plan.opening)
+    read = timedelta(milliseconds=1500)
+    posting = timedelta(seconds=4)
+    preflight = timedelta(milliseconds=500)
+    spacing = timedelta(milliseconds=10409)
+    finish = earliest = pacer._free
+    checks = []
+    order = 0
+    for stage, groups in enumerate((sales, buys)):
+        finish = pacer.reserve(finish, groups[0] + 2, read) + read
+        if stage == 0:
+            checks.append(finish)
+        finish += timedelta(seconds=7)  # Publish and check this stage before its first order.
+        for calls in groups[1:-1]:
+            fill = timedelta(milliseconds=_FILL_MS[order % len(_FILL_MS)])
+            order += 1
+            begin = max(finish, earliest) + preflight
+            handoff = pacer.reserve(begin, calls + 2, read + fill + posting) + read
+            if stage == 0:
+                checks.append(handoff)
+            finish = handoff + fill + posting
+            earliest = handoff + fill + spacing - read
+        finish = pacer.reserve(finish, groups[-1] + 2, read) + read
+    return checks, finish
+
+
 def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None, paired=False) -> datetime:
     """Exclusive veto for a simulated claim or sale. This reserves no actual capacity."""
     plan = guard.Plan.model_validate(plan)
@@ -114,16 +159,19 @@ def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None, pai
     if len(groups) != 2:
         raise ValueError("Expected a rotation")
     sales, buys = groups
+    index = 0
     if remaining_sales is not None:
         if type(remaining_sales) is not int or not 1 <= remaining_sales <= len(sales) - 2:
             raise ValueError("Invalid remaining sales")
-        # Drop the claim and completed sales. Keep the current sale and the confirmation.
-        sales = sales[-(remaining_sales + 1):]
-    pacer = Pacer(plan.close, plan.opening)
-    start = finish = pacer._free
-    duration = timedelta(seconds=7)
-    for calls in sales + buys:
-        # Each paired inventory adds two separate all-status order histories.
-        finish = pacer.reserve(finish, calls + (2 if paired else 0), duration) + duration
-    # All waits are relative, including a full minute for unknown preceding traffic.
-    return pacer._cutoff - (finish - start)
+        index = len(sales) - 1 - remaining_sales
+    cutoff, span = _request_span(plan, sales[index:] + buys, paired)
+    if not paired:
+        return cutoff - span
+
+    checks, finish = _paired_trace(plan, sales, buys)
+    # Each later sale must still fit its own request veto when we reach it.
+    # Never restart the fill sequence or spend the same slack at every sale.
+    for later in range(index + 1, len(checks)):
+        _, floor = _request_span(plan, sales[later:] + buys, True)
+        finish = max(finish, checks[later] + floor)
+    return cutoff - max(span, finish - checks[index])

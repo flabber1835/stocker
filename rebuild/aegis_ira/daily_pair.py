@@ -52,8 +52,8 @@ def _inventory(pair, plan, number, bill, earliest, now, late):
     else:
         _require(begin <= earliest and begin + timedelta(minutes=1) <= window.start and window.end < cutoff)
         acquisition._clock(clock, plan.close, plan.opening)
-    # The prior session's statement can be timestamped exactly at its closing bell.
-    since = calendar.session_close(plan.close).to_pydatetime() - timedelta(seconds=1)
+    # Both activity batches and both order sweeps must use the bound checked in verify.
+    since = pair.first.since
     first = reentry_reads._batch(pair.first, pair.first_orders, window, assets, since,
                                  max(earliest, window.start), clock.sent, since)
     second = reentry_reads._batch(pair.second, pair.second_orders, window, assets, since,
@@ -68,10 +68,10 @@ def _inventory(pair, plan, number, bill, earliest, now, late):
     return snapshot
 
 
-def _components(ledger, plan, snapshot, orders):
+def _first_claim(ledger, plan):
     # ex._opening checked the first claim, even when the latest stage is a purchase.
-    raw, = ledger.execute("""
-        SELECT event::text FROM roth_execution.history
+    index, raw = ledger.execute("""
+        SELECT sequence, event::text FROM roth_execution.history
         WHERE account=%s AND event->>'kind'='stage' AND event->'plan'->>'opening'=%s
         ORDER BY sequence LIMIT 1
     """, (plan.account, plan.opening.isoformat())).fetchone()
@@ -80,37 +80,147 @@ def _components(ledger, plan, snapshot, orders):
     statement = stage.statement
     if statement is not None:
         _require(statement.complete and statement.account == plan.account and statement.effective == plan.close)
-    debits = {d.key: d for d in statement.debits} if statement else {}
+    return index, stage
+
+
+def _previous_events(ledger, plan, stage, commands, receipts, issued, before, current):
+    """Check the bounded prior history, including the final leg missing from a sale-only check."""
+    from . import execution as ex
+
+    first_index, first = _first_claim(ledger, plan)
+    rows = ledger.execute("""
+        SELECT event::text FROM roth_execution.history
+        WHERE account=%s AND sequence > %s AND sequence < %s ORDER BY sequence LIMIT %s
+    """, (plan.account, first_index, before, len(commands) + 2)).fetchall()
+    timing = ledger.execute("""
+        SELECT request, issued, attempted_at, seen_at
+        FROM roth_execution.intents JOIN roth_execution.delivery USING (request)
+        WHERE account=%s AND opening=%s
+    """, (plan.account, plan.opening)).fetchall()
+    times = {request: (claim, sent, seen) for request, claim, sent, seen in timing}
+    _require(first_index < before and len(times) == len(commands))
+    _, end = guard.opening_window(plan.close, plan.opening)
+    events = iter(raw for raw, in rows)
+    claim, last = first, None
+    for side in ("sell", "buy", "idle"):
+        group = [c for c in commands if c.side == side]
+        if not group and side != stage:
+            continue
+        if last is not None:
+            claim = journal.Stage.model_validate_json(next(events, ""))
+            _require(claim.statement is None)
+            ex._after_observation(last, claim.evidence, claim.issued)
+        _require(claim.plan == plan and claim.quiet is claim.recovery is None
+                 and claim.requests == tuple(c.request for c in group)
+                 and guard.evaluate(plan, claim.evidence, claim.issued).stage == side)
+        last = claim.issued
+        for command in group:
+            original, sent, seen = times[command.request]
+            _require(original == claim.issued and last <= sent < end and sent <= seen)
+            _require(journal.Receipt.model_validate_json(next(events, "")) ==
+                     journal._record(command.request, receipts[command]))
+            last = seen
+    _require(claim.issued == issued and next(events, None) is None)
+    ex._after_observation(last, current.evidence, current.issued)
+    return first.statement
+
+
+def _overlap(ledger, binding, plan, filled, since):
+    """Extend order and posting evidence without adding yesterday's flows to today's ledger."""
+    from . import execution as ex
+
+    before, current = _first_claim(ledger, plan)
+    statement = current.statement
+    if plan.opening == binding.first:
+        _require(statement is None)
+        return filled, {}
+    raw, = ledger.execute("""
+        SELECT body::text FROM roth_execution.openings WHERE account=%s AND opening=%s
+    """, (binding.account, plan.close)).fetchone()
+    prior = guard.Plan.model_validate_json(raw)
+    _require(prior.opening == plan.close and statement is not None
+             and statement.plan_hash == guard.fingerprint(prior))
+    stage, commands, receipts, issued = ex._opening(ledger, binding, prior)
+    _require(stage != "rotation" and all(row[0] == "filled" for row in receipts.values()))
+    ex._check_confirmation(ledger, prior, stage, receipts, issued)
+    older = _previous_events(ledger, prior, stage, commands, receipts, issued, before, current)
+    _require((older is None) == (prior.opening == binding.first))
+    debits = {}
+    for proof in (older, statement):
+        if proof is None:
+            continue
+        for debit in proof.debits:
+            if proof is older and debit.created <= since:
+                continue
+            _require(debit.key not in debits)
+            debits[debit.key] = proof.effective, debit
+    return receipts | filled, debits
+
+
+def _components(ledger, snapshot, orders, debits):
     fills = []
     for item in snapshot.activities:
         if type(item) is inventory.Fill:
             fills.append(item)
             continue
-        debit = debits.pop(item.key)
-        _require(type(item) is inventory.Posting and item.kind == debit.kind and item.effective == plan.close
+        day, debit = debits.pop(item.key)
+        _require(type(item) is inventory.Posting and item.kind == debit.kind and item.effective == day
                  and item.order is item.asset is item.symbol is None and item.created_offset_ns == 0
                  and item.created == debit.created <= snapshot.observed
                  and item.subtype == debit.subtype and item.net == debit.net)
     _require(not debits)
+    if fills:
+        # A fee remains identified after its posting falls outside the current sweep.
+        _require(not ledger.execute("""
+            SELECT 1 FROM roth_execution.history h
+            CROSS JOIN LATERAL jsonb_array_elements(h.event->'statement'->'debits') AS d(debit)
+            WHERE h.account=%s AND h.event ? 'statement' AND d.debit->>'key' = ANY(%s) LIMIT 1
+        """, (snapshot.account, [row.key for row in fills])).fetchone())
     inventory.verify_fills(snapshot.model_copy(update={"activities": tuple(fills)}), orders)
+
+
+def _snapshot(binding, plan, pair, *, number, bill, earliest, now, late):
+    _require(binding.compound and binding.order_protocol == daily_fees.PROTOCOL
+             and binding.paired_daily == "net-accrual-v1" and plan.commitments == 0)
+    calendar = closing_calendar(plan.close)
+    bell = calendar.session_close if plan.opening == binding.first else calendar.session_open
+    since = bell(plan.close).to_pydatetime() - timedelta(seconds=1)
+    _require(type(pair) is reentry_reads.Pair and pair.first.since == since)
+    return _inventory(pair, plan, number, bill, earliest, now, late), since
+
+
+def _balances(plan, filled, earliest, snapshot):
+    cash, balances, _, complete = journal._inventory(plan, filled, earliest)
+    _require(complete)
+    _compare_balances(plan, snapshot, cash, balances, sum((row[4] for row in filled.values()), guard.ZERO))
+
+
+def _compare_balances(plan, snapshot, cash, balances, accrued):
+    _require(cash == snapshot.cash and plan.power + cash - plan.cash == snapshot.power
+             and balances == {(p.asset, p.symbol): p.quantity for p in snapshot.positions}
+             and snapshot.pending_reg_taf_fees == snapshot.intraday_adjustments == 0
+             and snapshot.accrued_fees == accrued)
+
+
+def _history(pair, count):
+    seen = set()
+    history = reentry_orders._history(pair.first_orders.rows, count, seen)
+    _require(history == reentry_orders._history(pair.second_orders.rows, count, seen))
+    return history
+
+
+def _orders(ledger, expected, history, snapshot):
+    return tuple(reentry_orders._order(ledger, command, result, history.pop(broker.client_id(command)),
+                                       snapshot.observed, daily=True) for command, result in expected.items())
 
 
 def verify(ledger, binding, plan, filled, pair, *, number, bill, earliest, now, late):
     """Use only after the sealed journal has authenticated all receipts and daily accruals."""
-    _require(binding.compound and binding.order_protocol == daily_fees.PROTOCOL
-             and binding.paired_daily == "net-accrual-v1" and plan.commitments == 0)
-    snapshot = _inventory(pair, plan, number, bill, earliest, now, late)
-    cash, balances, _, complete = journal._inventory(plan, filled, earliest)
-    _require(complete and cash == snapshot.cash and plan.power + cash - plan.cash == snapshot.power
-             and balances == {(p.asset, p.symbol): p.quantity for p in snapshot.positions}
-             and snapshot.pending_reg_taf_fees == snapshot.intraday_adjustments == 0
-             and snapshot.accrued_fees == sum((row[4] for row in filled.values()), guard.ZERO))
-    seen = set()
-    history = reentry_orders._history(pair.first_orders.rows, len(filled), seen)
-    _require(history == reentry_orders._history(pair.second_orders.rows, len(filled), seen))
-    orders = tuple(reentry_orders._order(ledger, command, result, history.pop(broker.client_id(command)),
-                                         snapshot.observed, daily=True) for command, result in filled.items())
-    _components(ledger, plan, snapshot, orders)
+    snapshot, since = _snapshot(binding, plan, pair, number=number, bill=bill, earliest=earliest, now=now, late=late)
+    _balances(plan, filled, earliest, snapshot)
+    expected, debits = _overlap(ledger, binding, plan, filled, since)
+    orders = _orders(ledger, expected, _history(pair, len(expected)), snapshot)
+    _components(ledger, snapshot, orders, debits)
     return snapshot
 
 

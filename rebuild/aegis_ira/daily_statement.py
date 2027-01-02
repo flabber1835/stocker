@@ -16,7 +16,7 @@ from . import guard
 class Debit(guard.Record):
     key: str = Field(pattern=r"^[!-~]{1,160}$")
     kind: Literal["FEE"]
-    subtype: Literal["SEC", "CAT", "TAF"]
+    subtype: Literal["SEC", "REG", "CAT", "TAF"]
     currency: Literal["USD"]
     status: Literal["executed"]
     net: Decimal = Field(lt=0, max_digits=18, decimal_places=2, allow_inf_nan=False)
@@ -53,7 +53,7 @@ class Statement(guard.Record):
 
 
 def verify(statement: Statement, plan: guard.Plan, charges, *, earliest: datetime,
-           observed: datetime, used: set[str]) -> None:
+           observed: datetime, used: set[str], paired=False) -> None:
     """Consume posting identities only after every accrued type matches exactly."""
     try:
         statement = Statement.model_validate(statement)
@@ -75,8 +75,14 @@ def verify(statement: Statement, plan: guard.Plan, charges, *, earliest: datetim
                 pending[code] = amount.copy_negate()
         keys = set()
         for debit in statement.debits:
+            if paired:
+                from . import inventory
+
+                inventory._activity_key(debit.key)
+            # Alpaca's REG and the original simulator's SEC settle one accrual.
+            charge = "SEC" if debit.subtype == "REG" else debit.subtype
             if (debit.key in used or debit.key in keys or not start <= debit.created <= observed
-                    or pending.pop(debit.subtype, None) != debit.net):
+                    or pending.pop(charge, None) != debit.net):
                 raise ValueError
             keys.add(debit.key)
         if pending:

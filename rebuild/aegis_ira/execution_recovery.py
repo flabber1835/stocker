@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 from stocker_batch.postgres import canonical_json
 
 from . import capital, daily_fees, execution as ex, guard_journal as journal, guard_recovery as replay
-from .guard import Digest, Record, opening_window
+from .guard import Digest, Record, _utc, fingerprint, opening_window
 from .guard_journal import _require
 
 
@@ -61,16 +61,23 @@ def _deliveries(db, binding, image, halted):
     last = None
     used = set()
     daily = binding.order_protocol == daily_fees.PROTOCOL
+    paired = binding.paired_daily is not None
+    expected, issues = [], {}
     observed = None
+    deliveries = None
     for event in (image.history if image else ()):
         if not isinstance(event, journal.Stage):
             if event.filled is not None:
+                _require(not paired or _utc(event.filled))
                 _require(event.request in seen)
                 seen_order = seen[event.request].seen
                 _require(seen_order and all(stamp <= (event.filled, 0) for stamp in seen_order.order_times()))
                 _require(seen_order.first_fill_by is None or seen_order.first_fill_by <= (event.filled, 0))
             continue
         plan = event.plan
+        if paired:
+            _require(_utc(event.issued))
+            expected.append(event)
         ex._bound(binding, plan)
         if last is None:
             _require(plan.opening == binding.first)
@@ -85,12 +92,25 @@ def _deliveries(db, binding, image, halted):
             _require(last[1] == "buy" and event.evidence.sales)
             required.add((plan.opening, "rotation"))
         if last and last[0] != plan.opening and daily:
-            daily_fees.settle(db, binding, stages[last[0]][0], plan, event.statement, event.evidence.observed,
-                              used=used)
+            prior = stages[last[0]]
+            if paired:
+                final = seen.get(prior[2][-1].request) if prior[2] else None
+                daily_fees.verify_settlement(prior[0], plan, event.statement, event.evidence.observed,
+                                             prior[1:], final, used, paired=True)
+            else:
+                daily_fees.settle(db, binding, prior[0], plan, event.statement, event.evidence.observed,
+                                  used=used)
         else:
             _require(event.statement is None)
         _require(not daily or event.quiet is None)
-        stage, commands, receipts, issued = ex._opening(db, binding, plan)
+        if paired and last and last[0] == plan.opening:
+            # No callback, write or commit intervenes. The sale and buy stages
+            # share one opening, but their issue times and receipts stay distinct.
+            previous, stage, commands, receipts, issued = stages[plan.opening]
+            _require(previous == plan and fingerprint(previous) == fingerprint(plan))
+        else:
+            state, deliveries = ex._checked_opening(db, binding, plan, capture=True)
+            stage, commands, receipts, issued = state
         if event.quiet is not None:
             _require(binding.compound and last and last[0] == plan.close and stage == "idle"
                      and not commands and not receipts and issued == event.issued)
@@ -105,7 +125,7 @@ def _deliveries(db, binding, image, halted):
         earliest = event.issued
         _, end = opening_window(plan.close, plan.opening)
         for command in group:
-            delivery = ex._delivery(db, command)
+            delivery = deliveries[command.request] if paired else ex._delivery(db, command)
             _require(command.request not in seen and (not delivery.attempted or can_send))
             if binding.compound or binding.order_protocol is not None:
                 _require(not delivery.attempted or delivery.attempted_at is not None)
@@ -119,6 +139,14 @@ def _deliveries(db, binding, image, halted):
             else:
                 _require(delivery.seen_at is None)
             ex._observation(command, delivery, receipts[command], event.issued, daily=daily)
+            if paired:
+                issues[command.request] = event.issued
+                # A daily partial is only a delivery observation. A terminal
+                # result must have exactly one receipt after its own stage.
+                result = receipts[command]
+                if result[0] != "unknown":
+                    _require(result[0] in ("filled", "rejected", "canceled"))
+                    expected.append(journal._record(command.request, result))
             if daily and delivery.seen and delivery.seen.status in ("canceled", "expired") and delivery.seen.quantity:
                 _require(halted and receipts[command][0] == "unknown")
             can_send = receipts[command][0] == "filled"
@@ -129,6 +157,14 @@ def _deliveries(db, binding, image, halted):
                (SELECT count(*) FROM roth_execution.delivery),
                (SELECT count(*) FROM roth_execution.openings)
     """).fetchone() == (len(seen), len(seen), len(stages)))
+    if paired:
+        _require(tuple(expected) == (image.history if image else ()))
+        # A rotation replaces the opening's issue time only at the second claim.
+        latest = {e.plan.opening: e.issued for e in expected if isinstance(e, journal.Stage)}
+        _require(all(stages[day][4] == stamp for day, stamp in latest.items()))
+        _require(issues == dict(db.execute("""
+            SELECT request, issued FROM roth_execution.intents LIMIT %s
+        """, (len(seen) + 1,)).fetchall()))
     retired = ()
     skipped = {request for request, row in seen.items() if row.retired}
     if skipped:

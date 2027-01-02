@@ -84,6 +84,34 @@ can fall on another UTC date. Never invent a missing field or silently
 accept an unexplained cash difference. Real statement collection and
 reconciliation remain separate release work.
 
+## Regulatory posting labels in the simulator
+
+The [Trading REST schema](https://docs.alpaca.markets/us/openapi/trading-api.json)
+lists `REG` under FEE in `ActivitySubType`. The
+[activity glossary](https://docs.alpaca.markets/us/docs/activity-sse)
+identifies that charge as the SEC fee. Accept `REG` alongside the existing
+simulated `SEC` spelling. Both consume the same single daily SEC amount.
+Require the full exact debit once even when two records have different
+IDs. Preserve the literal code and ID in the statement, journal, digest
+and restore. A posting still settles an existing expense. Keep all existing
+rates, cash checks and transfer holds.
+
+For paired simulation require both REST observations to agree on
+`activity_sub_type` and match the original statement exactly. A conflicting
+`activity_subtype` event field on a fee invalidates the observation.
+Never infer a REST subtype from that field, free text or the ID. The
+statement-only exercise continues to have no paired observation. Existing
+SEC archives retain their original encoding. A reader predating this
+change cannot recover a REG archive. Keep the matching recovery software.
+This simulation does not establish which fields an actual Roth will receive.
+
+During paired capture, use the existing account-wide request and issue
+time comparison against the original stage history. Verify each delivery
+in the bounded opening join once. Ordinary lookup and unpaired recovery
+compare each request's issue time with its own side in the daily read.
+Both paths require the same exact command set and replay charges in
+the original order. A new accrual follows the checked opening.
+
 ## Qualification
 
 Exercise account-day rounding, fractional stocks and BIL, purchase fees,
