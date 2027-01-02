@@ -162,26 +162,42 @@ def _components(snapshot, orders, debits):
     inventory.verify_fills(snapshot.model_copy(update={"activities": tuple(fills)}), orders)
 
 
-def verify(ledger, binding, plan, filled, pair, *, number, bill, earliest, now, late):
-    """Use only after the sealed journal has authenticated all receipts and daily accruals."""
+def _snapshot(binding, plan, pair, *, number, bill, earliest, now, late):
     _require(binding.compound and binding.order_protocol == daily_fees.PROTOCOL
              and binding.paired_daily == "net-accrual-v1" and plan.commitments == 0)
     calendar = closing_calendar(plan.close)
     bell = calendar.session_close if plan.opening == binding.first else calendar.session_open
     since = bell(plan.close).to_pydatetime() - timedelta(seconds=1)
     _require(type(pair) is reentry_reads.Pair and pair.first.since == since)
-    snapshot = _inventory(pair, plan, number, bill, earliest, now, late)
+    return _inventory(pair, plan, number, bill, earliest, now, late), since
+
+
+def _balances(plan, filled, earliest, snapshot):
     cash, balances, _, complete = journal._inventory(plan, filled, earliest)
     _require(complete and cash == snapshot.cash and plan.power + cash - plan.cash == snapshot.power
              and balances == {(p.asset, p.symbol): p.quantity for p in snapshot.positions}
              and snapshot.pending_reg_taf_fees == snapshot.intraday_adjustments == 0
              and snapshot.accrued_fees == sum((row[4] for row in filled.values()), guard.ZERO))
-    expected, debits = _overlap(ledger, binding, plan, filled, since)
+
+
+def _history(pair, count):
     seen = set()
-    history = reentry_orders._history(pair.first_orders.rows, len(expected), seen)
-    _require(history == reentry_orders._history(pair.second_orders.rows, len(expected), seen))
-    orders = tuple(reentry_orders._order(ledger, command, result, history.pop(broker.client_id(command)),
-                                         snapshot.observed, daily=True) for command, result in expected.items())
+    history = reentry_orders._history(pair.first_orders.rows, count, seen)
+    _require(history == reentry_orders._history(pair.second_orders.rows, count, seen))
+    return history
+
+
+def _orders(ledger, expected, history, snapshot):
+    return tuple(reentry_orders._order(ledger, command, result, history.pop(broker.client_id(command)),
+                                       snapshot.observed, daily=True) for command, result in expected.items())
+
+
+def verify(ledger, binding, plan, filled, pair, *, number, bill, earliest, now, late):
+    """Use only after the sealed journal has authenticated all receipts and daily accruals."""
+    snapshot, since = _snapshot(binding, plan, pair, number=number, bill=bill, earliest=earliest, now=now, late=late)
+    _balances(plan, filled, earliest, snapshot)
+    expected, debits = _overlap(ledger, binding, plan, filled, since)
+    orders = _orders(ledger, expected, _history(pair, len(expected)), snapshot)
     _components(snapshot, orders, debits)
     return snapshot
 
