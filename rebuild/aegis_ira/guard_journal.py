@@ -303,12 +303,18 @@ def _inventory(prior, receipts, previous):
     return cash, balances, previous, complete
 
 
-def _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued):
+def _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued, *, income):
     cash, balances, previous, complete = _inventory(prior, receipts, issued)
     complete = complete and stage != "rotation" and prior.opening == plan.close
     if recovery is None:
         _require(complete)
+        if income is not None:
+            # Only the adjacent opening consumes this day's postings. Receipts stay unchanged.
+            credit = income.credit
+            cash += credit
+            _require(credit >= 0 and income.cash == cash and income.power == plan.power == prior.power + cash - prior.cash)
     else:
+        _require(income is None)
         review = Recovery.model_validate(recovery)
         _require(int(review.proof, 16) and prior.opening <= plan.close and
                  review.previous == fingerprint(prior) and review.current == fingerprint(plan)
@@ -329,7 +335,7 @@ def _posted_sales(evidence, receipts):
              and posted == {intent.asset: r[1:] for intent, r in receipts.items()})
 
 
-def _advance(db, plan, digest, evidence, side, recovery, now):
+def _advance(db, plan, digest, evidence, side, recovery, now, *, statement=None, income_enabled=False):
     _require(not db.execute("""
         SELECT 1 FROM roth_sim.conflicts JOIN roth_sim.intents USING (request)
         WHERE account=%s AND review IS NULL LIMIT 1
@@ -348,7 +354,7 @@ def _advance(db, plan, digest, evidence, side, recovery, now):
                   ((c.body->>'received')::timestamptz <= %s) IS NOT TRUE LIMIT 1
         """, (plan.account, day, evidence.observed)).fetchone())
         if day == plan.opening:
-            _require(recovery is None and stage == "rotation" and digest == saved and side == "buy"
+            _require(statement is None and recovery is None and stage == "rotation" and digest == saved and side == "buy"
                      and all(r[0] == "filled" for r in receipts.values()))
             _posted_sales(evidence, receipts)
             db.execute("""
@@ -363,9 +369,11 @@ def _advance(db, plan, digest, evidence, side, recovery, now):
                      and prior.exposure < plan.exposure)
         if plan.entry:
             _require(day == plan.close and prior.exposure == plan.exposure and recovery is None)
-        _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued)
+        income = statement.income if statement is not None else None
+        _require((income is not None) == income_enabled)
+        _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued, income=income)
     else:
-        _require(recovery is None and plan.proceeds_policy is None and plan.entry is None)
+        _require(statement is None and recovery is None and plan.proceeds_policy is None and plan.entry is None)
     # A favorable posted snapshot by itself cannot skip a missing sale claim.
     _require(not evidence.sales and ((side == "sell") == has_sales))
     stage = "rotation" if has_sales and any(line.buy for line in plan.lines) else side
@@ -418,7 +426,7 @@ def _verify_quiet(event, prior=None):
     """Validate an actual post-cutoff observation. No placement-window exceptions."""
     event = Stage.model_validate(event)
     p, e, q = event.plan, event.evidence, event.quiet
-    _require(q and not event.requests and event.recovery is None and not e.sales and e.market_open
+    _require(q and not event.requests and event.recovery is event.statement is None and not e.sales and e.market_open
              and p.commitments == e.commitments == p.settled == e.settled == 0
              and all(line.start > 0 and line.buy == line.sell == 0 for line in p.lines)
              and all(int(value, 16) for value in (q.prior, q.anchor, q.shared, q.inputs, q.issuers))
@@ -464,7 +472,7 @@ def claim(db, plan: Plan, evidence: Evidence, now: datetime, *, recovery: Recove
         return _claim(db, plan, evidence, now, recovery)
 
 
-def _claim(db, plan, evidence, now, recovery, *, statement=None):
+def _claim(db, plan, evidence, now, recovery, *, statement=None, income_enabled=False):
     with localcontext() as ctx:
         ctx.prec = 64
         plan = Plan.model_validate(plan)
@@ -476,7 +484,8 @@ def _claim(db, plan, evidence, now, recovery, *, statement=None):
         group = tuple(_intents(plan, digest, side, sales=evidence.sales))
         _require(bool(group) == (side != "idle"))
         try:
-            _advance(db, plan, digest, evidence, side, recovery, now)
+            _advance(db, plan, digest, evidence, side, recovery, now,
+                     statement=statement, income_enabled=income_enabled)
         except UniqueViolation:
             raise ValueError("Reused simulated recovery evidence") from None
         if statement is not None:

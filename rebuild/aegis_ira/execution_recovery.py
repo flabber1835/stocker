@@ -33,9 +33,17 @@ class _Archive(Record):
     incidents: Annotated[tuple[ex.Incident, ...], Field(max_length=replay._MAX_EVENTS)]
 
     @model_validator(mode="after")
-    def no_generic_recovery(self):
-        if self.binding.compound and self.history is not None:
-            _require(all(v.recovery is None for v in self.history.history if isinstance(v, journal.Stage)))
+    def _stage_rules(self):
+        prior = None
+        for event in (self.history.history if self.history else ()):
+            if not isinstance(event, journal.Stage):
+                continue
+            _require(not self.binding.compound or event.recovery is None)
+            new_day = prior is not None and prior != event.plan.opening
+            carried = event.statement is not None and event.statement.income is not None
+            _require(carried == (new_day and self.binding.income_policy is not None))
+            _require(not carried or event.quiet is None)
+            prior = event.plan.opening
         return self
 
 
@@ -96,7 +104,8 @@ def _deliveries(db, binding, image, halted):
             if paired:
                 final = seen.get(prior[2][-1].request) if prior[2] else None
                 daily_fees.verify_settlement(prior[0], plan, event.statement, event.evidence.observed,
-                                             prior[1:], final, used, paired=True)
+                                             prior[1:], final, used, paired=True,
+                                             income_enabled=binding.income_policy is not None)
             else:
                 daily_fees.settle(db, binding, prior[0], plan, event.statement, event.evidence.observed,
                                   used=used)
@@ -165,6 +174,9 @@ def _deliveries(db, binding, image, halted):
         _require(issues == dict(db.execute("""
             SELECT request, issued FROM roth_execution.intents LIMIT %s
         """, (len(seen) + 1,)).fetchall()))
+        if binding.income_policy is not None and image is not None:
+            from . import income_carry
+            income_carry.verify_history(binding, tuple(expected), stages, seen)
     retired = ()
     skipped = {request for request, row in seen.items() if row.retired}
     if skipped:
@@ -247,7 +259,8 @@ def restore(db, binding, data, digest):
         if image.history:
             source = canonical_json(image.history.model_dump(mode="json"))
             replay._restore_locked(ledger, binding.account, image.history, source, digest, compound=binding.compound,
-                                   daily=binding.order_protocol == daily_fees.PROTOCOL)
+                                   daily=binding.order_protocol == daily_fees.PROTOCOL,
+                                   income_enabled=binding.income_policy is not None)
         else:
             ledger.execute("INSERT INTO roth_execution.fence VALUES (%s,%s)", (binding.account, digest))
         for row in image.delivery:

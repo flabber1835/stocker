@@ -125,6 +125,38 @@ def _previous_events(ledger, plan, stage, commands, receipts, issued, before, cu
     return first.statement
 
 
+class _IncomeOverlap(dict):
+    """Expected postings by ID, plus the preceding session's exact fill components."""
+
+    def __init__(self, statement, receipts):
+        super().__init__()
+        self.day = statement.effective
+        self.orders = {result[1] for result in receipts.values()}
+        stamps = statement.income.fills
+        self.fills = {stamp.key: (stamp.order, stamp.digest) for stamp in stamps}
+        _require(len(self.fills) == len(stamps) and {stamp.order for stamp in stamps} == self.orders)
+
+    def verify_fills(self, ledger, account, fills):
+        # A different split into partials could reconcile to the same order totals.
+        _require({row.key: (row.order, row.digest) for row in fills if row.order in self.orders} == self.fills)
+        if not fills:
+            return
+        keys = [row.key for row in fills]
+        # Only the exact fills above may recur. All dividend IDs remain consumed.
+        _require(not ledger.execute("""
+            SELECT 1 FROM roth_execution.history h
+            WHERE h.account=%s AND h.event->'statement' ? 'income' AND (
+                EXISTS (
+                    SELECT 1 FROM jsonb_array_elements_text(h.event->'statement'->'income'->'first') AS d(raw)
+                    WHERE d.raw::jsonb->>'id' = ANY(%s)
+                ) OR (h.event->'statement'->>'effective' <> %s AND EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(h.event->'statement'->'income'->'fills') AS f(stamp)
+                    WHERE f.stamp->>'key' = ANY(%s)
+                ))
+            ) LIMIT 1
+        """, (account, keys, self.day.isoformat(), keys)).fetchone())
+
+
 def _overlap(ledger, binding, plan, filled, since):
     """Extend order and posting evidence without adding yesterday's flows to today's ledger."""
     from . import execution as ex
@@ -145,15 +177,21 @@ def _overlap(ledger, binding, plan, filled, since):
     ex._check_confirmation(ledger, prior, stage, receipts, issued)
     older = _previous_events(ledger, prior, stage, commands, receipts, issued, before, current)
     _require((older is None) == (prior.opening == binding.first))
-    debits = {}
-    for proof in (older, statement):
-        if proof is None:
-            continue
-        for debit in proof.debits:
-            if proof is older and debit.created <= since:
+    enabled = binding.income_policy == "verified-div-v1"
+    proofs = (statement,) if older is None else (older, statement)
+    _require(all((proof.income is not None) == enabled for proof in proofs))
+    debits = _IncomeOverlap(statement, receipts) if enabled else {}
+    for proof in proofs:
+        rows = proof.debits
+        if enabled:
+            from . import income_carry
+
+            rows += income_carry.postings(proof)
+        for posting in rows:
+            if proof is older and posting.created <= since:
                 continue
-            _require(debit.key not in debits)
-            debits[debit.key] = proof.effective, debit
+            _require(posting.key not in debits)
+            debits[posting.key] = proof.effective, posting
     return receipts | filled, debits
 
 
@@ -164,11 +202,17 @@ def _components(ledger, snapshot, orders, debits):
             fills.append(item)
             continue
         day, debit = debits.pop(item.key)
+        if type(debit) is inventory.Posting:
+            _require(type(item) is inventory.Posting and item.kind == "DIV" and item.effective == day
+                     and item == debit and item.created <= snapshot.observed)
+            continue
         _require(type(item) is inventory.Posting and item.kind == debit.kind and item.effective == day
                  and item.order is item.asset is item.symbol is None and item.created_offset_ns == 0
                  and item.created == debit.created <= snapshot.observed
                  and item.subtype == debit.subtype and item.net == debit.net)
     _require(not debits)
+    if isinstance(debits, _IncomeOverlap):
+        debits.verify_fills(ledger, snapshot.account, fills)
     if fills:
         # A fee remains identified after its posting falls outside the current sweep.
         _require(not ledger.execute("""

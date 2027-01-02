@@ -187,6 +187,8 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_capital",
     "tests.test_ira_income",
     "tests.test_ira_posted_close",
+    "tests.test_ira_income_carry",
+    "tests.test_ira_income_restore",
     "tests.test_ira_uncertain",
     "tests.test_ira_cold_orders",
     "tests.test_ira_recheck",
@@ -296,6 +298,7 @@ def coverage(report: Path) -> None:
                    "aegis_ira/reentry", "aegis_ira/reentry_reads", "aegis_ira/reentry_orders",
                    "aegis_ira/quiet", "aegis_ira/quiet_source", "aegis_ira/income", "aegis_ira/uncertain",
                    "aegis_ira/posted_close",
+                   "aegis_ira/income_carry",
                    "aegis_ira/recheck", "aegis_ira/capacity",
                    "aegis_ira/acquisition", "aegis_ira/directory", "aegis_ira/pacing",
                    "aegis_ira/sizing", "aegis_ira/projection", "aegis_ira/guard_journal", "aegis_ira/guard_recovery"):

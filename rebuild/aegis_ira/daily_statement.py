@@ -2,6 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
+import json
 import re
 from typing import Literal
 from uuid import UUID
@@ -11,6 +12,39 @@ from pydantic import Field, field_validator
 from stocker_batch.planning import closing_calendar
 
 from . import guard
+
+
+class FillStamp(guard.Record):
+    key: str = Field(pattern=r"^[ -~]{3,160}$")
+    order: UUID
+    digest: guard.Digest
+
+
+class Carry(guard.Record):
+    """Canonical daily slices of two independently acquired synthetic histories."""
+    anchor: guard.Digest
+    projection: guard.Digest
+    fee_hash: guard.Digest
+    terms: tuple[str, ...] = Field(max_length=100)
+    first: tuple[str, ...] = Field(max_length=500)
+    second: tuple[str, ...] = Field(max_length=500)
+    first_at: datetime
+    second_at: datetime
+    observed: datetime
+    received: datetime
+    cash: guard.Money
+    power: guard.Money
+    activities: int = Field(ge=0, lt=200)
+    payments: tuple[guard.Digest, ...] = Field(max_length=500)
+    fills: tuple[FillStamp, ...] = Field(max_length=200)
+
+    @property
+    def credit(self) -> Decimal:
+        # Provisional arithmetic during claim replay. Execution recovery must also
+        # match every original row to the earned right before committing.
+        from . import inventory
+        amounts = (inventory._amount(json.loads(row)["net_amount"]) for row in self.first)
+        return guard.fixed(sum(amounts, guard.ZERO), 2)
 
 
 class Debit(guard.Record):
@@ -50,15 +84,17 @@ class Statement(guard.Record):
     plan_hash: guard.Digest
     complete: bool
     debits: tuple[Debit, ...] = Field(max_length=3)
+    income: Carry | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def verify(statement: Statement, plan: guard.Plan, charges, *, earliest: datetime,
-           observed: datetime, used: set[str], paired=False) -> None:
+           observed: datetime, used: set[str], paired=False, income_enabled=False) -> None:
     """Consume posting identities only after every accrued type matches exactly."""
     try:
         statement = Statement.model_validate(statement)
         plan = guard.Plan.model_validate(plan)
-        if (not statement.complete or not plan.account.int or statement.account != plan.account
+        if ((statement.income is not None) != income_enabled or income_enabled and not paired
+                or not statement.complete or not plan.account.int or statement.account != plan.account
                 or statement.effective != plan.opening or statement.plan_hash != guard.fingerprint(plan)
                 or type(used) is not set or not guard._utc(earliest) or not guard._utc(observed)):
             raise ValueError

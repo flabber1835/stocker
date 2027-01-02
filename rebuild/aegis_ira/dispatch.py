@@ -110,7 +110,7 @@ def _admission_time(started, earliest, end, cutoff):
 
 def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], guard.Evidence],
                clock: Callable[[], datetime], *, checkpoint_source, eligible: Callable[[], Permission] | None = None,
-               statement: daily_statement.Statement | None = None):
+               statement: daily_statement.Statement | None = None, posted=None):
     """First claim of a later compound session. No proof survives the writer transaction."""
     from . import recheck, reentry
 
@@ -121,6 +121,16 @@ def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], gua
         before = recheck.snapshot(ledger)
         images = ((ledger, before),)
         anchor, archive = ex._predecessor(ledger, binding, plan, checkpoint_source)
+        if binding.income_policy:
+            from . import income_carry
+            try:
+                statement = income_carry.prepare(ledger, binding, checkpoint_source, anchor, archive, statement, posted)
+            except (daily_pair.TransferReview, daily_pair.TransferUnknown) as stop:
+                reentry._unchanged(checkpoint_source, anchor, archive, images)
+                ex._stop(ledger, "transfer_review" if isinstance(stop, daily_pair.TransferReview) else "transfer_unknown")
+                return None
+        else:
+            _require(posted is None)
         reentry._unchanged(checkpoint_source, anchor, archive, images)
         start, cutoff = guard.opening_window(plan.close, plan.opening)
         sale_cutoff = (pacing.rotation_cutoff(plan, paired=binding.paired_daily is not None)
@@ -128,6 +138,8 @@ def begin_next(db, binding: ex.Binding, plan: guard.Plan, read: Callable[[], gua
         started = monotonic_ns()
         earliest = _time(clock)
         _require(earliest is not None and start <= earliest < cutoff)
+        if binding.income_policy:
+            _require(statement.income.received <= earliest)
         evidence = guard.Evidence.model_validate(read())
         received = _time(clock)
         _require(received is not None and earliest <= received <= earliest + guard.EVIDENCE_AGE)

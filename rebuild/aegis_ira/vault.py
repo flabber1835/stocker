@@ -94,9 +94,11 @@ def seal(db, binding, market: Market, *, previous: tuple[Anchor, bytes] | None =
         old, _ = _open(binding, anchor, data)
         _continues(image, old)
         additions = events[len(old.history.history):]
-        for event in additions:
+        for index, event in enumerate(additions):
             if isinstance(event, Stage) and event.quiet is not None:
                 require(len(additions) == 1 and event.quiet.anchor == anchor.digest)
+            if isinstance(event, Stage) and event.statement is not None and event.statement.income is not None:
+                require(index == 0 and event.statement.income.anchor == anchor.digest)
         if digest == anchor.tip.journal:
             require(market == anchor.tip.market)
             return previous
