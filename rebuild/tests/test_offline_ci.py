@@ -157,6 +157,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_paired_dispatch::test_preserve",
     "tests.test_ira_paired_faults::test_preserve",
     "tests.test_ira_paired_recovery::test_preserve",
+    "tests.test_ira_restart_lookup::test_preserve",
     "tests.test_ira_return_budget::test_preserve",
     "tests.test_ira_return_evidence::test_preserve",
     "tests.test_ira_stock_return::test_preserve",
