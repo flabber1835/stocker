@@ -62,3 +62,10 @@ an actual fill, guarantee capacity under different delays, or replace the
 in-session pacer. Slower work can still interrupt a started rotation.
 Require separate measured end-to-end qualification, including growth in
 journal and recovery costs, before considering actual use.
+
+In the cooling-slot economic replay, use a deterministic monotonic clock
+alongside the synthetic 1.4-second account read. This keeps the simulated
+budget independent of coverage instrumentation and host load. Charge
+positive time for local work and exercise a delayed final encoding that
+must stop before delivery. Keep the actual paired clock and every
+production deadline unchanged.

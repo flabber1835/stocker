@@ -153,7 +153,8 @@ class Rotation:
             assert self.now - self.last_fill >= timedelta(milliseconds=10409)
         end = self.now + delay + POSTING
         before = len(self.calls)
-        assert self.step(end) == "pending"
+        assert self.step(end) == "pending", (
+            self.count, ex.halted(self.db, self.binding), ex.status(self.db, self.binding, cmd), self.calls[before:])
         row = self.orders[broker.client_id(cmd)]
         qty = cmd.size if cmd.side == "sell" else cmd.size / PRICE
         self.now += delay / 2

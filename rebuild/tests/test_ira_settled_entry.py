@@ -2,12 +2,13 @@
 from contextlib import contextmanager
 from datetime import date, timedelta
 from decimal import Decimal as D
+from itertools import count
 
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from aegis_ira import broker, checkpoint, daily_fees, execution as ex, guard, order_wire
+from aegis_ira import broker, checkpoint, daily_fees, dispatch, execution as ex, guard, order_wire
 from stocker_batch.v3_choice import Cooldown
 from stocker_batch.v3_entries import Entry, Quote, fill_entries, target_dollars
 from stocker_batch.v3_ownership import tick
@@ -66,6 +67,9 @@ class Cooling(Fixed):
 @pytest.fixture
 def cooled(disposable_database, disposable_databases, monkeypatch, request):
     mode, price = request.param
+    # The paired wall clock already charges 1.4 seconds for the synthetic read.
+    # Model local work at 10 ms per sample independently of CI coverage load.
+    monkeypatch.setattr(dispatch, "monotonic_ns", count(0, 10_000_000).__next__)
     monkeypatch.setattr(rotation.mandate, "NAMES", rotation.NAMES)
     monkeypatch.setattr(rotation, "READ_COST", READ_COST)
     monkeypatch.setattr(daily, "READ_COST", READ_COST)
@@ -88,6 +92,29 @@ def cooled(disposable_database, disposable_databases, monkeypatch, request):
         assert r.positions["BIL"] == RETAINED and "TTT" not in r.positions
         assert r.calls.count("POST") == 21 and ex.previous(db, r.binding) == r.plan
         yield r
+
+
+@pytest.mark.parametrize("cooled", [(CAP, 95)], indirect=True)
+def test_cooling_entry_cannot_handoff_after_late_encoding(cooled, monkeypatch):
+    r = cooled
+    r.load(3, TARGETS)
+    r.command, = r.claim()
+    r.now = r.pacer.reserve(r.earliest - rotation.READ, READ_COST + 3, rotation.READ) + rotation.READ
+    elapsed, encode = [0], order_wire._request
+
+    def delayed(intent, method):
+        raw = encode(intent, method)
+        if method == "POST":
+            elapsed[0] += 650_000_000
+        return raw
+
+    monkeypatch.setattr(dispatch, "monotonic_ns", lambda: elapsed[0])
+    monkeypatch.setattr(order_wire, "_request", delayed)
+    before = len(r.calls)
+    assert r.step(r.cutoff) == "held"
+    assert elapsed == [650_000_000] and r.calls[before:] == ["GET"]
+    assert ex.halted(r.db, r.binding) == "stage_evidence"
+    assert ex.status(r.db, r.binding, r.command) == "unknown"
 
 
 def _forge_entry(image):
