@@ -197,11 +197,17 @@ def _reject_changed_entry_history(r, monkeypatch, path, value):
         # Both readers require an idle connection. Inject the one-field mutation
         # inside their real transaction, then roll back just that savepoint.
         with locked(*args, **kwargs) as ledger, r.db.transaction(force_rollback=True):
-            rows = r.db.execute("""
-                UPDATE roth_execution.history SET event=jsonb_set(event, %s, %s, false)
-                WHERE event->>'kind'='stage' AND event->'requests'->>0=%s
-                RETURNING event #> %s
-            """, (path, Jsonb(value), r.command.request, path)).fetchall()
+            if path is None:
+                rows = r.db.execute("""
+                    UPDATE roth_execution.intents SET issued=issued+interval '1 microsecond'
+                    WHERE request=%s RETURNING issued
+                """, (r.command.request,)).fetchall()
+            else:
+                rows = r.db.execute("""
+                    UPDATE roth_execution.history SET event=jsonb_set(event, %s, %s, false)
+                    WHERE event->>'kind'='stage' AND event->'requests'->>0=%s
+                    RETURNING event #> %s
+                """, (path, Jsonb(value), r.command.request, path)).fetchall()
             assert rows == [(value,)]
             mutations.append(value)
             yield ledger
@@ -223,6 +229,7 @@ def test_uncertain_capped_entry_keeps_one_identity(cooled, monkeypatch):
     r.load(3, TARGETS)
     r.command, = r.claim()
     assert r.command.size == D("18.09")
+    _reject_changed_entry_history(r, monkeypatch, None, r.now + timedelta(microseconds=1))
     _reject_changed_entry_history(r, monkeypatch, ["evidence", "settled"], str(r.plan.settled - D(".01")))
     _reject_changed_entry_history(r, monkeypatch, ["plan", "entry", "slot"], 18)
 

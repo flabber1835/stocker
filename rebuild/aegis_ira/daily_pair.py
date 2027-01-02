@@ -20,6 +20,18 @@ class TransferReview(ValueError):
     pass
 
 
+class TransferUnknown(ValueError):
+    pass
+
+
+def _transfers(snapshot):
+    status = snapshot.transfers
+    if status in ("pending", "review"):
+        raise TransferReview
+    if status != "clear":
+        raise TransferUnknown
+
+
 def _inventory(pair, plan, number, bill, earliest, now, late):
     _require(type(pair) is reentry_reads.Pair and guard._utc(earliest) and guard._utc(now)
              and earliest <= now <= earliest + guard.EVIDENCE_AGE)
@@ -51,10 +63,8 @@ def _inventory(pair, plan, number, bill, earliest, now, late):
         reentry_reads._clock(clock, calendar, plan.opening, first.started, now)
     snapshot = inventory.compare(first, second, account=plan.account, number=number, assets=assets,
                                  now=now, since=since, transfer_planned=pair.transfer_planned)
-    if snapshot.transfers in ("pending", "review"):
-        raise TransferReview
-    _require(snapshot.transfers == "clear" and not snapshot.orders
-             and all(p.quantity == p.available for p in snapshot.positions))
+    _transfers(snapshot)
+    _require(not snapshot.orders and all(p.quantity == p.available for p in snapshot.positions))
     return snapshot
 
 
@@ -214,6 +224,23 @@ def verify(ledger, binding, plan, filled, pair, *, number, bill, earliest, now, 
     return snapshot
 
 
+def check_transfer(binding, plan, evidence, now, *, earliest=None):
+    """Bind a positive observation without requiring complete or unchanged funding."""
+    from . import execution as ex
+
+    ex._bound(binding, plan)
+    _require(evidence.pending_transfer and evidence.account == plan.account
+             and evidence.plan_hash == guard.fingerprint(plan)
+             and evidence.approved_cap == plan.capital and evidence.held and not evidence.trading
+             and evidence.independent_close and int(plan.lineage, 16)
+             and evidence.restored_lineage == evidence.lineage == plan.lineage)
+    try:
+        begin = guard._window(plan, evidence, now)
+        ex._after_observation(begin if earliest is None else max(begin, earliest), evidence, now)
+    except guard._Hold:
+        raise ValueError("Invalid transfer observation") from None
+
+
 def acquire(ledger, binding, plan, filled, reader, earliest, clock):
     """Return the separate authority evidence, aged from before any acquisition."""
     _require(type(reader) is Reader)
@@ -221,10 +248,19 @@ def acquire(ledger, binding, plan, filled, reader, earliest, clock):
     _require(guard._utc(start) and earliest <= start)
     pair, original = reader.fetch()
     now = clock()
-    verify(ledger, binding, plan, filled, pair, number=reader.number, bill=reader.bill,
-           earliest=start, now=now, late=False)
+    try:
+        verify(ledger, binding, plan, filled, pair, number=reader.number, bill=reader.bill,
+               earliest=start, now=now, late=False)
+    except TransferUnknown:
+        # A second source can strengthen this stop, never clear it.
+        try:
+            check_transfer(binding, plan, guard.Evidence.model_validate(original), now, earliest=start)
+        except (ValueError, TypeError, ArithmeticError):
+            raise TransferUnknown from None
+        raise TransferReview from None
     evidence = guard.Evidence.model_validate(original)
     if evidence.pending_transfer:
+        check_transfer(binding, plan, evidence, now, earliest=start)
         raise TransferReview
     guard._window(plan, evidence, now)
     _require(start <= evidence.observed and all(start <= q.observed <= evidence.observed for q in evidence.inventory))

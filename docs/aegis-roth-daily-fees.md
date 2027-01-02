@@ -49,6 +49,19 @@ legacy direct reconciliation, uncertain-order inference, late comparison
 without the matching daily evidence and quiet catch-up closed on this
 binding. An idle day can still be claimed during the normal window.
 
+### Claim integrity before a handoff or export
+
+For each simulated daily opening, match the recorded plan, time, ordered
+requests and decision against the saved stage. An unfinished rotation
+has only the sale decision. A completed rotation retains both claims.
+Each intent must have the exact issue time of its own claim, including
+an untouched sibling or an order with an unknown outcome. Idle days
+have no requests. Check the time in the existing delivery read so this
+adds no per-order query. Reject disagreement on lookup and capture
+before it reaches a backup. Dispatch must preserve its first stop and
+leave the delivery record available for inspection. No repair in place,
+new order identity or change to stored bytes follows.
+
 ## Following opening
 
 Require a complete simulated statement for the exact previous account
@@ -91,6 +104,13 @@ statement-only exercise continues to have no paired observation. Existing
 SEC archives retain their original encoding. A reader predating this
 change cannot recover a REG archive. Keep the matching recovery software.
 This simulation does not establish which fields an actual Roth will receive.
+
+During paired capture, use the existing account-wide request and issue
+time comparison against the original stage history. Verify each delivery
+in the bounded opening join once. Ordinary lookup and unpaired recovery
+compare each request's issue time with its own side in the daily read.
+Both paths require the same exact command set and replay charges in
+the original order. A new accrual follows the checked opening.
 
 ## Qualification
 

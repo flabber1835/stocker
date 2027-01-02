@@ -265,13 +265,14 @@ def _checked_opening(db, binding, plan, *, capture):
     _require(original == plan)
     deliveries = None
     if binding.order_protocol == daily_fees.PROTOCOL:
-        daily_fees.check_pin(db, binding, plan, row[2], commands, receipts, row[4])
+        times = daily_fees.check_pin(db, binding, plan, row[2], commands, receipts, row[4])
         if capture and binding.paired_daily is not None:
+            # Recovery compares the entire request-to-issue-time map against the original stages.
             deliveries = _daily_deliveries(db, plan, commands)
             observations = {key: value.seen for key, value in deliveries.items()}
             daily_fees.review_observations(commands, receipts, observations)
         else:
-            daily_fees.review(db, plan, commands, receipts)
+            daily_fees.review(db, plan, commands, receipts, times=times)
     return (row[2], commands, receipts, row[4]), deliveries
 
 

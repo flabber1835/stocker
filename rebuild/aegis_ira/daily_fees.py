@@ -55,12 +55,9 @@ def _rotation(ledger, plan, commands, receipts, issued, rows):
     _require(first.requests == tuple(c.request for c in sales)
              and second.requests == tuple(c.request for c in commands if c.side == "buy"))
     _require(first.plan == second.plan == plan and second.issued == issued and rows[1][1] is None
+             and first.quiet is second.quiet is None and first.recovery is second.recovery is None
              and guard.evaluate(plan, first.evidence, first.issued).stage == "sell"
-             and guard.evaluate(plan, second.evidence, issued).stage == "buy")
-    times = ledger.execute("""
-        SELECT DISTINCT side, issued FROM roth_execution.intents WHERE account=%s AND opening=%s
-    """, (plan.account, plan.opening)).fetchall()
-    _require(set(times) == {("sell", first.issued), ("buy", second.issued)})
+             and guard.evaluate(plan, second.evidence, second.issued).stage == "buy")
     history = ledger.execute("""
         SELECT event::text FROM roth_execution.history
         WHERE account=%s AND sequence > %s AND sequence < %s ORDER BY sequence LIMIT %s
@@ -69,11 +66,12 @@ def _rotation(ledger, plan, commands, receipts, issued, rows):
              == tuple(journal._record(c.request, result) for c, result in sales.items()))
     journal._posted_sales(second.evidence, sales)
     ex._check_confirmation(ledger, plan, "rotation", sales, first.issued)
+    return {"sell": first.issued, "buy": second.issued}
 
 
 def check_pin(ledger, binding, plan, stage, commands, receipts, issued):
-    """Keep the first claim's fee evidence bound across restarts and both legs."""
-    from .guard_journal import _require
+    """Verify the stage history and return the original claim time for each side."""
+    from .guard_journal import Stage, _require
 
     rows = ledger.execute("""
         SELECT o.statement_hash, h.event->'statement', h.event::text, h.sequence
@@ -85,35 +83,40 @@ def check_pin(ledger, binding, plan, stage, commands, receipts, issued):
     rotation = stage == "buy" and any(line.sell for line in plan.lines)
     _require(len(rows) == (2 if rotation else 1))
     if rotation:
-        _rotation(ledger, plan, commands, receipts, issued, rows)
-    elif plan.entry is not None:
-        from .guard_journal import Stage
-
-        admission = Stage.model_validate_json(rows[0][2])
-        _require(stage == "buy" and admission.plan == plan and admission.issued == issued
-                 and admission.requests == tuple(c.request for c in commands)
-                 and guard.evaluate(plan, admission.evidence, issued).stage == "buy")
+        times = _rotation(ledger, plan, commands, receipts, issued, rows)
+    else:
+        claim = Stage.model_validate_json(rows[0][2])
+        side = "sell" if stage == "rotation" else stage
+        _require(claim.quiet is claim.recovery is None and claim.plan == plan and claim.issued == issued
+                 and claim.requests == tuple(c.request for c in commands)
+                 and guard.evaluate(plan, claim.evidence, claim.issued).stage == side)
+        times = {side: issued}
     pin, raw, _, _ = rows[0]
     if plan.opening == binding.first:
         _require(pin is raw is None)
     else:
         _require(raw is not None and pin == sha256(canonical_json(raw)).hexdigest())
+    return times
 
 
-def review(ledger, plan, commands, receipts, *, incoming=None) -> Charges:
+def review(ledger, plan, commands, receipts, *, times=None, incoming=None) -> Charges:
     """Replay in immutable execution order, never SQL row order or ticker sort order."""
     from . import broker
     from .guard_journal import _require
 
     rows = ledger.execute("""
-        SELECT i.request,d.seen::text FROM roth_execution.intents i
+        SELECT i.request,i.issued,d.seen::text FROM roth_execution.intents i
         JOIN roth_execution.delivery d USING(request)
         WHERE i.account=%s AND i.opening=%s
     """, (plan.account, plan.opening)).fetchall()
-    saved = dict(rows)
+    saved = {request: (issued, raw) for request, issued, raw in rows}
     _require(len(rows) == len(saved) == len(commands) and saved.keys() == {c.request for c in commands})
+    # An incoming accrual is evaluated only after checking the saved opening.
+    _require((incoming is None) != (times is None))
+    if times is not None:
+        _require(all(saved[c.request][0] == times.get(c.side) for c in commands))
     observations = {key: broker.Observation.model_validate_json(raw) if raw else None
-                    for key, raw in saved.items() if incoming is None or key != incoming[0].request}
+                    for key, (_, raw) in saved.items() if incoming is None or key != incoming[0].request}
     return review_observations(commands, receipts, observations, incoming=incoming)
 
 

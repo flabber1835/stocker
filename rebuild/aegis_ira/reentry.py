@@ -116,7 +116,11 @@ def _guarded(db, binding, reason, verify):
         except BaseException as exc:
             # Roll back any provisional confirmation first. Never return private reader errors.
             with ex._transaction(db, binding, fixture=True) as ledger:
-                ex._stop(ledger, "transfer_review" if isinstance(exc, daily_pair.TransferReview) else reason)
+                if isinstance(exc, daily_pair.TransferReview):
+                    reason = "transfer_review"
+                elif isinstance(exc, daily_pair.TransferUnknown):
+                    reason = "transfer_unknown"
+                ex._stop(ledger, reason)
             if not isinstance(exc, Exception):
                 raise
             return "held"

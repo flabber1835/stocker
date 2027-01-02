@@ -97,7 +97,7 @@ def test_even_matching_raw_pairs_cannot_override_the_journal(sibling, fault):
                 fills[0]["price"] = str(Decimal(fills[0]["price"]) + Decimal(".01"))
         return pair
 
-    _veto(sibling, damage)
+    _veto(sibling, damage, "transfer_unknown" if fault == "transfer-unknown" else "stage_evidence")
 
 
 @pytest.mark.parametrize("fault", ["price", "quantity", "earlier-nanosecond"])
@@ -159,6 +159,46 @@ def test_transfer_survives_unknown_obligations(sibling, field):
         return replace(pair, transfer_planned=field == "planned")
 
     _veto(sibling, transfer, "transfer_review")
+
+
+@pytest.mark.parametrize("signal,reason", [
+    ("absent", "transfer_unknown"), ("positive", "transfer_review"),
+    ("wrong-account", "transfer_unknown"), ("stale", "transfer_unknown"),
+    ("planned", "transfer_review"), ("unknown-plan", "transfer_unknown"),
+    ("clear-stale", "stage_evidence"), ("clear-positive", "transfer_review"),
+    ("clear-foreign", "stage_evidence"),
+])
+def test_independent_transfer_signals_keep_a_durable_stop(sibling, signal, reason):
+    r = sibling
+    fetch = r.fetch
+    seen = []
+
+    def missing():
+        pair, evidence = fetch()
+        if signal != "unknown-plan" and not signal.startswith("clear-"):
+            for batch in pair.first, pair.second:
+                account = _body(batch, "account")
+                del account["pending_transfer_in"]
+                account["pending_transfer_out"] = None
+        if signal in ("positive", "wrong-account", "stale") or signal.startswith("clear-"):
+            evidence = evidence.model_copy(update=dict(pending_transfer=True, commitments=None))
+        if signal in ("wrong-account", "clear-foreign"):
+            evidence = evidence.model_copy(update=dict(account=UUID(int=17)))
+        if signal in ("stale", "clear-stale"):
+            earlier = pair.window.start - timedelta(microseconds=1)
+            positions = tuple(p.model_copy(update=dict(observed=earlier)) for p in evidence.inventory)
+            evidence = evidence.model_copy(update=dict(observed=earlier, inventory=positions))
+        if signal in ("planned", "unknown-plan"):
+            pair = replace(pair, transfer_planned=True if signal == "planned" else None)
+        seen.append(True)
+        return pair, evidence
+
+    r.fetch = missing
+    assert r.step(r.cutoff) == "held"
+    assert seen == [True] and ex.halted(r.db, r.binding) == reason
+    r.fetch = fetch
+    assert r.step(r.cutoff) == "held" and ex.halted(r.db, r.binding) == reason
+    assert r.calls.count("POST") == 1 and ex.status(r.db, r.binding, r.command) == "ready"
 
 
 def test_bare_callback_cannot_authorize_paired_delivery(sibling):
