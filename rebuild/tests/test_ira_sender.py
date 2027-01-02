@@ -11,7 +11,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from aegis_ira import broker, guard, guard_journal as journal
+from aegis_ira import broker, guard, guard_journal as journal, pacing
 from aegis_ira.guard_exercise import sample
 from aegis_sender import ledger, sender
 from stocker_batch.postgres import canonical_json
@@ -87,6 +87,69 @@ def test_only_the_first_fractional_purchase_can_be_delivered(db):
     assert exchange.calls == [POST]
     assert json.loads(POST[2]) == dict(symbol="AAA", side="buy", notional="5499.00", type="market",
                                       time_in_force="day", extended_hours=False, client_order_id=CLIENT)
+
+
+def _formation_evidence(now):
+    inventory = tuple(row.model_copy(update={"observed": now}) for row in EVIDENCE.inventory)
+    return EVIDENCE.model_copy(update={"observed": now, "inventory": inventory})
+
+
+@pytest.mark.parametrize("offset, outcome", [(-1, "observed"), (0, "held"), (1, "held")])
+def test_first_purchase_needs_time_for_both_purchases(db, monkeypatch, offset, outcome):
+    cutoff = guard.opening_window(PLAN.close, PLAN.opening)[1]
+    now = pacing.formation_window(PLAN).start_before + timedelta(microseconds=offset)
+    evidence = _formation_evidence(now)
+    assert guard.evaluate(PLAN, evidence, now).stage == "buy"
+    pin = _initialize(db, cutoff=cutoff)
+    exchange = Exchange((200, "application/json", canonical_json(dict(WIRE, filled_at=now.isoformat()))))
+    monkeypatch.setattr(sender, "monotonic_ns", lambda: 0)
+    channel = sender.Channel(PLAN.account, exchange)
+    _check(_submit(db, channel, evidence=evidence, cutoff=cutoff, now=now), outcome)
+    if outcome == "held":
+        assert db.execute("SELECT client, marked_at FROM roth_sender.gate").fetchone() == (None, None)
+        assert not exchange.calls
+    else:
+        assert ledger.check_lookup(db, PLAN.account, pin, CLIENT) == now
+        assert exchange.calls == [POST]
+
+
+@pytest.mark.parametrize("after_marker", [False, True])
+def test_stalled_clock_crosses_basket_deadline(db, monkeypatch, after_marker):
+    cutoff = guard.opening_window(PLAN.close, PLAN.opening)[1]
+    deadline = pacing.formation_window(PLAN).start_before
+    now = deadline - timedelta(microseconds=1)
+    pin = _initialize(db, cutoff=cutoff)
+    exchange = Exchange(MISSING)
+    channel = sender.Channel(PLAN.account, exchange)
+    mark = ledger.mark
+    elapsed = 0
+
+    def clock():
+        nonlocal elapsed
+        if not after_marker:
+            elapsed = 1_000
+        return now
+
+    def delayed_mark(*args, **kwargs):
+        nonlocal elapsed
+        ticket = mark(*args, **kwargs)
+        elapsed = 1_000
+        return ticket
+
+    monkeypatch.setattr(sender, "monotonic_ns", lambda: elapsed)
+    monkeypatch.setattr(ledger, "mark", delayed_mark)
+    result = sender.submit(db, PLAN, _formation_evidence(now), channel, cutoff=cutoff, clock=clock)
+    assert not exchange.calls
+    if not after_marker:
+        _check(result, "held")
+        assert db.execute("SELECT client, marked_at FROM roth_sender.gate").fetchone() == (None, None)
+        return
+    _check(result, "unknown")
+    assert ledger.check_lookup(db, PLAN.account, pin, CLIENT) == now
+    _check(_lookup(db, channel, cutoff=deadline), "unknown")
+    assert not exchange.calls
+    _check(_lookup(db, channel, cutoff=cutoff), "unknown")
+    assert exchange.calls == [GET]
 
 
 def test_reopened_lookup_checks_stored_observation_without_a_caller_hint(db, disposable_database):

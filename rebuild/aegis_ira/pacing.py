@@ -123,8 +123,8 @@ _FILL_MS = (19129, 62288, 4098, 860, 925, 1057, 3175, 2322, 1225, 1752,
             599, 2859, 931, 2019, 1718, 6459, 1019, 4577, 546, 1520)
 
 
-def _paired_trace(plan, sales, buys):
-    """Project one continuous run. Only the claim and sale handoffs need vetoes."""
+def _paired_trace(plan, *stages):
+    """Project one continuous run, recording the first stage's claim and handoffs."""
     pacer = Pacer(plan.close, plan.opening)
     read = timedelta(milliseconds=1500)
     posting = timedelta(seconds=4)
@@ -133,7 +133,7 @@ def _paired_trace(plan, sales, buys):
     finish = earliest = pacer._free
     checks = []
     order = 0
-    for stage, groups in enumerate((sales, buys)):
+    for stage, groups in enumerate(stages):
         finish = pacer.reserve(finish, groups[0] + 2, read) + read
         if stage == 0:
             checks.append(finish)
@@ -151,6 +151,42 @@ def _paired_trace(plan, sales, buys):
     return checks, finish
 
 
+def _limits(plan, stages, first_index):
+    """Each deadline must also leave room for every later request veto."""
+    checks, finish = _paired_trace(plan, *stages)
+    calls = sum(stages, ())
+    deadlines = []
+    for i in range(len(checks) - 1, first_index - 1, -1):
+        cutoff, floor = _request_span(plan, calls[i:], True)
+        finish = max(finish, checks[i] + floor)
+        deadlines.append(cutoff - (finish - checks[i]))
+    return tuple(reversed(deadlines)), checks[0]
+
+
+@dataclass(frozen=True)
+class FormationWindow:
+    start_before: datetime
+    claim_before: datetime
+    _handoffs: tuple[datetime, ...]
+
+    def handoff_before(self, remaining_buys: int) -> datetime:
+        if type(remaining_buys) is not int or not 1 <= remaining_buys <= len(self._handoffs):
+            raise ValueError("Invalid formation suffix")
+        return self._handoffs[-remaining_buys]
+
+
+def formation_window(plan: guard.Plan) -> FormationWindow:
+    """Exclusive vetoes for the whole initial purchase stage, including confirmation."""
+    plan = guard.Plan.model_validate(plan)
+    if not all(line.start == line.sell == 0 and line.buy > 0 for line in plan.lines):
+        raise ValueError("Expected initial purchases")
+    assets = len({line.symbol for line in plan.lines} | {guard.BILL})
+    stages = _groups(plan, assets, pages=2, bulk=True, fill_polls=ROTATION_POLLS)
+    deadlines, claim = _limits(plan, stages, 0)
+    start, _ = guard.opening_window(plan.close, plan.opening)
+    return FormationWindow(deadlines[0] - (claim - start), deadlines[0], deadlines[1:])
+
+
 def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None, paired=False) -> datetime:
     """Exclusive veto for a simulated claim or sale. This reserves no actual capacity."""
     plan = guard.Plan.model_validate(plan)
@@ -164,14 +200,9 @@ def rotation_cutoff(plan: guard.Plan, *, remaining_sales: int | None = None, pai
         if type(remaining_sales) is not int or not 1 <= remaining_sales <= len(sales) - 2:
             raise ValueError("Invalid remaining sales")
         index = len(sales) - 1 - remaining_sales
-    cutoff, span = _request_span(plan, sales[index:] + buys, paired)
     if not paired:
+        cutoff, span = _request_span(plan, sales[index:] + buys, False)
         return cutoff - span
 
-    checks, finish = _paired_trace(plan, sales, buys)
-    # Each later sale must still fit its own request veto when we reach it.
-    # Never restart the fill sequence or spend the same slack at every sale.
-    for later in range(index + 1, len(checks)):
-        _, floor = _request_span(plan, sales[later:] + buys, True)
-        finish = max(finish, checks[later] + floor)
-    return cutoff - max(span, finish - checks[index])
+    deadlines, _ = _limits(plan, groups, index)
+    return deadlines[0]

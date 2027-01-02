@@ -119,6 +119,34 @@ def test_claim_before_quiet_minute_cannot_explain_an_early_order(paired):
 
 
 @pytest.mark.parametrize("restored", [False, True])
+def test_old_formation_claim_at_new_deadline_cannot_explain_a_purchase(paired, monkeypatch, restored):
+    r = paired
+    r.load(0)
+    window = pacing.formation_window(r.plan)
+    r.now = window.claim_before - 1500 * MS
+    legacy = replace(window, claim_before=window.claim_before + MS)
+    with monkeypatch.context() as patch:
+        patch.setattr(pacing, "formation_window", lambda plan: legacy)
+        commands = r.claim()
+        assert r.now == window.claim_before
+        if restored:
+            pair = _sample(r, commands[:1])
+            assert ex._delivery(r.db, commands[0]).attempted_at < window.handoff_before(len(commands))
+    if not restored:
+        r.command = commands[0]
+        r.now += 1500 * MS
+        assert r.now < window.handoff_before(len(commands))
+        assert r.step(r.cutoff) == "held" and not r.calls
+        assert ex.halted(r.db, r.binding) == "formation_capacity"
+        assert ex.status(r.db, r.binding, r.command) == "ready"
+        return
+    with _cold(r, r.source) as cold:
+        assert _run(cold, r.binding, r.source, pair, read=forbidden) == ("held", 0)
+        monkeypatch.setattr(pacing, "formation_window", lambda plan: legacy)
+        assert _run(cold, r.binding, r.source, pair) == ("held", 1)
+
+
+@pytest.mark.parametrize("restored", [False, True])
 def test_old_rotation_claim_at_new_deadline_cannot_explain_a_sale(paired, monkeypatch, restored):
     r = paired
     r.load(0, ("0", "1"))
@@ -154,6 +182,32 @@ def test_old_rotation_claim_at_new_deadline_cannot_explain_a_sale(paired, monkey
         assert ex.status(r.db, r.binding, r.command) == "ready"
 
 
+def _delay_second(pair, first_fill):
+    for batch, sweep in ((pair.first, pair.first_orders), (pair.second, pair.second_orders)):
+        first, second = sweep.rows[-2:]
+        first["filled_at"] = first_fill.isoformat()
+        sent = (first_fill + MS).isoformat()
+        second.update(created_at=sent, submitted_at=sent, filled_at=(first_fill + 2*MS).isoformat())
+        for row in _body(batch, "activities").rows:
+            if row.get("order_id") == first["id"] and row["type"] == "fill":
+                row["transaction_time"] = first["filled_at"]
+            if row.get("order_id") == second["id"]:
+                row["transaction_time"] = sent if row["type"] == "partial_fill" else second["filled_at"]
+
+
+def test_cold_formation_requires_time_for_the_entire_remaining_basket(paired):
+    r = paired
+    r.load(0)
+    commands = r.claim()
+    pair = _sample(r, commands[:2])
+    limit = pacing.formation_window(r.plan).handoff_before(len(commands) - 1)
+    with _cold(r, r.source) as cold:
+        _delay_second(pair, limit - MS)
+        assert _run(cold, r.binding, r.source, pair) == ("held", 2)
+        _delay_second(pair, limit)
+        assert _run(cold, r.binding, r.source, pair) == ("held", 0)
+
+
 def test_prior_fill_leaves_no_time_for_next_defensive_sale(paired):
     r = paired
     r.load(0)
@@ -165,16 +219,7 @@ def test_prior_fill_leaves_no_time_for_next_defensive_sale(paired):
     limit = pacing.rotation_cutoff(r.plan, remaining_sales=19, paired=True)
     with _cold(r, source) as cold:
         assert _run(cold, r.binding, source, pair) == ("held", 2)
-        for batch, sweep in ((pair.first, pair.first_orders), (pair.second, pair.second_orders)):
-            first, second = sweep.rows[-2:]
-            first["filled_at"] = limit.isoformat()
-            sent = (limit + MS).isoformat()
-            second.update(created_at=sent, submitted_at=sent, filled_at=(limit + 2*MS).isoformat())
-            for row in _body(batch, "activities").rows:
-                if row.get("order_id") == first["id"] and row["type"] == "fill":
-                    row["transaction_time"] = first["filled_at"]
-                if row.get("order_id") == second["id"]:
-                    row["transaction_time"] = sent if row["type"] == "partial_fill" else second["filled_at"]
+        _delay_second(pair, limit)
         assert _run(cold, r.binding, source, pair) == ("held", 0)
 
 

@@ -125,7 +125,10 @@ def _cold_stage(ledger, binding):
         SELECT 1 FROM roth_execution.incidents UNION ALL
         SELECT 1 FROM roth_execution.confirmed WHERE opening=%s AND stage<>'rotation' LIMIT 1
     """, (plan.opening,)).fetchone())
-    if remaining[0].side == "sell" and dispatch._rotation(plan):
+    formation = pacing.formation_window(plan) if plan.opening == binding.first else None
+    if formation is not None:
+        _require(event.issued < formation.claim_before)
+    elif remaining[0].side == "sell" and dispatch._rotation(plan):
         _require(event.issued < pacing.rotation_cutoff(plan, paired=True))
     start, _ = guard.opening_window(plan.close, plan.opening)
     last = max(last, start + timedelta(minutes=1))
@@ -140,7 +143,7 @@ def _cold_stage(ledger, binding):
             attempted = True
             last = delivery.attempted_at
     _require(ledger.halt_at_entry is None or attempted and ledger.halt_at_entry in ("manual", "lost_receipt"))
-    return event, prefix, remaining, last, attempted
+    return event, prefix, remaining, last, attempted, formation
 
 
 def _candidate(command, raw, issued, lower, cutoff, observed, shares, sales, previous):
@@ -165,7 +168,7 @@ def _candidate(command, raw, issued, lower, cutoff, observed, shares, sales, pre
 
 
 def _cold_compare(ledger, binding, stage, pair, snapshot, since, cutoff):
-    event, prefix, remaining, lower, attempted = stage
+    event, prefix, remaining, lower, attempted, formation = stage
     plan = event.plan
     known, debits = daily_pair._overlap(ledger, binding, plan, prefix, since)
     count = len(pair.first_orders.rows)
@@ -183,7 +186,9 @@ def _cold_compare(ledger, binding, stage, pair, snapshot, since, cutoff):
             previous += prefix[command][4]
     filled = prefix.copy()
     for index, command in enumerate(remaining[:len(history)]):
-        if command.side == "sell" and dispatch._rotation(plan):
+        if formation is not None:
+            _require(lower < formation.handoff_before(len(remaining) - index))
+        elif command.side == "sell" and dispatch._rotation(plan):
             _require(lower < pacing.rotation_cutoff(plan, remaining_sales=len(remaining) - index, paired=True))
         raw = history.pop(broker.client_id(command))
         order, result, shares, sales, previous = _candidate(

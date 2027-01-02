@@ -47,8 +47,11 @@ be used to test another order on that account.
   response or a final check. A failure after marking permits lookup
   only. A single guarded handoff owns the prepared request. Include
   elapsed monotonic time from the initial observation through handoff,
-  including database time. Enforce the shorter of the original validity
-  limit, caller cutoff and placement window. Do not retry or reconnect.
+  including database time. Enforce the earliest of the original validity
+  limit, caller cutoff and placement window. For an initial purchase also
+  enforce the [full basket's fresh-start deadline](aegis-roth-formation-window.md)
+  before marking and through handoff. Keep the caller's original cutoff
+  in the sealed instruction for lookup. Do not retry or reconnect.
   Treat a failure during marker commit as uncertain even when the
   database cannot confirm the commit. A held result describes a local
   precondition only. It can never establish absence of a prior attempt.
