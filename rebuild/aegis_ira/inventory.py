@@ -247,6 +247,8 @@ def _activity(row, account, read):
         _check(fill.executed <= read.received and fill.cumulative >= fill.quantity > 0 and fill.price > 0)
         return fill
     net = _optional(row, "net_amount")
+    if kind == "FEE" and "activity_sub_type" in row and "activity_subtype" in row:
+        _check(row["activity_sub_type"] == row["activity_subtype"])
     if kind in _FEES | {"DIV"}:
         _check(row["status"] == "executed" and row["currency"] == "USD" and net is not None and
                (net < 0 if kind in _FEES else net > 0))
