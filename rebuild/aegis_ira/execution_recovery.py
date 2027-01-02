@@ -78,7 +78,9 @@ def _deliveries(db, binding, image, halted):
             if binding.compound:
                 _require(last[0] == plan.close and last[1] != "rotation"
                          and all(r[0] == "filled" for r in stages[last[0]][3].values()))
-                _require(plan.defensive_bill == capital.bill_policy(binding, stages[last[0]][0], plan))
+                previous = stages[last[0]][0]
+                _require(plan.defensive_bill == capital.bill_policy(binding, previous, plan))
+                _require(plan.stock_return == capital.return_policy(binding, previous, plan))
             required.add(last)
         elif binding.compound:
             _require(last[1] == "buy" and event.evidence.sales)

@@ -58,6 +58,9 @@ def bound(db, binding: execution.Binding, model: dict, inventory: Inventory) -> 
         policy = capital.bill_policy(binding, previous, plan)
         if policy:
             plan = plan.model_copy(update={"defensive_bill": policy})
+        stock_return = capital.return_policy(binding, previous, plan)
+        if stock_return:
+            plan = plan.model_copy(update={"stock_return": stock_return})
         capital.verify(binding, plan)
     return plan
 

@@ -44,18 +44,49 @@ def assess(shares: Decimal, sales: Decimal) -> Charges:
                        taf=guard.ZERO)
 
 
-def check_pin(ledger, binding, plan):
+def _rotation(ledger, plan, commands, receipts, issued, rows):
+    """Reconcile both stage records and the ordered fills before using the sale again."""
+    from . import execution as ex, guard_journal as journal
+    from .guard_journal import _require
+
+    first, second = (journal.Stage.model_validate_json(row[2]) for row in rows)
+    sales = {c: receipts[c] for c in commands if c.side == "sell"}
+    _require(all(result[0] == "filled" for result in sales.values()))
+    _require(first.requests == tuple(c.request for c in sales)
+             and second.requests == tuple(c.request for c in commands if c.side == "buy"))
+    _require(first.plan == second.plan == plan and second.issued == issued and rows[1][1] is None
+             and guard.evaluate(plan, first.evidence, first.issued).stage == "sell"
+             and guard.evaluate(plan, second.evidence, issued).stage == "buy")
+    times = ledger.execute("""
+        SELECT DISTINCT side, issued FROM roth_execution.intents WHERE account=%s AND opening=%s
+    """, (plan.account, plan.opening)).fetchall()
+    _require(set(times) == {("sell", first.issued), ("buy", second.issued)})
+    history = ledger.execute("""
+        SELECT event::text FROM roth_execution.history
+        WHERE account=%s AND sequence > %s AND sequence < %s ORDER BY sequence LIMIT %s
+    """, (plan.account, rows[0][3], rows[1][3], len(sales) + 1)).fetchall()
+    _require(tuple(journal.Receipt.model_validate_json(raw) for raw, in history)
+             == tuple(journal._record(c.request, result) for c, result in sales.items()))
+    journal._posted_sales(second.evidence, sales)
+    ex._check_confirmation(ledger, plan, "rotation", sales, first.issued)
+
+
+def check_pin(ledger, binding, plan, stage, commands, receipts, issued):
     """Keep the first claim's fee evidence bound across restarts and both legs."""
     from .guard_journal import _require
 
     rows = ledger.execute("""
-        SELECT o.statement_hash, h.event->'statement' FROM roth_execution.openings o
+        SELECT o.statement_hash, h.event->'statement', h.event::text, h.sequence
+        FROM roth_execution.openings o
         JOIN roth_execution.history h ON h.account=o.account AND h.event->>'kind'='stage'
             AND h.event->'plan'->>'opening'=%s
         WHERE o.account=%s AND o.opening=%s ORDER BY h.sequence LIMIT 3
     """, (plan.opening.isoformat(), plan.account, plan.opening)).fetchall()
-    _require(1 <= len(rows) <= 2 and (len(rows) == 1 or rows[1][1] is None))
-    pin, raw = rows[0]
+    rotation = stage == "buy" and any(line.sell for line in plan.lines)
+    _require(len(rows) == (2 if rotation else 1))
+    if rotation:
+        _rotation(ledger, plan, commands, receipts, issued, rows)
+    pin, raw, _, _ = rows[0]
     if plan.opening == binding.first:
         _require(pin is raw is None)
     else:

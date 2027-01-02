@@ -38,6 +38,7 @@ Shares = Annotated[Decimal, Field(ge=0, max_digits=19, decimal_places=9, allow_i
                    AfterValidator(lambda value: fixed(value, 9))]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 DefensiveBill = Annotated[Literal["posted-v1"] | None, Field(exclude_if=lambda value: value is None)]
+StockReturn = Annotated[Literal["proportional-v1"] | None, Field(exclude_if=lambda value: value is None)]
 OffsetNs = Annotated[int, Field(ge=-999, le=0, exclude_if=lambda n: n == 0)]
 
 
@@ -89,7 +90,12 @@ class Plan(Record):
     # Historical fixed-cap archives have no pinned commitments field.
     commitments: Money | None = Field(default=None, exclude_if=lambda value: value is None)
     defensive_bill: DefensiveBill = None
+    stock_return: StockReturn = None
     lines: Annotated[tuple[Line, ...], Field(min_length=1, max_length=41)]
+
+    @property
+    def proceeds_policy(self):
+        return self.defensive_bill or self.stock_return
 
     @field_validator("lines")
     @classmethod
@@ -183,6 +189,7 @@ def _window(plan, evidence, now):
 
 
 def _preflight(plan, e):
+    _require(plan.stock_return is None or return_shape(plan), "direction")
     _require(plan.account.int and e.account == plan.account and e.plan_hash == fingerprint(plan)
              and plan.capital == e.approved_cap > 0, "mandate")
     _require(e.held and not e.trading and not e.incident and e.independent_close
@@ -259,18 +266,68 @@ def defensive_shape(plan):
             and all(not line.sell if line.symbol == BILL else line.start > 0 for line in plan.lines))
 
 
+def return_shape(plan):
+    """A single BIL sale, followed only by fractional stock purchases."""
+    bills = [line for line in plan.lines if line.symbol == BILL]
+    return (plan.reuse_posted and plan.commitments is not None and plan.defensive_bill is None
+            and len(bills) == 1 and not bills[0].buy and bills[0].sell > 0
+            and ((plan.exposure == 1 and bills[0].start == bills[0].sell)
+                 or (plan.exposure == Decimal("0.55") and bills[0].start > bills[0].sell))
+            and any(line.buy for line in plan.lines)
+            and all(not line.sell for line in plan.lines if line.symbol != BILL))
+
+
+def _proportional(buys, room):
+    """Allocate principal in integer cents. Ties follow canonical plan order."""
+    overhead = funding.HEADROOM_CENTS
+    weights = [int(fixed(amount, 2).scaleb(2)) - overhead for amount in buys.values()]
+    minimum = funding.MINIMUM_CENTS - overhead
+    if not weights or min(weights) < minimum:
+        raise ValueError("Invalid original allocation")
+    total = sum(weights)
+    allowed = min(total, int(fixed(room, 2).scaleb(2)) - len(weights) * overhead)
+    if allowed < len(weights) * minimum:
+        raise ValueError("Insufficient stock principal")
+    parts = [divmod(weight * allowed, total) for weight in weights]
+    left = allowed - sum(q for q, _ in parts)
+    award = set(sorted(range(len(parts)), key=lambda i: -parts[i][1])[:left])
+    principal = [q + (i in award) for i, (q, _) in enumerate(parts)]
+    if min(principal) < minimum:
+        raise ValueError("Reduced order below minimum")
+    return {name: Decimal(value + overhead).scaleb(-2) for name, value in zip(buys, principal, strict=True)}
+
+
+def _return_budgets(plan, buys, net):
+    if not return_shape(plan) or net is None or fixed(net, 2) <= 0:
+        raise ValueError("Incomplete BIL sale")
+    with localcontext() as ctx:
+        ctx.prec = 64
+        cash = plan.cash + net - plan.commitments
+        capacity = min(plan.cash, plan.power, plan.settled) + net - plan.commitments
+        stock = sum((l.start * l.raw_close for l in plan.lines if l.symbol != BILL), ZERO)
+        bill = next((l.start - l.sell) * l.raw_close for l in plan.lines if l.symbol == BILL)
+        limit = min(plan.capital, cash + stock + bill)
+        if bill > limit * (1 - plan.exposure):
+            raise ValueError("Retained BIL exceeds sleeve")
+        equity = (limit * plan.exposure - stock).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+        reserve = Decimal(len(buys) // 2).scaleb(-2)
+        return _proportional(buys, min(capacity - reserve, equity, sum(buys.values())))
+
+
 def _decision_limits(plan, buys, marked):
     """Check the original full budget at the sealed close, even after lower fills."""
     exits = sum((line.sell * line.raw_close for line in plan.lines), ZERO)
     value = sum(marked.values()) + exits + plan.cash - plan.commitments
     check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
-    estimate = min(plan.power, plan.settled) - plan.commitments
-    _require(buys[BILL] <= estimate + exits.quantize(Decimal("0.01"), rounding=ROUND_FLOOR), "funding")
+    estimate = min(plan.power, plan.settled) - plan.commitments + exits.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+    _require(sum(buys.values()) + rc1_posted.rounding_buffer(buys, estimate) <= estimate, "funding")
 
 
 def purchase_budgets(plan, net):
     """Gross ceilings from immutable inputs. Posting and permission are checked separately."""
     buys = {line.symbol: line.buy for line in plan.lines if line.buy}
+    if plan.stock_return is not None:
+        return _return_budgets(plan, buys, net)
     if plan.defensive_bill is not None:
         if not defensive_shape(plan) or net is None or net <= 0:
             raise ValueError("Incomplete defensive sale")
@@ -311,10 +368,13 @@ def _group(plan, e, marked, net, selling):
     if selling:
         check_sales(plan, e, buys, marked, net, ())
         return "sell"
-    if plan.defensive_bill is not None:
+    if plan.proceeds_policy:
         _decision_limits(plan, buys, marked)
-        buys = purchase_budgets(plan, net)
-    else:
+        try:
+            buys = purchase_budgets(plan, net)
+        except ValueError:
+            raise _Hold("funding") from None
+    if plan.defensive_bill is None:
         value = sum(marked.values()) + e.cash - e.commitments
         check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
     available = e.settled + (net if plan.reuse_posted else ZERO)

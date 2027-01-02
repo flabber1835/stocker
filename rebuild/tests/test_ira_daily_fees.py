@@ -41,17 +41,17 @@ def statement(plan, charges, when):
 
 
 class Day(Defensive):
-    def load(self, index):
+    def load(self, index, targets=("1", "0", "1")):
         if index:
             self.statement = statement(self.plan, self.charges, self.now + timedelta(hours=15))
         day = mandate.FIRST + timedelta(days=index)
         close = day - timedelta(days=1) if index else date(2026, 12, 31)
         data, _ = mandate.model(close, day, 100, "ace"[index], "bdf"[index])
         data["portfolio"]["book"]["cash"] = "1000"
-        data.update(nav="21000", target="0" if index == 1 else "1")
-        if index == 1:
+        data.update(nav="21000", target=targets[index])
+        if targets[index] == "0":
             data["assets"] = data["assets"][-1:]
-        self.prepare(data, (None, D(1), D(0))[index])
+        self.prepare(data, D(targets[index - 1]) if index else None)
         self.qty = self.sold = D(0)
         self.charges = {"CAT": D(0), "SEC": D(0)}
         self.peer = wire.SimulatedOrders(self.binding.account, self.exchange, daily=True)

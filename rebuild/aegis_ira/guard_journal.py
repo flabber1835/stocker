@@ -195,7 +195,7 @@ def _create(db):
 def _intents(plan, digest, side, *, sales=()):
     headroom = Decimal(HEADROOM_CENTS).scaleb(-2)
     budgets = None
-    if side == "buy" and plan.defensive_bill:
+    if side == "buy" and plan.proceeds_policy:
         _require(len(sales) == len({s.asset for s in sales}) == len({s.broker for s in sales})
                  and all(s.broker.int and s.gross > s.fee for s in sales)
                  and {s.asset: s.quantity for s in sales} == {l.asset: l.sell for l in plan.lines if l.sell})
@@ -203,14 +203,14 @@ def _intents(plan, digest, side, *, sales=()):
             ctx.prec = 64
             net = sum((s.gross - s.fee for s in sales), guard.ZERO)
             budgets = guard.purchase_budgets(plan, net)
-            _require(budgets[guard.BILL] >= 2)
+            _require(budgets and all(value >= 2 for value in budgets.values()))
     for line in plan.lines:
         if (side == "sell" and line.sell) or (side == "buy" and line.buy):
             key = f"roth-simulation/1/{digest}/{side}/{line.asset}"
             size = line.sell if side == "sell" else line.buy - headroom
             if budgets is not None:
                 size = budgets[line.symbol] - headroom
-                key += f"/{plan.defensive_bill}/{net:.2f}/{size:.2f}"
+                key += f"/{plan.proceeds_policy}/{net:.2f}/{size:.2f}"
             yield Intent(sha256(key.encode("ascii")).hexdigest(), plan.account, plan.opening,
                          line.asset, line.symbol, side, size)
 
@@ -221,7 +221,7 @@ def _commands(plan, digest, receipts, *, selling=False):
     if selling:
         return exits
     sales = []
-    if plan.defensive_bill:
+    if plan.proceeds_policy:
         for command in exits:
             row = receipts.get(command)
             _require(row and row[0] == "filled")
@@ -323,6 +323,12 @@ def _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued):
     _require(cash == plan.cash and balances == {(i.asset, i.symbol): i.start for i in plan.lines if i.start})
 
 
+def _posted_sales(evidence, receipts):
+    posted = {s.asset: (s.broker, s.quantity, s.gross, s.fee, s.filled) for s in evidence.sales}
+    _require(len(posted) == len(evidence.sales) == len(receipts)
+             and posted == {intent.asset: r[1:] for intent, r in receipts.items()})
+
+
 def _advance(db, plan, digest, evidence, side, recovery, now):
     _require(not db.execute("""
         SELECT 1 FROM roth_sim.conflicts JOIN roth_sim.intents USING (request)
@@ -344,8 +350,7 @@ def _advance(db, plan, digest, evidence, side, recovery, now):
         if day == plan.opening:
             _require(recovery is None and stage == "rotation" and digest == saved and side == "buy"
                      and all(r[0] == "filled" for r in receipts.values()))
-            posted = {s.asset: (s.broker, s.quantity, s.gross, s.fee, s.filled) for s in evidence.sales}
-            _require(posted == {intent.asset: r[1:] for intent, r in receipts.items()})
+            _posted_sales(evidence, receipts)
             db.execute("""
                 UPDATE roth_sim.openings SET stage='buy', issued=%s WHERE account=%s AND opening=%s
             """, (now, plan.account, day))
@@ -353,9 +358,12 @@ def _advance(db, plan, digest, evidence, side, recovery, now):
         _require(day <= plan.close)
         if plan.defensive_bill:
             _require(day == plan.close and prior.exposure > plan.exposure)
+        if plan.stock_return:
+            _require(day == plan.close and prior.exposure in (guard.ZERO, Decimal("0.55"))
+                     and prior.exposure < plan.exposure)
         _continuity(db, plan, evidence, prior, stage, receipts, recovery, issued)
     else:
-        _require(recovery is None and plan.defensive_bill is None)
+        _require(recovery is None and plan.proceeds_policy is None)
     # A favorable posted snapshot by itself cannot skip a missing sale claim.
     _require(not evidence.sales and ((side == "sell") == has_sales))
     stage = "rotation" if has_sales and any(line.buy for line in plan.lines) else side
@@ -449,7 +457,7 @@ def _quiet(db, event):
 
 def claim(db, plan: Plan, evidence: Evidence, now: datetime, *, recovery: Recovery | None = None) -> tuple[Intent, ...]:
     """Commit the complete stage as UNKNOWN before returning its synthetic identities."""
-    _require(plan.defensive_bill is None)
+    _require(plan.proceeds_policy is None)
     with _write(db, plan.account):
         return _claim(db, plan, evidence, now, recovery)
 
