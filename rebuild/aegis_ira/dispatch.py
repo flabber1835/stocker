@@ -6,7 +6,7 @@ from typing import Callable
 from uuid import UUID
 
 from . import broker, capacity, daily_fees, daily_statement, execution as ex, guard, guard_journal as journal, pacing
-from . import daily_pair
+from . import checkpoint, daily_pair
 from .guard_journal import _require
 
 
@@ -404,10 +404,10 @@ class _Poll:
 
 def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], guard.Evidence] | daily_pair.Reader,
          clock: Callable[[], datetime], *, eligible: Callable[[], Permission] | None = None,
-         send_before: datetime | None = None) -> str:
+         send_before: datetime | None = None, stage_source=None) -> str:
     """Advance one delivery. A terminal compound replay can require a separate no-send recheck."""
     return _drive(db, binding, peer, clock,
-                  lambda: _advance(db, binding, plan, peer, read, clock, eligible, send_before))
+                  lambda: _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_source))
 
 
 def lookup_pending(db, binding: ex.Binding, peer, clock: Callable[[], datetime]) -> str:
@@ -443,6 +443,10 @@ def _drive(db, binding, peer, clock, prepare):
                          and ledger.original(result.command) == result.original
                          and ex._delivery(ledger, result.command) == result.prior)
                 return _record(ledger, binding, plan, result.command, *observation)
+        except checkpoint.StageLost:
+            with ex._transaction(db, binding, fixture=True) as ledger:
+                ex._stop(ledger, "checkpoint")
+            return "held"
         except (ValueError, TypeError, ArithmeticError, KeyError):
             # The original transaction rolled back. Preserve the stop separately.
             with ex._transaction(db, binding, fixture=True) as ledger:
@@ -501,7 +505,8 @@ def _pending(ledger, binding, command, delivery, state, *, rows=None):
     return _Poll(command, delivery, original, state, restart)
 
 
-def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
+def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_source):
+    verify_stage = None
     with ex._locked(db, binding, fixture=True, probe=True) as ledger:
         state = _current(ledger, binding, plan)
         event, prefix, remaining, earliest = state
@@ -540,6 +545,8 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
                 except ValueError:
                     ex._stop(ledger, "recovery_capacity")
                     return "held"
+            if binding.paired_daily is not None:
+                verify_stage = checkpoint.stage_guard(ledger, binding, event, remaining, stage_source, read)
             try:
                 existing = peer._read(command, "GET")
             except broker.Malformed as exc:
@@ -612,12 +619,15 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             if attempted >= rotation_end:
                 ex._stop(ledger, "rotation_capacity")
                 return "held"
+        if verify_stage is not None:
+            verify_stage(ledger)
         if binding.compound and ex._gate(db, binding) is not None:
             return "held"
-        _require(ledger.execute("""
-            UPDATE roth_execution.delivery SET attempted=true,attempted_at=%s
+        marker, = ledger.execute("""
+            UPDATE roth_execution.delivery AS d SET attempted=true,attempted_at=%s
             WHERE request=%s AND NOT attempted AND NOT retired
-        """, (attempted, command.request)).rowcount == 1)
+            RETURNING d.tableoid,d.ctid::text,d.xmin::text,pg_catalog.sha256(pg_catalog.record_send(d))
+        """, (attempted, command.request)).fetchall()
 
     # Separate commit boundary. A crash on either side of a POST can only lead to lookup.
     permission = _permission(eligible) if needs_permission else None
@@ -644,6 +654,8 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
             return "held"
 
         def proof():
+            if verify_stage is not None:
+                verify_stage(ledger, marker=marker)
             _send_proof(ledger, transaction, binding, command, attempted)
 
         handoff = _Handoff(plan, reading, attempted, stamp, clock, send_before, rotation_end,

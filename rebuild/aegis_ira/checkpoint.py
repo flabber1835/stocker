@@ -2,7 +2,9 @@
 from hashlib import sha256
 from typing import Protocol
 
-from . import execution as ex, execution_recovery, vault
+from stocker_batch.postgres import canonical_json
+
+from . import execution as ex, execution_recovery, guard_recovery, recheck, vault
 from .guard_journal import _require
 
 
@@ -44,6 +46,86 @@ def _blank(target, binding):
             SELECT 1 FROM roth_execution.openings
             UNION ALL SELECT 1 FROM roth_execution.history
         """).fetchone())
+
+
+class StageLost(Exception):
+    """Abort the current transaction and preserve an independent checkpoint hold."""
+
+
+def _stage_prefix(ledger, binding, event, remaining, original, expected_raw):
+    """Only this claim's ordered terminal fills may postdate its cold readback."""
+    _require(original.history.history[-1] == event and original.halt is None and not original.incidents)
+    group = event.requests
+    ready = tuple(c.request for c in remaining)
+    _require(ready and group[-len(ready):] == ready)
+    filled = group[:-len(ready)]
+    untouched = {row.request: row for row in original.delivery if row.request in group}
+    _require(untouched.keys() == set(group))
+    for row in untouched.values():
+        _require(not (row.attempted or row.retired or row.cancel) and row.seen is None
+                 and row.seen_at is None and row.attempted_at is None)
+
+    # Capture validates derived rows, confirmations, receipts and the delivery
+    # chronology. Reconstruct the earlier digest without mutating any row.
+    raw = execution_recovery._capture(ledger, binding)
+    if not filled:
+        _require(raw == expected_raw)
+        return
+    live = execution_recovery._Archive.model_validate_json(raw)
+    old = original.history.history
+    events = live.history.history
+    additions = events[len(old):]
+    _require(all(e.kind == "receipt" and e.outcome == "filled" for e in additions)
+             and tuple(e.request for e in additions) == filled)
+    projected = []
+    for now in live.delivery:
+        if now.request in filled:
+            prior = untouched[now.request]
+            _require(now.client == prior.client and now.attempted and now.seen and now.seen.status == "filled"
+                     and not now.retired and not now.cancel)
+            projected.append(prior)
+        else:
+            projected.append(now)
+    digest = guard_recovery._state(ledger, binding.account, before_fills=filled)
+    history = live.history.model_copy(update={"history": events[:len(old)], "state": digest})
+    earlier = live.model_copy(update={"history": history, "delivery": tuple(projected)})
+    _require(canonical_json(earlier.model_dump(mode="json")) == expected_raw)
+
+
+def stage_guard(ledger, binding, event, remaining, source, reader):
+    """Bind one fresh dispatch to an independently retained, verified stage."""
+    from . import daily_pair, reentry
+
+    try:
+        _require(type(source) is reentry.Source)
+        before = set(recheck.snapshot(ledger))
+        anchor = _latest(source.objects, source.pins, source.expected)
+        _require(anchor is not None)
+        data = _read(source.objects, anchor)
+        original, raw = vault._open(binding, anchor, data)
+        _stage_prefix(ledger, binding, event, remaining, original, raw)
+    except Exception:
+        raise StageLost from None
+
+    def check(current, *, marker=None):
+        try:
+            reentry._archive(source, anchor, data)
+            if type(reader) is daily_pair.Reader:
+                _require(source.number == reader.number and source.bill == reader.bill)
+            after = set(recheck.snapshot(current))
+            if marker is not None:
+                # The committed attempt is the only permitted row change.
+                # The final send proof independently checks that exact marker.
+                removed, = before - after
+                added, = after - before
+                _require(removed[0] == "delivery" and added == ("delivery", *marker))
+            else:
+                _require(before == after)
+        except Exception:
+            raise StageLost from None
+
+    check(ledger)
+    return check
 
 
 def _verified_target(target, binding, anchor):

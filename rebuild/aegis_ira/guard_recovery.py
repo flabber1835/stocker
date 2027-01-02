@@ -34,14 +34,19 @@ class _Image(Record):
     state: Digest
 
 
-def _state(db, account):
+def _state(db, account, *, before_fills=()):
     # Compare derived rows as well as the inputs. In particular a missing
     # UNKNOWN row must not be silently recreated from the plan.
     rows = db.execute("""
         WITH owner AS (SELECT %s::uuid AS id)
         SELECT 'opening', to_jsonb(o)::text FROM roth_sim.openings o WHERE account=(SELECT id FROM owner)
         UNION ALL
-        SELECT 'request', to_jsonb(i)::text FROM roth_sim.intents i WHERE account=(SELECT id FROM owner)
+        SELECT 'request', (CASE WHEN i.request = ANY(%s::text[]) AND i.outcome='filled'
+            AND scale(i.quantity)=9 AND scale(i.gross)=2 AND scale(i.fee)=2 THEN
+            to_jsonb(i) || '{"outcome":"unknown","broker":null,"quantity":null,
+                            "gross":null,"fee":null,"filled":null}'::jsonb
+            ELSE to_jsonb(i) END)::text
+        FROM roth_sim.intents i WHERE account=(SELECT id FROM owner)
         UNION ALL
         SELECT 'clock', to_jsonb(c)::text FROM roth_sim.clocks c JOIN roth_sim.intents USING (request)
             WHERE account=(SELECT id FROM owner)
@@ -49,7 +54,7 @@ def _state(db, account):
         SELECT 'recovery', to_jsonb(r)::text FROM roth_sim.recoveries r WHERE account=(SELECT id FROM owner)
         UNION ALL
         SELECT 'activity', to_jsonb(a)::text FROM roth_sim.activities a WHERE account=(SELECT id FROM owner)
-    """, (account,)).fetchall()
+    """, (account, list(before_fills))).fetchall()
     return sha256(canonical_json(sorted(rows))).hexdigest()
 
 
