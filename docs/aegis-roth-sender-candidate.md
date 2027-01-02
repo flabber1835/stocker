@@ -1,0 +1,107 @@
+# Roth order sender for independent review
+
+## Boundary
+
+Keep the installed reader, broker.live refusal, existing paired simulator
+and production credentials unreachable from this candidate. The sender
+owns one irreversible handoff and subsequent lookup. It cannot select
+a position, approve a transfer, create capital, grant trading authority,
+cancel an order or authorize a sibling. The only included adapters are
+an in-process broker and an isolated PostgreSQL qualification store. Use
+no real network path, keys, unattended tasks or deployment imports.
+
+Keep a separate namespace for this work. The future host must independently
+establish exclusive account control, stable replayable instruction order,
+current settlement, complete activity and transfer evidence, fresh asset
+and account checks, a recovered pre-send checkpoint, a live-specific
+mandate, approval, release identity and a protected stop. Those are
+prerequisites for a separate design, installation and owner decision.
+For offline review use the held guard and a verified original plan to
+derive only the first instruction in a stage. The test store must never
+be used for a funded account. A database with a pending request cannot
+be used to test another order on that account.
+
+## One handoff
+
+* Bind the exact account, opening, immutable plan, stage, original request,
+  symbol, asset UUID, side, size, client ID and body. A client ID alone
+  cannot identify a size revision. Derive orders from the existing
+  decimal sizing rules. Use only the regular-session simple market DAY
+  intersection of the [retail order API](https://docs.alpaca.markets/us/reference/postorder)
+  and [fractional rules](https://docs.alpaca.markets/us/docs/fractional-trading).
+  Send exact buy notional in cents or sale quantity to nine places.
+* The caller's held evidence must pass the existing guard. In the
+  exercise require explicit zero commitments, settled funds and no use
+  of unsettled proceeds. A sale that depends on uncertain reinvestment
+  must stop before delivery. Feed the sender a separately pinned
+  immutable instruction. Verify the full binding, a prepared channel
+  bound to the account and the final stop and time checks.
+  The approval includes the absolute UTC cutoff. Validate funding
+  before the marker, rejecting prior sale credits and any rotation that
+  needs sale proceeds. Limit the exercise to a cash-funded initial
+  purchase or a sale with no dependent purchase. A held simulation
+  flag can never function as a real mandate.
+* A first delivery needs a durable write-once attempt recorded and
+  committed before any POST. Serialize competing callers at the account
+  boundary. Keep the marker through loss of the connection, process,
+  response or a final check. A failure after marking permits lookup
+  only. A single guarded handoff owns the prepared request. Include
+  elapsed monotonic time from the initial observation through handoff,
+  including database time. Enforce the shorter of the original validity
+  limit, caller cutoff and placement window. Do not retry or reconnect.
+  Treat a failure during marker commit as uncertain even when the
+  database cannot confirm the commit. A held result describes a local
+  precondition only. It can never establish absence of a prior attempt.
+  Accept response creation, submission and fill times only within
+  the two-second broker clock tolerance of the attempt and observation.
+  Apply these bounds to actual status updates and terminal events as
+  well. A scheduled expiry is a future deadline.
+* For lookup, reload the original binding, verify the same account and
+  query only the original [client ID](https://docs.alpaca.markets/us/reference/getorderbyclientorderid).
+  A timeout may mean the order already reached the market.
+  [Alpaca's timeout guidance](https://docs.alpaca.markets/us/docs/working-with-orders)
+  gives no permission to resend. A 404 or empty body never proves absence.
+  No response may delete the attempt or turn a lookup into another POST.
+* Decode only bounded successful JSON with matching order, account when
+  present, request, position intent and execution semantics. Refuse
+  inconsistent or unsupported evidence. Keep raw responses and exception
+  contents out of diagnostics. A matched response is an observation
+  only. Preserve uncertainty after errors or lost replies. No fill fee,
+  balance or settlement can be inferred from an order response.
+  Persist the last validated observation in the same disposable ledger,
+  under the original marker and an exclusive row lock. Check every
+  subsequent response against that stored record even after a restart.
+  A caller-supplied prior must agree exactly with the stored record.
+  Store the latest response time and any actual terminal and update
+  timestamps alongside the observation. An omitted field must not erase
+  the previous value. A terminal instant is fixed and the update time
+  and local response time cannot move backwards.
+  Bound a late-reported terminal instant by the first terminal receipt
+  plus the clock tolerance. Only updates observed on a terminal state
+  bound that instant. An earlier update of an open order does not.
+  Preserve the earliest update as an upper bound on creation and
+  submission, even if those timestamps are supplied only on a later read.
+  Reject any regression or change of broker identity and keep the
+  earlier record intact. Treat an ambiguous observation commit as
+  unknown. Keep this store out of deployment and include the sender
+  and transfer study explicitly in offline CI and branch coverage.
+
+For repeatable exercises use synthetic UTC readings paired with
+deterministic monotonic ticks. Independently inject local delays across
+the marker, verification and final handoff. A cold calendar or slow
+database in a real timing qualification must still consume the budget.
+The candidate starts measuring monotonic time on entry and also checks
+the age of the supplied account and inventory timestamps. A future host
+must measure continuously from the first account request. The exercise
+assumes one intact store, with no out-of-band writes or parallel copies.
+
+## Qualification
+
+Test the prepared sender against an in-memory exchange, including a
+valid fractional purchase and sale, failed binding, stale evidence,
+clock changes, competing attempts, a stop during preparation and after
+commit, process loss before and after delivery, missing or contradictory
+lookup, and an accepted order whose response disappears. Require one
+POST at most, including after reconnecting to the disposable ledger.
+Reopening an uncertain instruction can never authorize another purchase.
+No tested outcome authorizes LIVE or changes the installed system.

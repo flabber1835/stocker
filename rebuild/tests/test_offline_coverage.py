@@ -73,7 +73,7 @@ def test_failed_worker_blocks_combination_even_when_the_other_passes(monkeypatch
         jobs.run([])
     for call in popen.call_args_list:
         assert ("--source=stocker_batch,deploy,aegis_backup,aegis_ira,aegis_roth,aegis_corona,"
-                "aegis_ops,aegis_funding,aegis_timing,aegis_capture,tools.aegis_preserve_epoch") in call.args[0]
+                "aegis_ops,aegis_funding,aegis_timing,aegis_capture,aegis_sender,tools.aegis_preserve_epoch") in call.args[0]
     first, second = (call.kwargs["env"] for call in popen.call_args_list)
     assert first["COVERAGE_FILE"] != second["COVERAGE_FILE"]
     assert first["TMPDIR"] != second["TMPDIR"]
