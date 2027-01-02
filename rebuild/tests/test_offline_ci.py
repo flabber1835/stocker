@@ -146,6 +146,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_capital::test_preserve",
     "tests.test_ira_income::test_preserve",
     "tests.test_ira_uncertain::test_preserve",
+    "tests.test_ira_cold_orders::test_preserve",
     "tests.test_ira_defensive::test_preserve",
     "tests.test_ira_uncertain_bill::test_preserve",
     "tests.test_ira_recheck::test_preserve",
