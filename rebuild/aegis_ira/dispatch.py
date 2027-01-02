@@ -619,6 +619,10 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
             if existing is not None:
                 ex._gate(db, binding)
                 return ex._incident(ledger, ex._delivery(ledger, command), "unexpected_order", incoming=existing)
+        elif binding.paired_daily is not None and peer.prepared is not None:
+            # The sealed first basket must still match the original checkpoint at confirmation.
+            _require(plan.opening == binding.first and stage == "buy")
+            verify_stage = checkpoint.stage_guard(ledger, binding, event, remaining, stage_source, read)
         needs_permission = command is not None and plan.reuse_posted and _rotation(plan)
         received = None
         receipt_clock = clock
@@ -669,7 +673,12 @@ def _advance(db, binding, plan, peer, read, clock, eligible, send_before, stage_
             # rolls back on expiry. The stop and earlier fills must survive.
             with db.transaction() as savepoint:
                 ex._confirm(ledger, plan, stage, *result, ())
-                final = clock.bound() if _time(clock) is not None else None
+                stamp = _time(clock)
+                if verify_stage is not None:
+                    verify_stage(ledger, confirmation=ex._proof(plan, stage, *result, ()))
+                    # The sealed sender also reserves the final paired comparison.
+                    end = send_before  # Already capped by the paired window.
+                final = clock.bound() if stamp is not None else None
                 if (final is not None and attempted <= final < end
                         and final - reading.observed <= guard.EVIDENCE_AGE):
                     return "confirmed"

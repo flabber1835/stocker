@@ -57,8 +57,8 @@ def _stage_prefix(ledger, binding, event, remaining, original, expected_raw):
     _require(original.history.history[-1] == event and original.halt is None and not original.incidents)
     group = event.requests
     ready = tuple(c.request for c in remaining)
-    _require(ready and group[-len(ready):] == ready)
-    filled = group[:-len(ready)]
+    _require(group and group[len(group) - len(ready):] == ready)
+    filled = group[:len(group) - len(ready)]
     untouched = {row.request: row for row in original.delivery if row.request in group}
     _require(untouched.keys() == set(group))
     for row in untouched.values():
@@ -105,7 +105,7 @@ def stage_guard(ledger, binding, event, remaining, source, reader):
     except Exception:
         raise StageLost from None
 
-    def check(current, *, marker=None):
+    def check(current, *, marker=None, confirmation=None):
         try:
             reentry._archive(source, anchor, data)
             if type(reader) is daily_pair.Reader:
@@ -117,6 +117,13 @@ def stage_guard(ledger, binding, event, remaining, source, reader):
                 removed, = before - after
                 added, = after - before
                 _require(removed[0] == "delivery" and added == ("delivery", *marker))
+            elif confirmation is not None:
+                added, = after - before
+                _require(not remaining and before < after and added[0] == "confirmed")
+                _require(current.execute("""
+                    SELECT proof FROM roth_execution.confirmed
+                    WHERE account=%s AND opening=%s AND stage='buy'
+                """, (binding.account, event.plan.opening)).fetchall() == [(confirmation,)])
             else:
                 _require(before == after)
         except Exception:
